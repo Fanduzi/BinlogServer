@@ -74,7 +74,7 @@ services:
     # always reaches the app.
     environment:
       SPRING_APPLICATION_JSON: >-
-        {"com":{"adobe":{"testing":{"s3mock":{"store":{"root":"/s3mock","retainFilesOnExit":true}}}}}}}
+        {"com":{"adobe":{"testing":{"s3mock":{"store":{"root":"/s3mock","retainFilesOnExit":true}}}}}}
     volumes:
       - s3mock-data:/s3mock
     ports:
