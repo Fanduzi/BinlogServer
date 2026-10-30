@@ -215,7 +215,7 @@ while (( $(ts) < END_TS )); do
   if (( next_fault_idx < ${#FLIST[@]} * FAULT_ROUNDS )); then
     f="${FLIST[$(( next_fault_idx % ${#FLIST[@]} ))]}"
     log "inject $f (round $(( next_fault_idx / ${#FLIST[@]} + 1 )))"
-    if bash "$ROOT_DIR/scripts/soak/inject.sh" "$f" "${SOAK_FAULT_DUR_SEC:-60}"; then
+    if bash "$ROOT_DIR/scripts/soak/inject.sh" "$f" "${SOAK_FAULT_DUR_SEC:-60}" >>"$SOAK_WORK/logs/inject.log" 2>&1; then
       :
     else
       log "inject $f failed (rc=$?)"

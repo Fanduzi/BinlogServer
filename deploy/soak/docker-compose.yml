@@ -65,10 +65,13 @@ services:
   s3mock:
     image: adobe/s3mock:latest
     container_name: soak-s3mock
-    environment:
-      initialBuckets: binlog-soak
-      root: /s3mock
-      retainFilesOnExit: "true"
+    # Spring Boot only binds --args / SPRING_APPLICATION_JSON reliably across
+    # releases; bare env keys are ignored (the store then defaults to a tmp dir
+    # and every object + the bucket itself vanishes on restart).
+    command:
+      - --com.adobe.testing.s3mock.store.root=/s3mock
+      - --com.adobe.testing.s3mock.store.retainFilesOnExit=true
+      - --com.adobe.testing.s3mock.data.initialBuckets=binlog-soak
     volumes:
       - s3mock-data:/s3mock
     ports:
