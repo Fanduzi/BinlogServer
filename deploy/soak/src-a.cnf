@@ -1,0 +1,11 @@
+[mysqld]
+log_bin = mysql-bin
+binlog_format = ROW
+gtid_mode = ON
+enforce_gtid_consistency = ON
+binlog_transaction_compression = OFF
+binlog_expire_logs_seconds = 86400
+max_connections = 200
+# Small segments keep the ≤5min rotation cadence cheap; the orchestrator
+# also FLUSHes on a schedule.
+max_binlog_size = 67108864

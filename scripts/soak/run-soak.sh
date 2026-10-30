@@ -1,0 +1,216 @@
+#!/usr/bin/env bash
+# input: SOAK_DUR_SEC (default 86400), SOAK_TPS (500), SOAK_FAULT_SET (full|smoke), SOAK_WORK, compose env
+# output: a full H1 evidence bundle under $SOAK_WORK — metrics.tsv, health.tsv, injections.tsv,
+#         snapshots/, baseline/, restore logs, verdict.json, report.md — plus non-zero exit on failure
+# pos: orchestrator for ADR 0009 §6; load/inject/sample/rotate run concurrently, verdict.py scores at the end
+# note: if this file changes, update this header and scripts/soak/README.md.
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+COMPOSE="${COMPOSE_FILE:-$ROOT_DIR/deploy/soak/docker-compose.yml}"
+export SOAK_WORK="${SOAK_WORK:-$ROOT_DIR/tmp/soak}"
+API="${SOAK_API:-http://127.0.0.1:18080}"
+SRC_A_HOST="${SOAK_SRC_A_HOST:-127.0.0.1}"; SRC_A_PORT="${SOAK_SRC_A_PORT:-33306}"
+TASK_ID="soak-task-1"
+DUR="${SOAK_DUR_SEC:-86400}"
+TPS="${SOAK_TPS:-500}"
+ROTATE_SEC="${SOAK_ROTATE_SEC:-240}"
+SNAP_N="${SOAK_SNAPSHOTS:-10}"
+FAULT_SET="${SOAK_FAULT_SET:-full}"
+KEEP_UP="${SOAK_KEEP_UP:-0}"
+
+mkdir -p "$SOAK_WORK"/{snapshots,baseline,logs,restore}
+: >"$SOAK_WORK/metrics.tsv"; : >"$SOAK_WORK/health.tsv"; : >"$SOAK_WORK/injections.tsv"
+: >"$SOAK_WORK/rotations.tsv"; : >"$SOAK_WORK/snapshots.tsv"; : >"$SOAK_WORK/checksums.tsv"
+
+dc() { docker compose -f "$COMPOSE" "$@"; }
+mc_run() { docker run --rm --network binlog-soak_default -e MC_HOST_local=http://soak:soakpass1@minio:9000 minio/mc "$@"; }
+sql_a() { docker exec soak-src-a mysql -uroot -proot -N -B -e "$1"; }
+sql_meta() { docker exec soak-meta mysql -uroot -proot -N -B -e "$1"; }
+ts() { date +%s; }
+log() { printf '[soak %s] %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$SOAK_WORK/logs/orchestrator.log"; }
+api() { curl -fsS "$API$1"; }
+
+cleanup() {
+  rc=$?
+  if [[ "$KEEP_UP" != "1" ]]; then
+    dc logs --no-color --tail=2000 cp w1 w2 >"$SOAK_WORK/logs/servers.log" 2>/dev/null || true
+    dc down -v --remove-orphans >/dev/null 2>&1 || true
+  fi
+  exit $rc
+}
+trap cleanup EXIT
+
+# ---------- phase 0: topology ----------
+log "phase0: compose up"
+dc up -d --build --wait
+docker exec soak-minio-init true 2>/dev/null || dc up -d minio-init >/dev/null 2>&1 || true
+curl -fsS "${SOAK_PROXY_CTRL:-http://127.0.0.1:29999}/status" | tee "$SOAK_WORK/proxy-status.json"
+
+# ---------- phase 1: replication + task ----------
+log "phase1: source schema, src-b replica, baseline dump"
+sql_a "CREATE USER IF NOT EXISTS 'repl'@'%' IDENTIFIED BY 'replpass'; GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO 'repl'@'%'; CREATE DATABASE IF NOT EXISTS soak;"
+docker exec soak-src-b mysql -uroot -proot -e "CHANGE REPLICATION SOURCE TO SOURCE_HOST='src-a',SOURCE_USER='repl',SOURCE_PASSWORD='replpass',SOURCE_AUTO_POSITION=1,GET_SOURCE_PUBLIC_KEY=1; START REPLICA;"
+for i in $(seq 1 60); do
+  state="$(docker exec soak-src-b mysql -uroot -proot -N -B -e "SHOW REPLICA STATUS\G" 2>/dev/null | grep -c "Slave_IO_Running: Yes" || true)"
+  [[ "$state" == "1" ]] && break; sleep 2
+done
+
+sql_meta "CREATE DATABASE IF NOT EXISTS soak_meta;"
+dc exec -T cp migrate up --dsn "root:root@tcp(meta:3306)/soak_meta?parseTime=true" >>"$SOAK_WORK/logs/migrate.log" 2>&1
+
+# baseline PITR point: --set-gtid-purged embeds the consistent start GTID in
+# the dump itself; the verdict restores from this exact point.
+docker exec soak-src-a mysqldump -uroot -proot --single-transaction --source-data=2 \
+  --set-gtid-purged=ON --databases soak >"$SOAK_WORK/baseline/baseline.sql"
+BASE_GTID="$(grep -oE "GTID_PURGED=[^;]+" "$SOAK_WORK/baseline/baseline.sql" | head -1 | sed "s/.*'\(.*\)'.*/\1/;s/GTID_PURGED=//;s/'//g")"
+[[ -n "$BASE_GTID" ]] || { log "no baseline GTID in dump"; exit 1; }
+printf '%s\n' "$BASE_GTID" >"$SOAK_WORK/baseline/gtid.txt"
+
+log "create task (source via proxy:23306, LATEST)"
+curl -fsS -X POST "$API/api/tasks" -H 'content-type: application/json' -d "{
+  \"id\": \"$TASK_ID\",
+  \"cluster_key\": \"soak\",
+  \"name\": \"soak\",
+  \"source\": {\"host\": \"proxy\", \"port\": 23306, \"user\": \"repl\", \"password\": \"replpass\", \"flavor\": \"mysql\", \"server_id\": 950001},
+  \"storage\": {\"retention_days\": 7},
+  \"start\": {\"mode\": \"LATEST\"}
+}" >"$SOAK_WORK/task-create.json"
+curl -fsS -X POST "$API/api/tasks/$TASK_ID/start" >/dev/null
+export SOAK_TASK_ID="$TASK_ID" SOAK_INJECTIONS="$SOAK_WORK/injections.tsv"
+for i in $(seq 1 90); do
+  st="$(api "/api/tasks/$TASK_ID" | jq -r '.state // "?"')"
+  [[ "$st" == "RUNNING" ]] && break
+  sleep 2
+done
+[[ "$st" == "RUNNING" ]] || { log "task never ran ($st)"; exit 1; }
+log "task RUNNING owner=$(api "/api/tasks/$TASK_ID" | jq -r .owner_worker_id)"
+
+# ---------- phase 2: load + background samplers ----------
+log "phase2: load tps=$TPS conns=16 until +${DUR}s"
+END_TS=$(( $(ts) + DUR ))
+( cd "$ROOT_DIR" && go run ./scripts/soak/load.go -dsn "root:root@tcp($SRC_A_HOST:$SRC_A_PORT)/soak" \
+    -tps "$TPS" -conns 16 -maxrows 100000 -ddl_every 45s -until "$END_TS" \
+    >"$SOAK_WORK/load.log" 2>&1 ) &
+LOAD_PID=$!
+
+# resource + health sampler, 10s cadence.
+(
+  while (( $(ts) < END_TS )); do
+    now="$(ts)"
+    for node in "cp:$API/metrics" "w1:${SOAK_W1_METRICS:-http://127.0.0.1:18081}/metrics" "w2:${SOAK_W2_METRICS:-http://127.0.0.1:18082}/metrics"; do
+      name="${node%%:*}"; url="${node#*:}"
+      m="$(curl -fsS --max-time 4 "$url" 2>/dev/null || true)"
+      [[ -z "$m" ]] && continue
+      g="$(grep -E '^go_goroutines ' <<<"$m" | awk '{print $2}')"
+      r="$(grep -E '^process_resident_memory_bytes ' <<<"$m" | awk '{print $2}')"
+      f="$(grep -E '^process_open_fds ' <<<"$m" | awk '{print $2}')"
+      printf '%s\t%s\t%s\t%s\t%s\n' "$now" "$name" "${g:-}" "${r:-}" "${f:-}" >>"$SOAK_WORK/metrics.tsv"
+    done
+    for w in soak-w1 soak-w2; do
+      du="$(docker exec "$w" sh -c 'du -sb /data 2>/dev/null | cut -f1' 2>/dev/null || echo 0)"
+      printf '%s\tdisk\t%s\t%s\n' "$now" "$w" "$du" >>"$SOAK_WORK/metrics.tsv"
+    done
+    h="$(curl -fsS -o /dev/null -w '%{http_code}' --max-time 4 "$API/api/health" 2>/dev/null || echo 000)"
+    open_crit="$(curl -fsS --max-time 4 "$API/api/findings?status=open&severity=CRITICAL&limit=200" 2>/dev/null | jq '[.items[]?] | length' 2>/dev/null || echo -1)"
+    st_now="$(curl -fsS --max-time 4 "$API/api/tasks/$TASK_ID" 2>/dev/null | jq -r '.state // "?"' 2>/dev/null || echo '?')"
+    printf '%s\t%s\t%s\t%s\n' "$now" "$h" "$open_crit" "$st_now" >>"$SOAK_WORK/health.tsv"
+    sleep 10
+  done
+) &
+SAMPLE_PID=$!
+
+# binlog rotation <= every 5 min per ADR.
+(
+  while (( $(ts) < END_TS )); do
+    sql_a "FLUSH BINARY LOGS;" && printf '%s\n' "$(ts)" >>"$SOAK_WORK/rotations.tsv"
+    sleep "$ROTATE_SEC"
+  done
+) &
+ROT_PID=$!
+
+# ---------- snapshot helper ----------
+snapshot() { # label
+  local n="$1" out="$SOAK_WORK/snapshots/$n"
+  mkdir -p "$out"
+  docker exec soak-src-a mysql -uroot -proot -N -B -e "
+    FLUSH TABLES WITH READ LOCK;
+    SELECT @@GLOBAL.GTID_EXECUTED;
+    SHOW MASTER STATUS;
+    CHECKSUM TABLE soak.t;
+    UNLOCK TABLES;" >"$out/locked.txt" 2>"$out/locked.err" || { log "snapshot $n lock failed"; return 1; }
+  local master_file master_pos gset chk
+  gset="$(sed -n 1p "$out/locked.txt")"
+  master_file="$(awk 'NR==2{print $1}' "$out/locked.txt")"
+  master_pos="$(awk 'NR==2{print $2}' "$out/locked.txt")"
+  chk="$(awk 'NR==3{print $NF}' "$out/locked.txt")"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$(ts)" "$n" "$master_file" "$master_pos" "$chk" >>"$SOAK_WORK/snapshots.tsv"
+  printf '%s\n' "$gset" >"$out/gtid_executed.txt"
+  api "/api/tasks/$TASK_ID/checkpoint" >"$out/checkpoint.json" 2>/dev/null || true
+  mc_run ls --recursive local/binlog-soak >"$out/objects.txt" 2>/dev/null || true
+  docker exec "$(basename "$(api "/api/tasks/$TASK_ID" | jq -r .owner_worker_id)")" sh -c 'ls -l /data/* 2>/dev/null || ls -lR /data' >"$out/worker-files.txt" 2>/dev/null || true
+  log "snapshot $n at $master_file:$master_pos checksum=$chk"
+}
+
+# ---------- phase 3: timed snapshots + fault schedule ----------
+FAULTS_FULL=(netem netcut halfopen minio-down minio-503 minio-tamper minio-delete diskfull meta-ro meta-cut switchover-good switchover-stale kill-worker kill-meta clock)
+FAULTS_SMOKE=(netem minio-503 switchover-good diskfull meta-ro kill-worker)
+GAP="${SOAK_INJECT_GAP_SEC:-360}"
+FAULT_ROUNDS="${SOAK_FAULT_ROUNDS:-3}"
+
+snapshot_times=()
+if (( DUR >= 1800 )); then
+  step=$(( (DUR - 600) / (SNAP_N + 1) ))
+  for i in $(seq 1 "$SNAP_N"); do
+    jitter=$(( RANDOM % (step / 4 + 1) ))
+    snapshot_times+=($(( $(ts) + i * step + jitter )))
+  done
+fi
+
+next_fault_idx=0; round=0
+declare -a FLIST; [[ "$FAULT_SET" == "full" ]] && FLIST=("${FAULTS_FULL[@]}") || FLIST=("${FAULTS_SMOKE[@]}")
+log "phase3: run for ${DUR}s; faults=${#FLIST[@]}x$FAULT_ROUNDS gap=${GAP}s snaps=$SNAP_N"
+sleep "${SOAK_WARMUP_SEC:-120}"
+
+while (( $(ts) < END_TS )); do
+  now=$(ts)
+  if ((${#snapshot_times[@]} > 0)) && (( now >= snapshot_times[0] )); then
+    idx=$(( SNAP_N - ${#snapshot_times[@]} + 1 ))
+    snapshot "s$idx" || true
+    snapshot_times=("${snapshot_times[@]:1}")
+    continue
+  fi
+  if (( next_fault_idx < ${#FLIST[@]} * FAULT_ROUNDS )); then
+    f="${FLIST[$(( next_fault_idx % ${#FLIST[@]} ))]}"
+    log "inject $f (round $(( next_fault_idx / ${#FLIST[@]} + 1 )))"
+    if ! bash "$ROOT_DIR/scripts/soak/inject.sh" "$f" "${SOAK_FAULT_DUR_SEC:-60}"; then
+      log "inject $f failed (rc=$?)"
+    fi
+    # recovery gate: wait for health to settle before the next injection.
+    deadline=$(( $(ts) + GAP ))
+    while (( $(ts) < deadline )); do
+      st="$(api "/api/tasks/$TASK_ID" | jq -r '.state // "?"' 2>/dev/null || echo '?')"
+      [[ "$st" == "RUNNING" ]] && break
+      sleep 10
+    done
+    (( next_fault_idx++ )) || true
+    continue
+  fi
+  sleep 15
+done
+snapshot "latest" || true
+
+# ---------- phase 4: settle + verdict ----------
+log "phase4: settle"
+wait "$LOAD_PID" || true
+tail -3 "$SOAK_WORK/load.log" | tee -a "$SOAK_WORK/logs/orchestrator.log"
+sql_a "FLUSH BINARY LOGS;"
+sleep "${SOAK_SETTLE_SEC:-90}"
+snapshot "final" || true
+kill "$SAMPLE_PID" "$ROT_PID" 2>/dev/null || true
+
+log "phase5: verdict"
+python3 "$ROOT_DIR/scripts/soak/verdict.py" "$SOAK_WORK" | tee "$SOAK_WORK/report.md"
+rc="${PIPESTATUS[0]}"
+log "done rc=$rc work=$SOAK_WORK"
+exit "$rc"

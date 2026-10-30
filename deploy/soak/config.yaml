@@ -1,0 +1,6 @@
+# Soak server config: secrets come from BINLOG_SERVER_* env in compose.
+listen_addr: "0.0.0.0:8080"
+data_dir: "/data"
+meta_dsn: ""
+upload:
+  use_ssl: false

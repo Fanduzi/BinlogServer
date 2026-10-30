@@ -1163,6 +1163,8 @@ func startWorkerHealthServer(ctx context.Context, listenAddr string, timeoutCfg 
 		}
 		w.WriteHeader(http.StatusOK)
 	})
+	// 进程级运行指标：worker 只有这一个监听口，RSS/fd/goroutine 靠它可观测。
+	mux.Handle("/metrics", api.RuntimeMetricsHandler())
 
 	server, closeIdle := buildHTTPServer(mux, timeoutCfg)
 	ln, err := net.Listen("tcp", listenAddr)

@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+# input: control API on :9999 (GET /point?name=<link>&to=<target>[&cut=1], GET /status)
+# output: TCP forwarding 23306->src-a|src-b:3306, 23316->meta:3306, 29000->minio|http503; repoint switches new connections, cut=1 also resets live ones
+# pos: the single link every soak server path crosses; netem/cut/half-open faults are applied to its eth0 with tc/iptables by scripts/soak/inject.sh
+# note: if this file changes, update this header and scripts/soak/README.md.
+import json
+import socket
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import urlparse, parse_qs
+
+BIND = "0.0.0.0"
+LINKS = {
+    "source": {"port": 23306, "targets": {"a": ("src-a", 3306), "b": ("src-b", 3306)}},
+    "meta": {"port": 23316, "targets": {"meta": ("meta", 3306), "gone": ("127.0.0.1", 1)}},
+    "minio": {"port": 29000, "targets": {"minio": ("minio", 9000), "http503": ("http503", 9000), "gone": ("127.0.0.1", 1)}},
+}
+STATE = {name: next(iter(link["targets"])) for name, link in LINKS.items()}
+LIVE = {name: set() for name in LINKS}
+LOCK = threading.Lock()
+
+
+def pipe(a, b, tag):
+    try:
+        while True:
+            data = a.recv(65536)
+            if not data:
+                break
+            b.sendall(data)
+    except OSError:
+        pass
+    finally:
+        for s in (a, b):
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        with LOCK:
+            LIVE[tag].discard(a)
+
+
+def handle(conn, name):
+    with LOCK:
+        target_name = STATE[name]
+        LIVE[name].add(conn)
+    host, port = LINKS[name]["targets"][target_name]
+    try:
+        up = socket.create_connection((host, port), timeout=10)
+    except OSError:
+        conn.close()
+        with LOCK:
+            LIVE[name].discard(conn)
+        return
+    threading.Thread(target=pipe, args=(conn, up, name), daemon=True).start()
+    threading.Thread(target=pipe, args=(up, conn, name), daemon=True).start()
+
+
+def listener(name):
+    port = LINKS[name]["port"]
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind((BIND, port))
+    srv.listen(128)
+    while True:
+        conn, _ = srv.accept()
+        threading.Thread(target=handle, args=(conn, name), daemon=True).start()
+
+
+class Ctrl(BaseHTTPRequestHandler):
+    def do_GET(self):
+        u = urlparse(self.path)
+        if u.path == "/status":
+            body = json.dumps({n: {"to": STATE[n], "live": len(LIVE[n])} for n in LINKS}).encode()
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if u.path == "/point":
+            q = parse_qs(u.query)
+            name, to = q.get("name", [""])[0], q.get("to", [""])[0]
+            if name not in LINKS or to not in LINKS[name]["targets"]:
+                self.send_error(400, "bad link/target")
+                return
+            with LOCK:
+                STATE[name] = to
+                if q.get("cut", ["0"])[0] == "1":
+                    for s in list(LIVE[name]):
+                        try:
+                            s.shutdown(socket.SHUT_RDWR)
+                        except OSError:
+                            pass
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
+            return
+        self.send_error(404)
+
+    def log_message(self, *a):
+        pass
+
+
+for n in LINKS:
+    threading.Thread(target=listener, args=(n,), daemon=True).start()
+HTTPServer((BIND, 9999), Ctrl).serve_forever()

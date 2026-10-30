@@ -22,3 +22,4 @@ tmp/e2e/data/
 frontend/test-results/
 test-results/
 /migrate
+__pycache__/

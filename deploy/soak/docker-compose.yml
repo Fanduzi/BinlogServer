@@ -1,0 +1,247 @@
+# Soak topology for ADR 0009 §6 (H1): GTID source pair behind a repointable
+# TCP proxy, meta MySQL behind the same proxy, MinIO behind it too, one
+# control-plane and two workers running the image built from this checkout.
+# The proxy owns every link the servers use, so netem/cut/half-open faults
+# and source switchovers all live in one container.
+name: binlog-soak
+
+services:
+  src-a:
+    image: mysql:8.0
+    container_name: soak-src-a
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      TZ: UTC
+    command: --server-id=9101
+    volumes:
+      - ./src-a.cnf:/etc/mysql/conf.d/soak.cnf:ro
+      - src-a-data:/var/lib/mysql
+    ports:
+      - "${SOAK_SRC_A_PORT:-33306}:3306"
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-proot"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+
+  src-b:
+    image: mysql:8.0
+    container_name: soak-src-b
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      TZ: UTC
+    command: --server-id=9102
+    volumes:
+      - ./src-b.cnf:/etc/mysql/conf.d/soak.cnf:ro
+      - src-b-data:/var/lib/mysql
+    ports:
+      - "${SOAK_SRC_B_PORT:-33307}:3306"
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-proot"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+
+  meta:
+    image: mysql:8.0
+    container_name: soak-meta
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      TZ: UTC
+    command: --server-id=9201
+    volumes:
+      - ./meta.cnf:/etc/mysql/conf.d/soak.cnf:ro
+      - meta-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-proot"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+
+  minio:
+    image: minio/minio:latest
+    container_name: soak-minio
+    environment:
+      MINIO_ROOT_USER: soak
+      MINIO_ROOT_PASSWORD: soakpass1
+    command: server /data --console-address ":9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+
+  minio-init:
+    image: minio/mc:latest
+    container_name: soak-minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      sh -c "mc alias set local http://minio:9000 soak soakpass1
+      && (mc mb --ignore-existing local/binlog-soak)
+      && mc anonymous set none local/binlog-soak"
+
+  http503:
+    image: python:3.12-slim
+    container_name: soak-http503
+    command: python3 -c "from http.server import *; s=HTTPServer(('',9000),type('H',(BaseHTTPRequestHandler,),{'do_GET':lambda s:s.send_error(503),'do_PUT':lambda s:s.send_error(503),'do_POST':lambda s:s.send_error(503),'do_HEAD':lambda s:s.send_error(503),'do_DELETE':lambda s:s.send_error(503),'log_message':lambda *a:None})); s.serve_forever()"
+
+  proxy:
+    image: python:3.12-slim
+    container_name: soak-proxy
+    cap_add:
+      - NET_ADMIN
+    volumes:
+      - ./proxy.py:/proxy.py:ro
+    command: >
+      sh -c "apt-get update -qq >/dev/null 2>&1
+      && apt-get install -y -qq iproute2 iptables curl >/dev/null 2>&1
+      && python3 /proxy.py"
+    environment:
+      PROXY_BIND: 0.0.0.0
+    ports:
+      - "${SOAK_PROXY_CTRL_PORT:-29999}:9999"
+
+  cp:
+    build:
+      context: ../..
+      dockerfile: deploy/soak/Dockerfile
+    container_name: soak-cp
+    depends_on:
+      meta:
+        condition: service_healthy
+      proxy:
+        condition: service_started
+    environment:
+      BINLOG_SERVER_MODE: cluster
+      BINLOG_SERVER_CLUSTER_ROLE: control-plane
+      BINLOG_SERVER_LISTEN_ADDR: "0.0.0.0:8080"
+      BINLOG_SERVER_META_DSN: "root:root@tcp(proxy:23316)/soak_meta?parseTime=true"
+      BINLOG_SERVER_DATA_DIR: /data
+      BINLOG_SERVER_HEALTH_SWEEP_INTERVAL_SEC: "${SOAK_SWEEP_SEC:-10}"
+      BINLOG_SERVER_VERIFY_EVERY_SEC: "${SOAK_VERIFY_SEC:-300}"
+      BINLOG_SERVER_HEALTH_OBJECT_LIST_INTERVAL_SEC: "${SOAK_OBJ_LIST_SEC:-60}"
+      BINLOG_SERVER_HEALTH_UPLOAD_LATE_CRITICAL_AFTER_SEC: "${SOAK_UPLOAD_LATE_SEC:-300}"
+      BINLOG_SERVER_UPLOAD_GRACE_SEC: "${SOAK_UPLOAD_GRACE_SEC:-120}"
+      BINLOG_SERVER_CLUSTER_LEASE_TTL_SEC: "${SOAK_LEASE_TTL_SEC:-15}"
+      BINLOG_SERVER_CLUSTER_LEASE_RENEW_INTERVAL_SEC: "${SOAK_LEASE_RENEW_SEC:-5}"
+      BINLOG_SERVER_CLUSTER_LEASE_GRACE_SEC: "${SOAK_LEASE_GRACE_SEC:-20}"
+    volumes:
+      - cp-data:/data
+      - ./config.yaml:/etc/binlog-server/config.yaml:ro
+    ports:
+      - "${SOAK_API_PORT:-18080}:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+
+  w1:
+    build:
+      context: ../..
+      dockerfile: deploy/soak/Dockerfile
+    container_name: soak-w1
+    depends_on:
+      cp:
+        condition: service_started
+      proxy:
+        condition: service_started
+    cap_add:
+      - SYS_TIME
+    environment:
+      BINLOG_SERVER_MODE: cluster
+      BINLOG_SERVER_CLUSTER_ROLE: worker
+      BINLOG_SERVER_CLUSTER_WORKER_ID: soak-w1
+      BINLOG_SERVER_CLUSTER_WORKER_HEALTH_LISTEN_ADDR: "0.0.0.0:8081"
+      BINLOG_SERVER_LISTEN_ADDR: "0.0.0.0:8080"
+      BINLOG_SERVER_META_DSN: "root:root@tcp(proxy:23316)/soak_meta?parseTime=true"
+      BINLOG_SERVER_DATA_DIR: /data
+      BINLOG_SERVER_UPLOAD_ENDPOINT: "http://proxy:29000"
+      BINLOG_SERVER_UPLOAD_BUCKET: binlog-soak
+      BINLOG_SERVER_UPLOAD_ACCESS_KEY: soak
+      BINLOG_SERVER_UPLOAD_SECRET_KEY: soakpass1
+      BINLOG_SERVER_UPLOAD_PREFIX: "soak/"
+      BINLOG_SERVER_UPLOAD_USE_SSL: "false"
+      BINLOG_SERVER_HEALTH_SWEEP_INTERVAL_SEC: "${SOAK_SWEEP_SEC:-10}"
+      BINLOG_SERVER_VERIFY_EVERY_SEC: "${SOAK_VERIFY_SEC:-300}"
+      BINLOG_SERVER_HEALTH_OBJECT_LIST_INTERVAL_SEC: "${SOAK_OBJ_LIST_SEC:-60}"
+      BINLOG_SERVER_HEALTH_UPLOAD_LATE_CRITICAL_AFTER_SEC: "${SOAK_UPLOAD_LATE_SEC:-300}"
+      BINLOG_SERVER_UPLOAD_GRACE_SEC: "${SOAK_UPLOAD_GRACE_SEC:-120}"
+      BINLOG_SERVER_CLUSTER_LEASE_TTL_SEC: "${SOAK_LEASE_TTL_SEC:-15}"
+      BINLOG_SERVER_CLUSTER_LEASE_RENEW_INTERVAL_SEC: "${SOAK_LEASE_RENEW_SEC:-5}"
+      BINLOG_SERVER_CLUSTER_LEASE_GRACE_SEC: "${SOAK_LEASE_GRACE_SEC:-20}"
+      BINLOG_SERVER_HEALTH_REFUSAL_RETRY_CAP_SEC: "${SOAK_REFUSAL_CAP_SEC:-60}"
+    volumes:
+      - w1-data:/data
+      - ./config.yaml:/etc/binlog-server/config.yaml:ro
+    ports:
+      - "${SOAK_W1_HEALTH_PORT:-18081}:8081"
+
+  w2:
+    build:
+      context: ../..
+      dockerfile: deploy/soak/Dockerfile
+    container_name: soak-w2
+    depends_on:
+      cp:
+        condition: service_started
+      proxy:
+        condition: service_started
+    cap_add:
+      - SYS_TIME
+    environment:
+      BINLOG_SERVER_MODE: cluster
+      BINLOG_SERVER_CLUSTER_ROLE: worker
+      BINLOG_SERVER_CLUSTER_WORKER_ID: soak-w2
+      BINLOG_SERVER_CLUSTER_WORKER_HEALTH_LISTEN_ADDR: "0.0.0.0:8081"
+      BINLOG_SERVER_LISTEN_ADDR: "0.0.0.0:8080"
+      BINLOG_SERVER_META_DSN: "root:root@tcp(proxy:23316)/soak_meta?parseTime=true"
+      BINLOG_SERVER_DATA_DIR: /data
+      BINLOG_SERVER_UPLOAD_ENDPOINT: "http://proxy:29000"
+      BINLOG_SERVER_UPLOAD_BUCKET: binlog-soak
+      BINLOG_SERVER_UPLOAD_ACCESS_KEY: soak
+      BINLOG_SERVER_UPLOAD_SECRET_KEY: soakpass1
+      BINLOG_SERVER_UPLOAD_PREFIX: "soak/"
+      BINLOG_SERVER_UPLOAD_USE_SSL: "false"
+      BINLOG_SERVER_HEALTH_SWEEP_INTERVAL_SEC: "${SOAK_SWEEP_SEC:-10}"
+      BINLOG_SERVER_VERIFY_EVERY_SEC: "${SOAK_VERIFY_SEC:-300}"
+      BINLOG_SERVER_HEALTH_OBJECT_LIST_INTERVAL_SEC: "${SOAK_OBJ_LIST_SEC:-60}"
+      BINLOG_SERVER_HEALTH_UPLOAD_LATE_CRITICAL_AFTER_SEC: "${SOAK_UPLOAD_LATE_SEC:-300}"
+      BINLOG_SERVER_UPLOAD_GRACE_SEC: "${SOAK_UPLOAD_GRACE_SEC:-120}"
+      BINLOG_SERVER_CLUSTER_LEASE_TTL_SEC: "${SOAK_LEASE_TTL_SEC:-15}"
+      BINLOG_SERVER_CLUSTER_LEASE_RENEW_INTERVAL_SEC: "${SOAK_LEASE_RENEW_SEC:-5}"
+      BINLOG_SERVER_CLUSTER_LEASE_GRACE_SEC: "${SOAK_LEASE_GRACE_SEC:-20}"
+      BINLOG_SERVER_HEALTH_REFUSAL_RETRY_CAP_SEC: "${SOAK_REFUSAL_CAP_SEC:-60}"
+    volumes:
+      - w2-data:/data
+      - ./config.yaml:/etc/binlog-server/config.yaml:ro
+    ports:
+      - "${SOAK_W2_HEALTH_PORT:-18082}:8081"
+
+  restore:
+    image: mysql:8.0
+    container_name: soak-restore
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      TZ: UTC
+    command: --server-id=9301 --gtid-mode=ON --enforce-gtid-consistency=ON
+    volumes:
+      - ${SOAK_WORK:-../../tmp/soak}:/work
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-proot"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+
+volumes:
+  src-a-data:
+  src-b-data:
+  meta-data:
+  minio-data:
+  cp-data:
+  w1-data:
+  w2-data:
