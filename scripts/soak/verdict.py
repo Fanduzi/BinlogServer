@@ -168,6 +168,10 @@ def file_gtids(path):
 def verify_gtid_chain():
     files = collect_files()
     check("binlog_files_collected", len(files) > 0, f"{len(files)} files")
+    # the task uploads every sealed file — an empty bucket at run end means the
+    # S3 leg was dead the whole time and minio-* evidence was noise
+    keys = s3_keys()
+    check("s3_objects_uploaded", len(keys) > 0, f"{len(keys)} objects")
     per_file = []
     captured = defaultdict(set)
     dupes = 0

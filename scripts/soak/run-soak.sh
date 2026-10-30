@@ -68,6 +68,9 @@ for i in $(seq 1 60); do
 done
 
 sql_meta "CREATE DATABASE IF NOT EXISTS soak_meta;"
+# s3mock has no auto-create: without the bucket every upload fails with
+# NoSuchBucket and the minio-* fault evidence degenerates to noise.
+curl -fsS -X PUT "${SOAK_S3_HTTP:-http://127.0.0.1:${SOAK_S3_PORT:-29001}}/binlog-soak" >/dev/null 2>&1 || true
 dc run --rm -T --entrypoint migrate -v "$ROOT_DIR/migrations:/migrations:ro" cp up --path /migrations --dsn "root:root@tcp(meta:3306)/soak_meta?parseTime=true" >>"$SOAK_WORK/logs/migrate.log" 2>&1
 log "phase1b: servers up"
 dc up -d --wait cp w1 w2
@@ -212,7 +215,9 @@ while (( $(ts) < END_TS )); do
   if (( next_fault_idx < ${#FLIST[@]} * FAULT_ROUNDS )); then
     f="${FLIST[$(( next_fault_idx % ${#FLIST[@]} ))]}"
     log "inject $f (round $(( next_fault_idx / ${#FLIST[@]} + 1 )))"
-    if ! bash "$ROOT_DIR/scripts/soak/inject.sh" "$f" "${SOAK_FAULT_DUR_SEC:-60}"; then
+    if bash "$ROOT_DIR/scripts/soak/inject.sh" "$f" "${SOAK_FAULT_DUR_SEC:-60}"; then
+      :
+    else
       log "inject $f failed (rc=$?)"
     fi
     # recovery gate: wait for health to settle before the next injection.
