@@ -65,13 +65,16 @@ services:
   s3mock:
     image: adobe/s3mock:latest
     container_name: soak-s3mock
-    # Spring Boot only binds --args / SPRING_APPLICATION_JSON reliably across
-    # releases; bare env keys are ignored (the store then defaults to a tmp dir
-    # and every object + the bucket itself vanishes on restart).
-    command:
-      - --com.adobe.testing.s3mock.store.root=/s3mock
-      - --com.adobe.testing.s3mock.store.retainFilesOnExit=true
-      - --com.adobe.testing.s3mock.data.initialBuckets=binlog-soak
+    # the CNB app runs as a non-root user that cannot write the root-owned
+    # volume — it is a test mock, run it as root
+    user: "0"
+    # CNB entrypoint swallows argv, and bare env keys never bound — the store
+    # then falls back to a tmp dir and every object + the bucket itself
+    # vanishes on restart. SPRING_APPLICATION_JSON is the one channel that
+    # always reaches the app.
+    environment:
+      SPRING_APPLICATION_JSON: >-
+        {"com":{"adobe":{"testing":{"s3mock":{"store":{"root":"/s3mock","retainFilesOnExit":true}}}}}}}
     volumes:
       - s3mock-data:/s3mock
     ports:
