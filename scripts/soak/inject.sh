@@ -168,6 +168,9 @@ case "$fault" in
     sleep "$dur"
     curl -fsS "$PROXY_CTRL/point?name=source&to=$cur&cut=1" || true
     resync_replica "$stale" "$cur" || true
+    # documented recovery: repoint to the live source and restart — the task
+    # resumes from its checkpoint, which the live source does cover
+    curl -fsS "${AUTH[@]}" -X POST "$API/api/tasks/$TASK_ID/start" >/dev/null 2>&1 || true
     record "STORAGE_INCONSISTENT,STREAM_REGRESSION,TASK_FAILED,SOURCE_UNREACHABLE,DUMP_STALLED" ;;
   switchover-purged)
     cur="$(curl -fsS "$PROXY_CTRL/status" | jq -r '.source.to')"
@@ -177,6 +180,7 @@ case "$fault" in
     sleep "$dur"
     curl -fsS "$PROXY_CTRL/point?name=source&to=$cur&cut=1" || true
     resync_replica "$purged" "$cur" || true
+    curl -fsS "${AUTH[@]}" -X POST "$API/api/tasks/$TASK_ID/start" >/dev/null 2>&1 || true
     record "TASK_FAILED,SOURCE_UNREACHABLE,STORAGE_INCONSISTENT,DUMP_STALLED" ;;
   kill-worker)
     c="$(owner_container)"
