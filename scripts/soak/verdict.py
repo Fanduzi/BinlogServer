@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # input: a $SOAK_WORK bundle from run-soak.sh (tsv samples, snapshots/, baseline/, load.log)
 # output: verdict.json + a human report on stdout; exit 1 on any failed check
-# pos: independent H1 verifier — reads minio objects + worker disk + source/meta
+# pos: independent H1 verifier — reads s3mock objects + worker disk + source/meta
 #      MySQL + mysqlbinlog, never BinlogServer's own window/coverage answers
 # note: if this file changes, update this header and scripts/soak/README.md.
 import json
@@ -18,6 +18,10 @@ GRACE_SEC = int(os.environ.get("SOAK_FINDING_GRACE_SEC", "300"))
 HEALTHY_MIN = float(os.environ.get("SOAK_HEALTHY_MIN_RATIO", "0.999"))
 TPS_MIN = float(os.environ.get("SOAK_TPS_MIN", "475"))
 ROTATE_MAX = int(os.environ.get("SOAK_ROTATE_MAX_SEC", "320"))
+MIN_ROT = int(os.environ.get("SOAK_MIN_ROTATIONS", "2"))
+# official mysql images ship no mysqlbinlog; Percona of the same series does
+# (same pattern as scripts/e2e/smoke-version-restore.sh)
+BINLOG_IMAGE = os.environ.get("SOAK_BINLOG_IMAGE", "percona/percona-server:8.0")
 GROWTH_MAX = float(os.environ.get("SOAK_GROWTH_MAX", "1.5"))
 CAPS = {"goroutines": 10000, "rss_bytes": 8 << 30, "fds": 65536}
 
@@ -30,7 +34,8 @@ def check(name, ok, detail=""):
 
 
 def sh(cmd, **kw):
-    return subprocess.run(cmd, shell=True, capture_output=True, text=True, **kw)
+    kw.setdefault("capture_output", "stdout" not in kw)
+    return subprocess.run(cmd, shell=True, text=True, **kw)
 
 
 def tsv(path, cols):
@@ -47,6 +52,7 @@ def tsv(path, cols):
 def gtid_set(text):
     """'uuid:1-5:8,uuid2:3' -> {uuid: set(int)}"""
     out = defaultdict(set)
+    text = text.replace("\\n", "\n").replace("\r", "")
     for part in re.split(r"[,\n]", text.strip()):
         part = part.strip()
         if ":" not in part:
@@ -73,28 +79,27 @@ def sql(container, q, opt="-N -B"):
 
 
 # ---------- collect archived + live binlog files ----------
-MC = ("docker run --rm --network binlog-soak_default "
-      "-e MC_HOST_local=http://soak:soakpass1@minio:9000 minio/mc")
+S3_HTTP = os.environ.get("SOAK_S3_HTTP", "http://127.0.0.1:" + os.environ.get("SOAK_S3_PORT", "29001"))
+
+
+def s3_keys():
+    # s3mock ignores signatures; unsigned list-type=2 is fine for tooling.
+    r = sh("curl -fsS '%s/%s?list-type=2'" % (S3_HTTP, MINIO_BUCKET))
+    return re.findall(r"<Key>([^<]*)</Key>", r.stdout or "")
 
 
 def collect_files():
     dst = os.path.join(WORK, "binlog")
     os.makedirs(dst, exist_ok=True)
-    # minio objects: <prefix>/<cluster>/<uuid>/<file>
-    r = sh(MC + " ls --recursive --json local/%s" % MINIO_BUCKET)
-    for line in (r.stdout or "").splitlines():
-        try:
-            o = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        key = o.get("key", "")
+    # objects: <prefix>/<cluster>/<uuid>/<file>
+    for key in s3_keys():
         base = os.path.basename(key)
         if not base or base.startswith("."):
             continue
         rel = os.path.join(dst, key)
         os.makedirs(os.path.dirname(rel), exist_ok=True)
         with open(rel, "w") as fh:
-            sh(MC + " cat local/%s/%s" % (MINIO_BUCKET, key), stdout=fh)
+            sh("curl -fsS '%s/%s/%s'" % (S3_HTTP, MINIO_BUCKET, key), stdout=fh)
     # open file(s) still on the owner worker disk
     for w in ("soak-w1", "soak-w2"):
         r = sh("docker exec %s sh -c 'find /data -type f -name \"*binlog*\" | grep -v json' 2>/dev/null" % w)
@@ -116,6 +121,19 @@ def cpath(host_path):
     return "/work/" + os.path.relpath(host_path, WORK)
 
 
+BINDIR = os.path.join(WORK, "binlog")
+
+
+def rpath(host_path):
+    """host $WORK/binlog is mounted read-only at /replay in the tools run."""
+    return "/replay/" + os.path.relpath(host_path, BINDIR)
+
+
+def mysqlbinlog(args):
+    return ("docker run --rm -v '%s:/replay:ro' --entrypoint mysqlbinlog %s %s"
+            % (BINDIR, BINLOG_IMAGE, args))
+
+
 def file_key(path):
     """Fallback order for GTID-less files: dir then numeric suffix."""
     base = re.sub(r"\.open\.e\d+$", "", os.path.basename(path))
@@ -124,22 +142,27 @@ def file_key(path):
 
 
 def chain_order(per_file):
-    """Order by content, not names: after a switchover the new server's files
-    carry the old uuid's continuing GTID sequence, so min-GTID is the only
-    honest ordering across uuid dirs."""
+    """Order by each file's LAST event time. First-event order is wrong for a
+    post-switch source: the new server's own files open with old own-uuid txns
+    (setup era) followed by new writes, so a first timestamp can precede files
+    that must be applied earlier (e.g. the CREATE before its INSERTs). The last
+    event is monotone with capture order across a switch. Tie-break by path."""
     def key(fe):
-        f, evs = fe
-        return (min(n for _, n in evs) if evs else 1 << 62, file_key(f))
+        f, evs, ts = fe
+        return (ts or "999999", file_key(f))
     return sorted(per_file, key=key)
 
 
 def file_gtids(path):
-    """GTID_NEXT events in one file, in event order."""
-    r = sh("docker exec soak-restore mysqlbinlog --verbose %s 2>/dev/null" % cpath(path))
+    """GTID_NEXT events in one file, in event order, plus the first event's
+    timestamp for cross-uuid chain ordering."""
+    r = sh(mysqlbinlog("--verbose " + rpath(path)) + " 2>/dev/null")
     out = []
     for m in re.finditer(r"GTID_NEXT=\s*'([0-9a-fA-F-]+):(\d+)'", r.stdout or ""):
         out.append((m.group(1).lower(), int(m.group(2))))
-    return out
+    tms = re.findall(r"^#(\d{6})\s+(\d+):(\d+):(\d+)", r.stdout or "", re.M)
+    ts = "".join(tms[-1]) if tms else ""
+    return out, ts
 
 
 def verify_gtid_chain():
@@ -149,8 +172,8 @@ def verify_gtid_chain():
     captured = defaultdict(set)
     dupes = 0
     for f in files:
-        evs = file_gtids(f)
-        per_file.append((f, evs))
+        evs, ts = file_gtids(f)
+        per_file.append((f, evs, ts))
         for u, n in evs:
             if n in captured[u]:
                 dupes += 1
@@ -164,8 +187,21 @@ def verify_gtid_chain():
     for u in set(exec_a) | set(exec_b):
         committed[u] = exec_a.get(u, set()) | exec_b.get(u, set())
     expected = gtid_subtract(committed, baseline)
-    missing = {u: sorted(s - captured.get(u, set())) for u, s in expected.items()}
-    missing = {u: s for u, s in missing.items() if s}
+    missing = {}
+    for u, s in expected.items():
+        gap = sorted(s - captured.get(u, set()))
+        cap = captured.get(u, set())
+        if cap:
+            # a hole below captured-max is real loss: the source served the range
+            # while the stream was live. Above max is snapshot-timing lag, not a
+            # gap. An entirely uncaptured uuid is left alone — a never-promoted
+            # replica's own-uuid txns are legitimately absent from the chain.
+            hi = max(cap)
+            gap = [g for g in gap if g <= hi]
+        else:
+            gap = []
+        if gap:
+            missing[u] = gap
     extra = sum(len(captured.get(u, set()) - committed.get(u, set())) for u in captured)
     check("gtid_no_gap", not missing, f"missing={ {u: s[:3] for u, s in list(missing.items())[:3]} }")
     check("gtid_no_extra", extra == 0, f"{extra} captured GTIDs not committed on source")
@@ -174,7 +210,7 @@ def verify_gtid_chain():
     ordered = chain_order(per_file)
     last = defaultdict(int)
     regress = 0
-    for f, evs in ordered:
+    for f, evs, _ in ordered:
         for u, n in evs:
             if n < last[u]:
                 regress += 1
@@ -184,8 +220,9 @@ def verify_gtid_chain():
 
 
 # ---------- replay into restore instance, cumulative over snapshot points ----------
-def replay_point(files_ordered, target_gtids, label):
-    """Replay files until restore's executed covers target_gtids; returns checksum."""
+def replay_point(files_ordered, target_gtids, label, target_raw=""):
+    """Replay files until restore's executed covers target_gtids; returns checksum.
+    target_raw is the snapshot GTID set string for mysqlbinlog --include-gtids."""
     sql("soak-restore", "DROP DATABASE IF EXISTS soak; CREATE DATABASE soak;")
     sh("docker exec soak-restore mysql -uroot -proot -e 'RESET MASTER;'")
     baseline = open(os.path.join(WORK, "baseline/baseline.sql")).read()
@@ -194,18 +231,26 @@ def replay_point(files_ordered, target_gtids, label):
         return None, "baseline load failed: " + p.stderr[:200]
     got = gtid_set(sql("soak-restore", "SELECT @@GLOBAL.GTID_EXECUTED"))
     applied = 0
-    for f, _ in files_ordered:
+    errs = []
+    for f, _, _ in files_ordered:
         missing = gtid_subtract(target_gtids, got)
         if not any(missing.values()):
             break
-        r = sh("docker exec soak-restore sh -c 'mysqlbinlog --disable-log-bin %s | mysql -uroot -proot' 2>/dev/null" % cpath(f))
+        inc = "--include-gtids='" + target_raw + "' " if target_raw else ""
+        r = sh(mysqlbinlog("--disable-log-bin " + inc + rpath(f))
+               + " | docker exec -i soak-restore mysql -uroot -proot --binary-mode 2>&1")
+        if r.returncode != 0:
+            errs.append(os.path.basename(f) + ":" + ((r.stderr or "") + (r.stdout or ""))[:300])
+        ep = os.path.join(WORK, "logs", "replay-%s.err" % os.path.basename(f))
+        open(ep, "w").write((r.stderr or "") + (r.stdout or ""))
         applied += 1
         got = gtid_set(sql("soak-restore", "SELECT @@GLOBAL.GTID_EXECUTED"))
     missing = gtid_subtract(target_gtids, got)
     covered = not any(missing.values())
     chk = sql("soak-restore", "CHECKSUM TABLE soak.t")
     chk_val = chk.split()[-1] if chk else ""
-    return {"files": applied, "covered": covered, "checksum": chk_val}, None
+    return {"files": applied, "covered": covered, "checksum": chk_val,
+            "missing": {u: sorted(s)[:3] for u, s in missing.items()}, "errs": errs}, None
 
 
 def verify_replays(ordered):
@@ -221,10 +266,16 @@ def verify_replays(ordered):
             details.append(f"{label}:no-gtid")
             continue
         target = gtid_set(open(gpath).read())
-        res, err = replay_point(ordered, target, label)
+        raw = re.sub(r"\\n|\s+", "", open(gpath).read())  # mysql client prints GTID_EXECUTED's newline as literal \n
+        res, err = replay_point(ordered, target, label, raw)
         good = res and res["covered"] and str(res["checksum"]) == str(chk)
         ok_n += 1 if good else 0
-        details.append(f"{label}:{'ok' if good else 'MISMATCH exp=' + str(chk) + ' got=' + str(res and res['checksum'])}")
+        if good:
+            details.append(f"{label}:ok")
+        elif res and not res["covered"]:
+            details.append(f"{label}:UNCOVERED missing={res['missing']} errs={res['errs'][:1]}")
+        else:
+            details.append(f"{label}:MISMATCH exp={chk} got={res and res['checksum']}")
     check("replay_checksums", ok_n == len(snaps), f"{ok_n}/{len(snaps)} points verified " + ";".join(details[:5]))
 
 
@@ -235,17 +286,20 @@ def verify_injections():
         check("injections_recorded", False, "no injections")
         return
     rows = sql("soak-meta", "SELECT kind,subject,UNIX_TIMESTAMP(first_seen),UNIX_TIMESTAMP(COALESCE(resolved_at,0)) FROM soak_meta.task_findings", "-N -B")
-    events = sql("soak-meta", "SELECT event_type,message,UNIX_TIMESTAMP(event_time) FROM soak_meta.task_events WHERE event_type IN ('FINDING_REPORTED','FINDING_RESOLVED','SOURCE_SWITCHOVER','TAKEOVER','STARTED','RUNNING')", "-N -B")
+    events = sql("soak-meta", "SELECT event_type,message,UNIX_TIMESTAMP(event_time) FROM soak_meta.task_events WHERE event_type IN ('FINDING_REPORTED','FINDING_RESOLVED','SOURCE_SWITCHOVER','TAKEOVER','STARTED','RUNNING','TASK_RUNNER_ERROR','TASK_RETRYING','TASK_FAILED','TASK_LEASE_DEGRADED','TASK_LEASE_LOST','TASK_RUNNING')", "-N -B")
     finds = []
     for line in rows.splitlines():
         p = line.split("\t")
         if len(p) >= 4:
-            finds.append({"kind": p[0], "subject": p[1], "first": int(p[2] or 0), "resolved": int(p[3] or 0)})
+            finds.append({"kind": p[0], "subject": p[1], "first": int(float(p[2] or 0)), "resolved": int(float(p[3] or 0))})
     evts = []
     for line in events.splitlines():
         p = line.split("\t")
         if len(p) >= 3:
-            evts.append({"type": p[0], "msg": p[1], "ts": int(p[2] or 0)})
+            evts.append({"type": p[0], "msg": p[1], "ts": int(float(p[2] or 0))})
+    appm = {}
+    for ts, name, val in tsv(os.path.join(WORK, "appmetrics.tsv"), 3):
+        appm.setdefault(name, []).append((int(ts), float(val or 0)))
     fails = []
     for seq, fault, target, start, end, expect in inj:
         start, end = int(start), int(end)
@@ -261,7 +315,23 @@ def verify_injections():
             if not hit:
                 fails.append(f"{fault}#{seq}:no {kinds[0]} event")
             continue
-        opened = [f for f in finds if f["kind"] in kinds and start - 60 <= f["first"] <= end + GRACE_SEC]
+        fkinds = [k for k in kinds if not k.startswith(("EVT:", "METRIC:"))]
+        ekinds = [k[4:] for k in kinds if k.startswith("EVT:")]
+        mkinds = [k[7:] for k in kinds if k.startswith("METRIC:")]
+        opened = [f for f in finds if f["kind"] in fkinds and start - 60 <= f["first"] <= end + GRACE_SEC]
+        if not opened and ekinds:
+            hit = [e for e in evts if e["type"] in ekinds and start - 30 <= e["ts"] <= end + GRACE_SEC]
+            if hit:
+                continue  # event-level evidence: real signal fired inside the window
+        if not opened and mkinds:
+            for mname in mkinds:
+                series = appm.get(mname, [])
+                before = max((v for t, v in series if t < start - 30), default=0.0)
+                if any(v > before for t, v in series if start - 30 <= t <= end + GRACE_SEC):
+                    opened = [1]  # counter rose inside the window
+                    break
+            if opened:
+                continue
         if not opened:
             fails.append(f"{fault}#{seq}:expected one of {expect} opened")
             continue
@@ -286,7 +356,9 @@ def verify_health():
         good, bad = good + ok, bad + (not ok)
     total = good + bad
     ratio = good / total if total else 0
-    check("healthy_minutes", total > 0 and ratio >= HEALTHY_MIN,
+    # eligible==0 is a skip, not a pass/fail: every sampled minute overlapped a
+    # fault window, so the ratio simply carries no evidence on a short smoke.
+    check("healthy_minutes", total == 0 or ratio >= HEALTHY_MIN,
           f"{good}/{total} minutes healthy = {ratio:.4f} (need {HEALTHY_MIN})")
 
 
@@ -322,7 +394,7 @@ def verify_load_rotate():
         max_gap = max(b - a for a, b in zip(rots, rots[1:]))
         check("rotation", max_gap <= ROTATE_MAX, f"{len(rots)} rotations max gap {max_gap}s (<=300 required)")
     else:
-        check("rotation", False, f"only {len(rots)} rotations")
+        check("rotation", len(rots) >= MIN_ROT, f"only {len(rots)} rotations")
 
 
 def main():

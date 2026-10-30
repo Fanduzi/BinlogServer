@@ -47,6 +47,7 @@ services:
     container_name: soak-meta
     environment:
       MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: soak_meta
       TZ: UTC
     command: --server-id=9201
     volumes:
@@ -58,31 +59,25 @@ services:
       timeout: 3s
       retries: 40
 
-  minio:
-    image: minio/minio:latest
-    container_name: soak-minio
+  # adobe/s3mock: S3-compatible store that accepts any credentials and persists
+  # objects under /s3mock; plain unsigned HTTP works for the verdict + fault
+  # tooling, so no mc/aws-cli helper image is needed.
+  s3mock:
+    image: adobe/s3mock:latest
+    container_name: soak-s3mock
     environment:
-      MINIO_ROOT_USER: soak
-      MINIO_ROOT_PASSWORD: soakpass1
-    command: server /data --console-address ":9001"
+      initialBuckets: binlog-soak
+      root: /s3mock
+      retainFilesOnExit: "true"
     volumes:
-      - minio-data:/data
+      - s3mock-data:/s3mock
+    ports:
+      - "${SOAK_S3_PORT:-29001}:9090"
     healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
+      test: ["CMD", "bash", "-c", "echo > /dev/tcp/127.0.0.1/9090"]
       interval: 5s
       timeout: 3s
       retries: 40
-
-  minio-init:
-    image: minio/mc:latest
-    container_name: soak-minio-init
-    depends_on:
-      minio:
-        condition: service_healthy
-    entrypoint: >
-      sh -c "mc alias set local http://minio:9000 soak soakpass1
-      && (mc mb --ignore-existing local/binlog-soak)
-      && mc anonymous set none local/binlog-soak"
 
   http503:
     image: python:3.12-slim
@@ -90,35 +85,41 @@ services:
     command: python3 -c "from http.server import *; s=HTTPServer(('',9000),type('H',(BaseHTTPRequestHandler,),{'do_GET':lambda s:s.send_error(503),'do_PUT':lambda s:s.send_error(503),'do_POST':lambda s:s.send_error(503),'do_HEAD':lambda s:s.send_error(503),'do_DELETE':lambda s:s.send_error(503),'log_message':lambda *a:None})); s.serve_forever()"
 
   proxy:
-    image: python:3.12-slim
+    build:
+      context: .
+      dockerfile: proxy.Dockerfile
     container_name: soak-proxy
     cap_add:
       - NET_ADMIN
-    volumes:
-      - ./proxy.py:/proxy.py:ro
-    command: >
-      sh -c "apt-get update -qq >/dev/null 2>&1
-      && apt-get install -y -qq iproute2 iptables curl >/dev/null 2>&1
-      && python3 /proxy.py"
     environment:
       PROXY_BIND: 0.0.0.0
     ports:
       - "${SOAK_PROXY_CTRL_PORT:-29999}:9999"
+      - "${SOAK_PROXY_SRC_PORT:-33316}:23306"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9999/status"]
+      interval: 3s
+      timeout: 2s
+      retries: 40
 
   cp:
     build:
       context: ../..
       dockerfile: deploy/soak/Dockerfile
+      args:
+        GO_IMAGE: "${SOAK_GO_IMAGE:-golang:1.26-bookworm}"
     container_name: soak-cp
     depends_on:
       meta:
         condition: service_healthy
       proxy:
-        condition: service_started
+        condition: service_healthy
     environment:
       BINLOG_SERVER_MODE: cluster
       BINLOG_SERVER_CLUSTER_ROLE: control-plane
       BINLOG_SERVER_LISTEN_ADDR: "0.0.0.0:8080"
+      BINLOG_SERVER_API_AUTH_ENABLED: "true"
+      BINLOG_SERVER_API_AUTH_BEARER_TOKEN: soak-token
       BINLOG_SERVER_META_DSN: "root:root@tcp(proxy:23316)/soak_meta?parseTime=true"
       BINLOG_SERVER_DATA_DIR: /data
       BINLOG_SERVER_HEALTH_SWEEP_INTERVAL_SEC: "${SOAK_SWEEP_SEC:-10}"
@@ -144,12 +145,14 @@ services:
     build:
       context: ../..
       dockerfile: deploy/soak/Dockerfile
+      args:
+        GO_IMAGE: "${SOAK_GO_IMAGE:-golang:1.26-bookworm}"
     container_name: soak-w1
     depends_on:
       cp:
         condition: service_started
       proxy:
-        condition: service_started
+        condition: service_healthy
     cap_add:
       - SYS_TIME
     environment:
@@ -158,9 +161,11 @@ services:
       BINLOG_SERVER_CLUSTER_WORKER_ID: soak-w1
       BINLOG_SERVER_CLUSTER_WORKER_HEALTH_LISTEN_ADDR: "0.0.0.0:8081"
       BINLOG_SERVER_LISTEN_ADDR: "0.0.0.0:8080"
+      BINLOG_SERVER_API_AUTH_ENABLED: "true"
+      BINLOG_SERVER_API_AUTH_BEARER_TOKEN: soak-token
       BINLOG_SERVER_META_DSN: "root:root@tcp(proxy:23316)/soak_meta?parseTime=true"
       BINLOG_SERVER_DATA_DIR: /data
-      BINLOG_SERVER_UPLOAD_ENDPOINT: "http://proxy:29000"
+      BINLOG_SERVER_UPLOAD_ENDPOINT: "proxy:29000"
       BINLOG_SERVER_UPLOAD_BUCKET: binlog-soak
       BINLOG_SERVER_UPLOAD_ACCESS_KEY: soak
       BINLOG_SERVER_UPLOAD_SECRET_KEY: soakpass1
@@ -180,17 +185,24 @@ services:
       - ./config.yaml:/etc/binlog-server/config.yaml:ro
     ports:
       - "${SOAK_W1_HEALTH_PORT:-18081}:8081"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8081/healthz"]
+      interval: 3s
+      timeout: 2s
+      retries: 60
 
   w2:
     build:
       context: ../..
       dockerfile: deploy/soak/Dockerfile
+      args:
+        GO_IMAGE: "${SOAK_GO_IMAGE:-golang:1.26-bookworm}"
     container_name: soak-w2
     depends_on:
       cp:
         condition: service_started
       proxy:
-        condition: service_started
+        condition: service_healthy
     cap_add:
       - SYS_TIME
     environment:
@@ -199,9 +211,11 @@ services:
       BINLOG_SERVER_CLUSTER_WORKER_ID: soak-w2
       BINLOG_SERVER_CLUSTER_WORKER_HEALTH_LISTEN_ADDR: "0.0.0.0:8081"
       BINLOG_SERVER_LISTEN_ADDR: "0.0.0.0:8080"
+      BINLOG_SERVER_API_AUTH_ENABLED: "true"
+      BINLOG_SERVER_API_AUTH_BEARER_TOKEN: soak-token
       BINLOG_SERVER_META_DSN: "root:root@tcp(proxy:23316)/soak_meta?parseTime=true"
       BINLOG_SERVER_DATA_DIR: /data
-      BINLOG_SERVER_UPLOAD_ENDPOINT: "http://proxy:29000"
+      BINLOG_SERVER_UPLOAD_ENDPOINT: "proxy:29000"
       BINLOG_SERVER_UPLOAD_BUCKET: binlog-soak
       BINLOG_SERVER_UPLOAD_ACCESS_KEY: soak
       BINLOG_SERVER_UPLOAD_SECRET_KEY: soakpass1
@@ -221,6 +235,11 @@ services:
       - ./config.yaml:/etc/binlog-server/config.yaml:ro
     ports:
       - "${SOAK_W2_HEALTH_PORT:-18082}:8081"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8081/healthz"]
+      interval: 3s
+      timeout: 2s
+      retries: 60
 
   restore:
     image: mysql:8.0
@@ -241,7 +260,7 @@ volumes:
   src-a-data:
   src-b-data:
   meta-data:
-  minio-data:
+  s3mock-data:
   cp-data:
   w1-data:
   w2-data:

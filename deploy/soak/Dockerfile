@@ -1,6 +1,7 @@
 # binlog-server image for the soak topology: build from this checkout so the
 # soak always exercises the tree under test.
-FROM golang:1.24-bookworm AS build
+ARG GO_IMAGE=golang:1.26-bookworm
+FROM ${GO_IMAGE} AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download

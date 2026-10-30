@@ -13,7 +13,7 @@ BIND = "0.0.0.0"
 LINKS = {
     "source": {"port": 23306, "targets": {"a": ("src-a", 3306), "b": ("src-b", 3306)}},
     "meta": {"port": 23316, "targets": {"meta": ("meta", 3306), "gone": ("127.0.0.1", 1)}},
-    "minio": {"port": 29000, "targets": {"minio": ("minio", 9000), "http503": ("http503", 9000), "gone": ("127.0.0.1", 1)}},
+    "minio": {"port": 29000, "targets": {"minio": ("s3mock", 9090), "http503": ("http503", 9000), "gone": ("127.0.0.1", 1)}},
 }
 STATE = {name: next(iter(link["targets"])) for name, link in LINKS.items()}
 LIVE = {name: set() for name in LINKS}

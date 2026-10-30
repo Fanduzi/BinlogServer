@@ -1,0 +1,36 @@
+# deploy/soak — H1 长跑证据拓扑（ADR 0009 §6）
+
+`scripts/soak/run-soak.sh` 的 compose 拓扑：GTID 双源、meta 库、s3mock
+对象存储、可重指 TCP 代理、控制面 + 两 worker、独立 restore 实例。
+所有源/meta/对象流量都先过代理容器，故障注入才有单一控制点。
+
+## 成员
+
+| 文件 | 角色 |
+|---|---|
+| `docker-compose.yml` | 唯一拓扑定义：src-a/src-b（GTID 双源）、meta、s3mock、http503、proxy、cp、w1、w2、restore |
+| `Dockerfile` | binlog-server/migrate 一体化镜像（builder 默认 `golang:1.26-bookworm`，跟随 go.mod） |
+| `proxy.Dockerfile` | 代理镜像：python + iproute2/iptables/curl（netem/断连/重指需要） |
+| `proxy.py` | TCP 转发 + `/point` 控制 API：重指上游、`cut=1` 断活连接、`/status` 查当前指向 |
+| `config.yaml` | cp/w1/w2 共用配置：meta DSN、对象端点 `proxy:29000`（无 scheme、`use_ssl:false`）、API auth |
+| `src-a.cnf` / `src-b.cnf` | 源库 GTID+ROW+binlog 参数；src-b 开 `log_replica_updates` |
+| `meta.cnf` | 元数据库参数（`MYSQL_DATABASE=soak_meta`） |
+
+## 接口
+
+- 代理对外端口：源 `23306`（宿主 `SOAK_PROXY_SRC_PORT`）、meta `23316`、
+  对象 `29000`；控制 API `SOAK_PROXY_CTRL`（默认 `http://127.0.0.1:29999`）。
+- `proxy.py` 转发目标表：`source→a|b`、`meta→meta`、`minio→s3mock|http503|gone`。
+- s3mock 不校验签名：宿主 `$SOAK_S3_HTTP`（默认 `http://127.0.0.1:29001`）
+  无签名 HTTP 即可列/下/改/删 `binlog-soak` 桶对象。
+- worker 健康口 8081/8082（宿主 18081/18082）暴露 `/metrics`
+  （go_goroutines/process_*），是 H1 资源证据源。
+- API 走 `Authorization: Bearer`（compose 内 `soak-token`）；healthz 公开。
+
+## 依赖
+
+- 镜像：`mysql:8.0`（src/meta/restore）、`adobe/s3mock`（对象存储，
+  无需 mc/aws-cli 辅助镜像）、`golang:1.26-bookworm`（builder）、
+  `python:3.12-slim`（代理基底）。
+- 运行依赖 `scripts/soak/` 三个脚本；对象故障名沿用 `minio-*`。
+- meta schema 必须先 `migrate up` 再起 cp/w1/w2（run-soak.sh phase1 负责）。

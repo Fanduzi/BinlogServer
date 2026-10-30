@@ -14,8 +14,8 @@
 | `load.go` | TPS 驱动：共享令牌桶控速，DML 混合（55% insert / 25% update / 15% delete / 5% marker）+ DDL 旁路；末尾输出 avg tps |
 | `verdict.py` | 独立验证：GTID 连续性/无重叠、N 点回放校验、注入↔finding 交叉、健康分钟比、资源有界 |
 
-配套：`deploy/soak/`（compose 拓扑：src-a/src-b GTID 源、meta、minio、
-可重指 TCP 代理 soak-proxy、cp、w1、w2、独立 restore 实例）。
+配套：`deploy/soak/`（compose 拓扑：src-a/src-b GTID 源、meta、s3mock
+对象存储、可重指 TCP 代理 soak-proxy、cp、w1、w2、独立 restore 实例）。
 
 ## 接口
 
@@ -39,19 +39,39 @@ SOAK_DUR_SEC=600 SOAK_FAULT_SET=smoke SOAK_FAULT_ROUNDS=1 \
   `/metrics`（go_goroutines/process_*，H1 资源证据源）。
 - `deploy/soak/proxy.py`：soak-proxy 容器内 TCP 转发+`/point` 重指 API；
   所有源/meta/对象流量唯一通道，netem/iptables 故障都打在它的 eth0。
-- `minio/mc` 以 `docker run --network binlog-soak_default` 辅助容器调用
-  （minio server 镜像不含 mc）。
-- 故障→finding 期望表在 inject.sh 各分支 `record` 行；verdict 直读
-  meta 库 `task_findings`/`task_events` 核对开/关时间，不走 API。
+- 对象存储是 `adobe/s3mock`（不校验签名）：对象枚举/下载/篡改/删除全部
+  走宿主机 `$SOAK_S3_HTTP`（默认 `http://127.0.0.1:29001`）的无签名 HTTP，
+  不需要 mc/aws-cli 辅助镜像。故障名沿用 `minio-*`（语义=对象存储）。
+- 故障→证据期望表在 inject.sh 各分支 `record` 行，三类期望可混写：
+  finding kind（`task_findings` 开窗）、`EVT:<type>`（`task_events` 行）、
+  `METRIC:<name>`（cp `/metrics` 计数器在窗口内上涨，如
+  `binlog_server_upload_failures_total`——短暂对象故障的持久证据，
+  窗口恢复后 finding 层本可无痕）。verdict 直读 meta 库核对，不走 API。
+- `switchover-good` 是真实晋升流程：先对 src-a 加 FTWRL 冻结写、等
+  `GTID_SUBSET(A_exec, B_exec)` 成立、停 B 复制再切代理——否则 A 上
+  检查窗口内新提交的事务会让 B 变旧，产品的 stale-primary 防护正确地
+  拒绝跟随（这是防护存在的意义，harness 必须先把 B 追平）。
+- `switchover-stale`/`switchover-purged` 方向感知：读取代理当前源，
+  把「另一侧」做成旧源切过去，期望防护拒绝，随后切回并 resync。
+- `diskfull` 用 `fallocate` 瞬时占满 owner `/data`（留 ~4MiB），
+  dd 兜底；集群下证据是 runner error 事件 + LEASE_DEGRADED/接管链，
+  不是本地写失败的 finding（那类 finding 针对 meta 写）。
 
 ## verdict 判项（ADR §6）
 
 - `tps`：load.log 平均 ≥475（500 的 95% 容忍抖动）。
 - `rotation`：相邻 FLUSH 间隔 ≤320s（5min+缓冲）。
 - `gtid_no_gap` / `gtid_no_overlap` / `gtid_no_extra` /
-  `gtid_monotone_files`：归档 binlog 的 GTID 集 == 源 committed ∖ baseline。
-- `replay_checksums`：10 随机点 + latest/final 的 baseline+逐文件回放到
-  `snapshots/<n>/gtid_executed.txt` 后 `CHECKSUM TABLE soak.t` 等于快照值。
+  `gtid_monotone_files`：归档 binlog 的 GTID 集 == 源 committed ∖ baseline；
+  缺口判定到该 uuid 捕获 max 为止（高于 max 的缺失属快照时延，
+  低于 max 的缺失——含捕获前缘缺漏——是真洞）。
+- `replay_checksums`：快照在源上 FTWRL 下同点取 `gtid_executed`+
+  `CHECKSUM`；回放用 `mysqlbinlog --include-gtids=<快照集>` 精确到快照
+  点（快照后提交的事务不会越界应用）；文件顺序按**末事件时间**排
+  （首事件序在切换后会错——新主自己的文件以旧 own-uuid 事务开头，
+  会把含 CREATE 的先序文件排到后面，回放先撞 INSERT）。
+  覆盖不到的快照报 `UNCOVERED`（捕获没到快照点=任务死/落后），
+  与 checksum 不符的 `MISMATCH` 分开标注。
 - `injection_findings`：每次注入在 [start-60, end+grace] 内有期望 finding
   开启且已关闭（或对应事件）；`STABLE` 类（clock）要求窗口内零新增。
 - `healthy_minutes`：注入窗口外的分钟粒度健康率 ≥99.9%（API 200 +

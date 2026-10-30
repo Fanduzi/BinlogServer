@@ -8,6 +8,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 COMPOSE="${COMPOSE_FILE:-$ROOT_DIR/deploy/soak/docker-compose.yml}"
 API="${SOAK_API:-http://127.0.0.1:18080}"
+TOKEN="${SOAK_API_TOKEN:-soak-token}"
+AUTH=(-H "Authorization: Bearer $TOKEN")
 TASK_ID="${SOAK_TASK_ID:-}"
 WORK="${SOAK_WORK:-$ROOT_DIR/tmp/soak}"
 PROXY_CTRL="${SOAK_PROXY_CTRL:-http://127.0.0.1:29999}"
@@ -15,8 +17,28 @@ INJECTIONS="${SOAK_INJECTIONS:-$WORK/injections.tsv}"
 
 dc() { docker compose -f "$COMPOSE" "$@"; }
 cex() { docker exec "$@"; }
-mc_run() { # minio server image has no mc; run the mc image on the soak network
-  docker run --rm --network binlog-soak_default -e MC_HOST_local=http://soak:soakpass1@minio:9000 minio/mc "$@"
+S3_HTTP="${SOAK_S3_HTTP:-http://127.0.0.1:${SOAK_S3_PORT:-29001}}"
+BUCKET="binlog-soak"
+s3_keys() { # s3mock ignores signatures; unsigned list-type=2 is fine for tooling
+  curl -fsS "$S3_HTTP/$BUCKET?list-type=2" | grep -o '<Key>[^<]*' | sed 's/<Key>//'
+}
+src_now() { curl -fsS "$PROXY_CTRL/status" | jq -r '.source.to' | sed 's/^a$/src-a/;s/^b$/src-b/'; }
+force_seal() { # rotate the live source so a seal+upload attempt lands inside the window
+  cex "soak-$(src_now)" mysql -uroot -proot -e "FLUSH BINARY LOGS;" || true
+}
+resync_replica() { # resync_replica <stale-side> <live-side>: replicate stale from live
+  local stale="$1" cur="$2"
+  # the live side needs a replication account too; create idempotently
+  cex "soak-src-$cur" mysql -uroot -proot -e \
+    "CREATE USER IF NOT EXISTS 'repl'@'%' IDENTIFIED BY 'replpass'; GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO 'repl'@'%';" || true
+  cex "soak-src-$stale" mysql -uroot -proot -e \
+    "STOP REPLICA; CHANGE REPLICATION SOURCE TO SOURCE_HOST='src-$cur',SOURCE_USER='repl',SOURCE_PASSWORD='replpass',SOURCE_AUTO_POSITION=1,GET_SOURCE_PUBLIC_KEY=1; START REPLICA;" || true
+}
+unlock_a() { # end the FTWRL holder session on src-a (KILL needs a literal id)
+  local lid
+  lid="$(docker exec soak-src-a mysql -uroot -proot -Nse \
+    "SELECT ID FROM information_schema.PROCESSLIST WHERE INFO LIKE '%DO SLEEP%' LIMIT 1" 2>/dev/null | tr -d ' \r\n')"
+  [[ -n "$lid" ]] && docker exec soak-src-a mysql -uroot -proot -e "KILL $lid" 2>/dev/null || true
 }
 
 fault="${1:?fault name}"; dur="${2:-60}"
@@ -24,7 +46,7 @@ fault="${1:?fault name}"; dur="${2:-60}"
 
 owner_container() {
   local owner
-  owner="$(curl -fsS "$API/api/tasks/$TASK_ID" | jq -r '.owner_worker_id // empty')"
+  owner="$(curl -fsS "${AUTH[@]}" "$API/api/tasks/$TASK_ID" | jq -r '.owner_worker_id // empty')"
   case "$owner" in
     soak-w1) echo soak-w1 ;;
     soak-w2) echo soak-w2 ;;
@@ -55,7 +77,7 @@ case "$fault" in
     cex soak-proxy sh -c "tc qdisc add dev eth0 root handle 1: prio; tc qdisc add dev eth0 parent 1:3 handle 30: netem delay 2000ms loss 30%; tc filter add dev eth0 protocol ip parent 1:0 u32 match ip dst $ip flowid 1:3"
     sleep "$dur"
     cex soak-proxy sh -c "tc qdisc del dev eth0 root" || true
-    record "DUMP_STALLED,SOURCE_UNREACHABLE" ;;
+    record "DUMP_STALLED,SOURCE_UNREACHABLE,EVT:TASK_RUNNER_ERROR" ;;
   netcut) # both directions to the source dropped
     ip="$(target_ip soak-src-a)"
     cex soak-proxy iptables -A OUTPUT -d "$ip" -j DROP
@@ -73,56 +95,88 @@ case "$fault" in
   diskfull)
     c="$(owner_container)"
     avail="$(cex "$c" df -Pk /data | awk 'NR==2 {print $4}')"
-    leave=$(( 20 * 1024 ))
+    leave=$(( 4 * 1024 ))
     (( avail > leave + 1024 )) || { echo "not enough space to fill" >&2; exit 1; }
-    cex "$c" sh -c "dd if=/dev/zero of=/data/.soak-fill bs=1M count=$(( (avail - leave) / 1024 )) oflag=direct 2>/dev/null || dd if=/dev/zero of=/data/.soak-fill bs=1M count=$(( (avail - leave) / 1024 ))"
+    cex "$c" sh -c "fallocate -l $((avail - leave))K /data/.soak-fill 2>/dev/null || dd if=/dev/zero of=/data/.soak-fill bs=1M count=$(( (avail - leave) / 1024 )) oflag=direct 2>/dev/null || dd if=/dev/zero of=/data/.soak-fill bs=1M count=$(( (avail - leave) / 1024 ))"
     sleep "$dur"
     cex "$c" rm -f /data/.soak-fill
-    record "DISK_LIST_FAILED,TASK_PERSIST_FAILED,EVENT_PERSIST_FAILED,FINDINGS_PERSIST_FAILED,LEASE_DEGRADED" ;;
+    # cluster: local-disk-full makes binlog writes fail -> runner error events and
+    # a LEASE_DEGRADED/RETRY cycle + possible lease handoff to the peer worker.
+    # Persist-failed findings are for meta writes, not local disk.
+    record "DISK_LIST_FAILED,EVT:TASK_RUNNER_ERROR" ;;
   minio-down)
-    dc stop minio
-    sleep "$dur"
-    dc start minio
-    record "UPLOAD_FAILED,UPLOAD_LATE,UPLOAD_UNVERIFIED,UPLOAD_RECORD_FAILED" ;;
+    dc stop s3mock
+    sleep 5
+    force_seal
+    sleep "$((dur - 5))"
+    dc start s3mock
+    record "UPLOAD_LATE,UPLOAD_UNVERIFIED,UPLOAD_RECORD_FAILED,METRIC:binlog_server_upload_failures_total" ;;
   minio-503)
     curl -fsS "$PROXY_CTRL/point?name=minio&to=http503&cut=1"
-    sleep "$dur"
+    sleep 5
+    force_seal
+    sleep "$((dur - 5))"
     curl -fsS "$PROXY_CTRL/point?name=minio&to=minio&cut=1"
-    record "UPLOAD_FAILED,UPLOAD_LATE,UPLOAD_UNVERIFIED,UPLOAD_RECORD_FAILED" ;;
+    record "UPLOAD_LATE,UPLOAD_UNVERIFIED,UPLOAD_RECORD_FAILED,METRIC:binlog_server_upload_failures_total" ;;
   minio-tamper)
-    obj="$(mc_run ls --recursive local/binlog-soak | tail -1 | awk '{print $NF}')"
+    obj="$(s3_keys | tail -1)"
     [[ -n "$obj" ]] || { echo "no object to tamper" >&2; exit 1; }
     tmp="$WORK/tamper.bin"
-    mc_run cat "local/binlog-soak/$obj" >"$tmp"
+    curl -fsS "$S3_HTTP/$BUCKET/$obj" >"$tmp"
     printf 'X' | dd of="$tmp" bs=1 seek=13 conv=notrunc 2>/dev/null
-    docker run --rm --network binlog-soak_default -e MC_HOST_local=http://soak:soakpass1@minio:9000 \
-      -v "$tmp:/tmp/t.bin" minio/mc cp /tmp/t.bin "local/binlog-soak/$obj"
+    curl -fsS -X PUT --data-binary "@$tmp" "$S3_HTTP/$BUCKET/$obj" >/dev/null
     record "OBJECT_CORRUPT,VERIFY_FAILED,SEGMENT_UNREADABLE" ;;
   minio-delete)
-    obj="$(mc_run ls --recursive local/binlog-soak | tail -1 | awk '{print $NF}')"
+    obj="$(s3_keys | tail -1)"
     [[ -n "$obj" ]] || { echo "no object to delete" >&2; exit 1; }
-    mc_run rm "local/binlog-soak/$obj"
+    curl -fsS -X DELETE "$S3_HTTP/$BUCKET/$obj"
     record "SEGMENT_MISSING" ;;
   switchover-good)
+    # A clean promotion must hand the task a new primary that covers everything
+    # already captured — otherwise the server's stale-primary guard correctly
+    # fails the task. Freeze commits on A under FTWRL so the coverage check
+    # cannot be overtaken by in-flight transactions, wait until B has applied
+    # the frozen set, then cut.
+    docker exec -d soak-src-a mysql -uroot -proot -e "FLUSH TABLES WITH READ LOCK; DO SLEEP(120);"
+    sleep 1 # let the lock land
+    for _ in $(seq 1 60); do
+      a_exec="$(docker exec soak-src-a mysql -uroot -proot -Nse "SELECT @@GLOBAL.GTID_EXECUTED" 2>/dev/null | tr -d ' \r\n')"
+      [[ -n "$a_exec" ]] || { sleep 1; continue; }
+      covered="$(docker exec soak-src-b mysql -uroot -proot -Nse "SELECT GTID_SUBSET('$a_exec', @@GLOBAL.GTID_EXECUTED)" 2>/dev/null | tr -d ' \r\n')"
+      [[ "$covered" == "1" ]] && break
+      sleep 1
+    done
+    if [[ "$covered" != "1" ]]; then
+      unlock_a
+      echo "src-b never caught up to src-a; refusing to cut" >&2
+      exit 1
+    fi
+    docker exec soak-src-b mysql -uroot -proot -e "STOP REPLICA;" # promote: detach B from A before clients move
     curl -fsS "$PROXY_CTRL/point?name=source&to=b&cut=1"
+    unlock_a
     sleep "$dur"
     record "SOURCE_SWITCHOVER" ;;
   switchover-stale)
-    cex soak-src-b mysql -uroot -proot -e "STOP REPLICA;"
+    # the stale side is whichever backend is NOT live: it lacks the live side's
+    # latest commits, so the server's stale-primary guard should refuse it.
+    cur="$(curl -fsS "$PROXY_CTRL/status" | jq -r '.source.to')"
+    stale="b"; [[ "$cur" == "b" ]] && stale="a"
+    cex "soak-src-$stale" mysql -uroot -proot -e "STOP REPLICA;" || true
     sleep 3
-    cex soak-src-a mysql -uroot -proot -e "CREATE DATABASE IF NOT EXISTS soak; INSERT INTO soak.t(v,u) VALUES ('stale-switch-marker',1),( 'stale-switch-marker',2);"
-    curl -fsS "$PROXY_CTRL/point?name=source&to=b&cut=1"
+    cex "soak-src-$cur" mysql -uroot -proot -e "INSERT INTO soak.t(v,u) VALUES ('stale-switch-marker',1),('stale-switch-marker',2);"
+    curl -fsS "$PROXY_CTRL/point?name=source&to=$stale&cut=1"
     sleep "$dur"
-    # restore: fresh replication on B, repoint back to A.
-    cex soak-src-b mysql -uroot -proot -e "START REPLICA;" || true
-    curl -fsS "$PROXY_CTRL/point?name=source&to=a&cut=1" || true
+    curl -fsS "$PROXY_CTRL/point?name=source&to=$cur&cut=1" || true
+    resync_replica "$stale" "$cur" || true
     record "STORAGE_INCONSISTENT,STREAM_REGRESSION,TASK_FAILED,SOURCE_UNREACHABLE,DUMP_STALLED" ;;
   switchover-purged)
-    cex soak-src-b mysql -uroot -proot -e "STOP REPLICA IO_THREAD; FLUSH BINARY LOGS; PURGE BINARY LOGS BEFORE DATE_ADD(NOW(), INTERVAL 1 HOUR);" || true
-    curl -fsS "$PROXY_CTRL/point?name=source&to=b&cut=1"
+    cur="$(curl -fsS "$PROXY_CTRL/status" | jq -r '.source.to')"
+    purged="b"; [[ "$cur" == "b" ]] && purged="a"
+    cex "soak-src-$purged" mysql -uroot -proot -e "STOP REPLICA IO_THREAD; FLUSH BINARY LOGS; PURGE BINARY LOGS BEFORE DATE_ADD(NOW(), INTERVAL 1 HOUR);" || true
+    curl -fsS "$PROXY_CTRL/point?name=source&to=$purged&cut=1"
     sleep "$dur"
-    cex soak-src-b mysql -uroot -proot -e "START REPLICA;" || true
-    curl -fsS "$PROXY_CTRL/point?name=source&to=a&cut=1" || true
+    curl -fsS "$PROXY_CTRL/point?name=source&to=$cur&cut=1" || true
+    resync_replica "$purged" "$cur" || true
     record "TASK_FAILED,SOURCE_UNREACHABLE,STORAGE_INCONSISTENT,DUMP_STALLED" ;;
   kill-worker)
     c="$(owner_container)"

@@ -10,7 +10,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 COMPOSE="${COMPOSE_FILE:-$ROOT_DIR/deploy/soak/docker-compose.yml}"
 export SOAK_WORK="${SOAK_WORK:-$ROOT_DIR/tmp/soak}"
 API="${SOAK_API:-http://127.0.0.1:18080}"
-SRC_A_HOST="${SOAK_SRC_A_HOST:-127.0.0.1}"; SRC_A_PORT="${SOAK_SRC_A_PORT:-33306}"
+SRC_DSN_HOST="${SOAK_SRC_DSN_HOST:-127.0.0.1}"; SRC_DSN_PORT="${SOAK_PROXY_SRC_PORT:-33316}"
 TASK_ID="soak-task-1"
 DUR="${SOAK_DUR_SEC:-86400}"
 TPS="${SOAK_TPS:-500}"
@@ -24,12 +24,20 @@ mkdir -p "$SOAK_WORK"/{snapshots,baseline,logs,restore}
 : >"$SOAK_WORK/rotations.tsv"; : >"$SOAK_WORK/snapshots.tsv"; : >"$SOAK_WORK/checksums.tsv"
 
 dc() { docker compose -f "$COMPOSE" "$@"; }
-mc_run() { docker run --rm --network binlog-soak_default -e MC_HOST_local=http://soak:soakpass1@minio:9000 minio/mc "$@"; }
+S3_HTTP="${SOAK_S3_HTTP:-http://127.0.0.1:${SOAK_S3_PORT:-29001}}"
+s3_keys() { # s3mock ignores signatures; unsigned list-type=2 is fine for tooling
+  curl -fsS "$S3_HTTP/binlog-soak?list-type=2" | grep -o '<Key>[^<]*' | sed 's/<Key>//'
+}
 sql_a() { docker exec soak-src-a mysql -uroot -proot -N -B -e "$1"; }
+src_now() { # the MySQL container the source link currently points at
+  curl -fsS "${SOAK_PROXY_CTRL:-http://127.0.0.1:29999}/status" | jq -r '.source.to' | sed 's/^a$/src-a/;s/^b$/src-b/'
+}
 sql_meta() { docker exec soak-meta mysql -uroot -proot -N -B -e "$1"; }
 ts() { date +%s; }
 log() { printf '[soak %s] %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$SOAK_WORK/logs/orchestrator.log"; }
-api() { curl -fsS "$API$1"; }
+TOKEN="${SOAK_API_TOKEN:-soak-token}"
+AUTH=(-H "Authorization: Bearer $TOKEN")
+api() { curl -fsS "${AUTH[@]}" "$API$1"; }
 
 cleanup() {
   rc=$?
@@ -42,13 +50,16 @@ cleanup() {
 trap cleanup EXIT
 
 # ---------- phase 0: topology ----------
-log "phase0: compose up"
-dc up -d --build --wait
-docker exec soak-minio-init true 2>/dev/null || dc up -d minio-init >/dev/null 2>&1 || true
+# servers boot-validate the meta schema and exit while it is absent, so infra
+# comes up first, migrate runs, and only then cp/w1/w2 start.
+log "phase0: compose up (infra)"
+dc up -d --build --wait src-a src-b meta s3mock proxy http503 restore
+curl -fsS -X PUT "$S3_HTTP/binlog-soak" >/dev/null 2>&1 || true # create if absent; s3mock ignores auth
+curl -fsS "$S3_HTTP/binlog-soak?list-type=2" >/dev/null || { log "s3mock bucket probe failed"; exit 1; }
 curl -fsS "${SOAK_PROXY_CTRL:-http://127.0.0.1:29999}/status" | tee "$SOAK_WORK/proxy-status.json"
 
 # ---------- phase 1: replication + task ----------
-log "phase1: source schema, src-b replica, baseline dump"
+log "phase1: source schema, src-b replica, meta migrate, baseline dump"
 sql_a "CREATE USER IF NOT EXISTS 'repl'@'%' IDENTIFIED BY 'replpass'; GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO 'repl'@'%'; CREATE DATABASE IF NOT EXISTS soak;"
 docker exec soak-src-b mysql -uroot -proot -e "CHANGE REPLICATION SOURCE TO SOURCE_HOST='src-a',SOURCE_USER='repl',SOURCE_PASSWORD='replpass',SOURCE_AUTO_POSITION=1,GET_SOURCE_PUBLIC_KEY=1; START REPLICA;"
 for i in $(seq 1 60); do
@@ -57,7 +68,9 @@ for i in $(seq 1 60); do
 done
 
 sql_meta "CREATE DATABASE IF NOT EXISTS soak_meta;"
-dc exec -T cp migrate up --dsn "root:root@tcp(meta:3306)/soak_meta?parseTime=true" >>"$SOAK_WORK/logs/migrate.log" 2>&1
+dc run --rm -T --entrypoint migrate -v "$ROOT_DIR/migrations:/migrations:ro" cp up --path /migrations --dsn "root:root@tcp(meta:3306)/soak_meta?parseTime=true" >>"$SOAK_WORK/logs/migrate.log" 2>&1
+log "phase1b: servers up"
+dc up -d --wait cp w1 w2
 
 # baseline PITR point: --set-gtid-purged embeds the consistent start GTID in
 # the dump itself; the verdict restores from this exact point.
@@ -67,16 +80,22 @@ BASE_GTID="$(grep -oE "GTID_PURGED=[^;]+" "$SOAK_WORK/baseline/baseline.sql" | h
 [[ -n "$BASE_GTID" ]] || { log "no baseline GTID in dump"; exit 1; }
 printf '%s\n' "$BASE_GTID" >"$SOAK_WORK/baseline/gtid.txt"
 
-log "create task (source via proxy:23306, LATEST)"
-curl -fsS -X POST "$API/api/tasks" -H 'content-type: application/json' -d "{
-  \"id\": \"$TASK_ID\",
+# GTID start at the baseline point: the task captures every transaction the
+# baseline lacks, so baseline dump + captured binlogs replay exactly. LATEST
+# would leave an unverifiable hole between baseline and task start.
+log "create task (source via proxy:23306, GTID from baseline)"
+GTID_JSON="$(printf '%s' "$BASE_GTID" | tr -d ' \n\r')"
+RESP="$(curl -fsS "${AUTH[@]}" -X POST "$API/api/tasks" -H 'content-type: application/json' -d "{
   \"cluster_key\": \"soak\",
   \"name\": \"soak\",
   \"source\": {\"host\": \"proxy\", \"port\": 23306, \"user\": \"repl\", \"password\": \"replpass\", \"flavor\": \"mysql\", \"server_id\": 950001},
   \"storage\": {\"retention_days\": 7},
-  \"start\": {\"mode\": \"LATEST\"}
-}" >"$SOAK_WORK/task-create.json"
-curl -fsS -X POST "$API/api/tasks/$TASK_ID/start" >/dev/null
+  \"start\": {\"mode\": \"GTID\", \"gtid_set\": \"$GTID_JSON\"}
+}")"
+printf '%s\n' "$RESP" >"$SOAK_WORK/task-create.json"
+TASK_ID="$(printf '%s' "$RESP" | jq -r '.id // empty')"
+[[ -n "$TASK_ID" ]] || { log "task create failed: $RESP"; exit 1; }
+curl -fsS "${AUTH[@]}" -X POST "$API/api/tasks/$TASK_ID/start" >/dev/null
 export SOAK_TASK_ID="$TASK_ID" SOAK_INJECTIONS="$SOAK_WORK/injections.tsv"
 for i in $(seq 1 90); do
   st="$(api "/api/tasks/$TASK_ID" | jq -r '.state // "?"')"
@@ -89,7 +108,7 @@ log "task RUNNING owner=$(api "/api/tasks/$TASK_ID" | jq -r .owner_worker_id)"
 # ---------- phase 2: load + background samplers ----------
 log "phase2: load tps=$TPS conns=16 until +${DUR}s"
 END_TS=$(( $(ts) + DUR ))
-( cd "$ROOT_DIR" && go run ./scripts/soak/load.go -dsn "root:root@tcp($SRC_A_HOST:$SRC_A_PORT)/soak" \
+( cd "$ROOT_DIR" && go run ./scripts/soak/load.go -dsn "root:root@tcp($SRC_DSN_HOST:$SRC_DSN_PORT)/soak" \
     -tps "$TPS" -conns 16 -maxrows 100000 -ddl_every 45s -until "$END_TS" \
     >"$SOAK_WORK/load.log" 2>&1 ) &
 LOAD_PID=$!
@@ -100,20 +119,27 @@ LOAD_PID=$!
     now="$(ts)"
     for node in "cp:$API/metrics" "w1:${SOAK_W1_METRICS:-http://127.0.0.1:18081}/metrics" "w2:${SOAK_W2_METRICS:-http://127.0.0.1:18082}/metrics"; do
       name="${node%%:*}"; url="${node#*:}"
-      m="$(curl -fsS --max-time 4 "$url" 2>/dev/null || true)"
+      m="$(curl -fsS "${AUTH[@]}" --max-time 4 "$url" 2>/dev/null || true)"
       [[ -z "$m" ]] && continue
       g="$(grep -E '^go_goroutines ' <<<"$m" | awk '{print $2}')"
       r="$(grep -E '^process_resident_memory_bytes ' <<<"$m" | awk '{print $2}')"
       f="$(grep -E '^process_open_fds ' <<<"$m" | awk '{print $2}')"
       printf '%s\t%s\t%s\t%s\t%s\n' "$now" "$name" "${g:-}" "${r:-}" "${f:-}" >>"$SOAK_WORK/metrics.tsv"
+      if [[ "$name" == "cp" ]]; then
+        # monotonic app counters: durable fault evidence even after recovery
+        uf="$(grep -E '^binlog_server_upload_failures_total' <<<"$m" | awk '{s+=$NF} END{print s+0}')"
+        sw="$(grep -E '^binlog_server_source_switchovers' <<<"$m" | awk '{s+=$NF} END{print s+0}')"
+        printf '%s\tbinlog_server_upload_failures_total\t%s\n' "$now" "${uf:-0}" >>"$SOAK_WORK/appmetrics.tsv"
+        printf '%s\tbinlog_server_source_switchovers\t%s\n' "$now" "${sw:-0}" >>"$SOAK_WORK/appmetrics.tsv"
+      fi
     done
     for w in soak-w1 soak-w2; do
       du="$(docker exec "$w" sh -c 'du -sb /data 2>/dev/null | cut -f1' 2>/dev/null || echo 0)"
       printf '%s\tdisk\t%s\t%s\n' "$now" "$w" "$du" >>"$SOAK_WORK/metrics.tsv"
     done
-    h="$(curl -fsS -o /dev/null -w '%{http_code}' --max-time 4 "$API/api/health" 2>/dev/null || echo 000)"
-    open_crit="$(curl -fsS --max-time 4 "$API/api/findings?status=open&severity=CRITICAL&limit=200" 2>/dev/null | jq '[.items[]?] | length' 2>/dev/null || echo -1)"
-    st_now="$(curl -fsS --max-time 4 "$API/api/tasks/$TASK_ID" 2>/dev/null | jq -r '.state // "?"' 2>/dev/null || echo '?')"
+    h="$(curl -fsS "${AUTH[@]}" -o /dev/null -w '%{http_code}' --max-time 4 "$API/api/health" 2>/dev/null || echo 000)"
+    open_crit="$(curl -fsS "${AUTH[@]}" --max-time 4 "$API/api/findings?status=open&severity=CRITICAL&limit=200" 2>/dev/null | jq '[.[] | select(.severity=="CRITICAL")] | length' 2>/dev/null || echo -1)"
+    st_now="$(curl -fsS "${AUTH[@]}" --max-time 4 "$API/api/tasks/$TASK_ID" 2>/dev/null | jq -r '.state // "?"' 2>/dev/null || echo '?')"
     printf '%s\t%s\t%s\t%s\n' "$now" "$h" "$open_crit" "$st_now" >>"$SOAK_WORK/health.tsv"
     sleep 10
   done
@@ -123,7 +149,8 @@ SAMPLE_PID=$!
 # binlog rotation <= every 5 min per ADR.
 (
   while (( $(ts) < END_TS )); do
-    sql_a "FLUSH BINARY LOGS;" && printf '%s\n' "$(ts)" >>"$SOAK_WORK/rotations.tsv"
+    docker exec "soak-$(src_now)" mysql -uroot -proot -e "FLUSH BINARY LOGS;" \
+      && printf '%s\n' "$(ts)" >>"$SOAK_WORK/rotations.tsv"
     sleep "$ROTATE_SEC"
   done
 ) &
@@ -131,9 +158,11 @@ ROT_PID=$!
 
 # ---------- snapshot helper ----------
 snapshot() { # label
-  local n="$1" out="$SOAK_WORK/snapshots/$n"
+  local n="$1"
+  local out="$SOAK_WORK/snapshots/$n"
   mkdir -p "$out"
-  docker exec soak-src-a mysql -uroot -proot -N -B -e "
+  local sc; sc="$(src_now)"
+  docker exec "soak-$sc" mysql -uroot -proot -N -B -e "
     FLUSH TABLES WITH READ LOCK;
     SELECT @@GLOBAL.GTID_EXECUTED;
     SHOW MASTER STATUS;
@@ -147,7 +176,7 @@ snapshot() { # label
   printf '%s\t%s\t%s\t%s\t%s\n' "$(ts)" "$n" "$master_file" "$master_pos" "$chk" >>"$SOAK_WORK/snapshots.tsv"
   printf '%s\n' "$gset" >"$out/gtid_executed.txt"
   api "/api/tasks/$TASK_ID/checkpoint" >"$out/checkpoint.json" 2>/dev/null || true
-  mc_run ls --recursive local/binlog-soak >"$out/objects.txt" 2>/dev/null || true
+  s3_keys >"$out/objects.txt" 2>/dev/null || true
   docker exec "$(basename "$(api "/api/tasks/$TASK_ID" | jq -r .owner_worker_id)")" sh -c 'ls -l /data/* 2>/dev/null || ls -lR /data' >"$out/worker-files.txt" 2>/dev/null || true
   log "snapshot $n at $master_file:$master_pos checksum=$chk"
 }
@@ -204,7 +233,7 @@ snapshot "latest" || true
 log "phase4: settle"
 wait "$LOAD_PID" || true
 tail -3 "$SOAK_WORK/load.log" | tee -a "$SOAK_WORK/logs/orchestrator.log"
-sql_a "FLUSH BINARY LOGS;"
+docker exec "soak-$(src_now)" mysql -uroot -proot -e "FLUSH BINARY LOGS;"
 sleep "${SOAK_SETTLE_SEC:-90}"
 snapshot "final" || true
 kill "$SAMPLE_PID" "$ROT_PID" 2>/dev/null || true
