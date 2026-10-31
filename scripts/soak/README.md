@@ -137,7 +137,9 @@ SOAK_DISKFULL_ISOLATED=1 SOAK_VERDICT_PROFILE=smoke \
   （首事件序在切换后会错——新主自己的文件以旧 own-uuid 事务开头，
   会把含 CREATE 的先序文件排到后面，回放先撞 INSERT）。
   每个快照须有非空 GTID、有效 checksum、完整覆盖且 checksum 一致；
-  注入能解释的数据丢失标为 `LOSSY`，仍不算 checksum 通过。
+  mysqlbinlog 和 MySQL 的退出码均须成功，不使用 `--force` 忽略 SQL 错误。
+  注入能解释的数据丢失标为 `LOSSY`，仍不算 checksum 通过。回放重置专用
+  `soak-restore` 的数据库和 GTID，禁止指向任何需保留数据的实例。
 - `snapshot_plan`：逐项核对计划与实际快照（默认至少 10 个随机点，以及
   `latest`、`final`）；冒烟可设 `SOAK_MIN_SNAPSHOTS` 降低最低随机点数，
   但这不是 H1 生产验收。
@@ -147,6 +149,7 @@ SOAK_DISKFULL_ISOLATED=1 SOAK_VERDICT_PROFILE=smoke \
 - `h1_policy` / `h1_evidence_scope`：H1 不允许放宽负载、快照、健康或轮转门槛；
   延迟和保留期磁盘增长尚无独立检查，故 H1 明确失败。`smoke` 的结论和
   `verdict.json` 会标注非 H1，即使冒烟测试通过也不能作为验收证据。
+  重跑判定器时保留原 `verdict.json`，新结论和各快照回放日志写入独立文件。
 - `injection_findings`：每次注入在 [start-60, end+grace] 内有期望 finding
   开启且在 end+grace 前关闭（或对应事件）；对象故障要求命中目标对象，
   主源切换要求 `SOURCE_SWITCHOVER` 事件，不能用普通 RUNNING 代替。

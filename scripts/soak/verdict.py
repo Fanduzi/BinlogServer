@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # input: a $SOAK_WORK bundle from run-soak.sh (run window, tsv samples, injection and snapshot plans, snapshots/, baseline/, load.log)
-# output: verdict.json + a human report on stdout; exit 1 on any failed check
+# output: verdict.json (or a unique rerun verdict) + human report; exit 1 on failed checks
 # pos: independent H1 verifier — reads s3mock objects + worker disk + source/meta
 #      MySQL + mysqlbinlog, never BinlogServer's own window/coverage answers
 # note: if this file changes, update this header and scripts/soak/README.md.
@@ -505,12 +505,45 @@ def verify_gtid_chain():
 
 
 # ---------- replay into restore instance, cumulative over snapshot points ----------
+def replay_segment(path, target_raw):
+    decoder = ["docker", "run", "--rm", "-v", f"{BINDIR}:/replay:ro",
+               "--entrypoint", "mysqlbinlog", BINLOG_IMAGE, "--disable-log-bin"]
+    if target_raw:
+        decoder.append("--include-gtids=" + target_raw)
+    decoder.append(rpath(path))
+    restore = ["docker", "exec", "-i", "soak-restore", "mysql", "-uroot", "-proot", "--binary-mode"]
+    try:
+        with tempfile.TemporaryFile() as decoder_error, tempfile.TemporaryFile() as restore_output:
+            with subprocess.Popen(decoder, stdout=subprocess.PIPE, stderr=decoder_error) as source:
+                try:
+                    with subprocess.Popen(restore, stdin=source.stdout, stdout=restore_output,
+                                          stderr=subprocess.STDOUT) as destination:
+                        source.stdout.close()
+                        restore_code = destination.wait()
+                except OSError:
+                    source.stdout.close()
+                    raise
+                decoder_code = source.wait()
+            decoder_error.seek(0)
+            restore_output.seek(0)
+            detail = (decoder_error.read(4096) + restore_output.read(4096)).decode("utf-8", errors="replace")
+        return decoder_code == 0 and restore_code == 0, (
+            f"mysqlbinlog={decoder_code} mysql={restore_code} {detail}"
+        )
+    except OSError as err:
+        return False, str(err)
+
+
 def replay_point(files_ordered, target_gtids, label, target_raw="", explained=None):
     """Replay files until restore's executed covers target_gtids; returns checksum.
     target_raw is the snapshot GTID set string for mysqlbinlog --include-gtids."""
-    sql("soak-restore", "DROP DATABASE IF EXISTS soak; CREATE DATABASE soak;")
-    sh("docker exec soak-restore mysql -uroot -proot -e 'RESET MASTER;'")
-    baseline = open(os.path.join(WORK, "baseline/baseline.sql")).read()
+    if sql("soak-restore", "DROP DATABASE IF EXISTS soak; CREATE DATABASE soak;", failure=None) is None:
+        return None, "restore database reset failed"
+    reset = sh("docker exec soak-restore mysql -uroot -proot -e 'RESET MASTER;'")
+    if reset.returncode:
+        return None, "restore GTID reset failed"
+    with open(os.path.join(WORK, "baseline/baseline.sql")) as fh:
+        baseline = fh.read()
     p = sh("docker exec -i soak-restore mysql -uroot -proot", input=baseline)
     if p.returncode != 0:
         return None, "baseline load failed: " + p.stderr[:200]
@@ -519,23 +552,32 @@ def replay_point(files_ordered, target_gtids, label, target_raw="", explained=No
     # the missing set stays exactly the lost segment's GTIDs.
     stub = ("CREATE TABLE IF NOT EXISTS soak.t (id BIGINT PRIMARY KEY AUTO_INCREMENT, v VARCHAR(200), u BIGINT, KEY(u)) ENGINE=InnoDB;"
             + "".join(f"CREATE TABLE IF NOT EXISTS soak.ddl_{i} (id INT PRIMARY KEY);" for i in range(8)))
-    sh("docker exec -i soak-restore mysql -uroot -proot", input=stub)
-    got = gtid_set(sql("soak-restore", "SELECT @@GLOBAL.GTID_EXECUTED"))
+    if sh("docker exec -i soak-restore mysql -uroot -proot", input=stub).returncode:
+        return None, "restore schema setup failed"
+    initial_gtids = sql("soak-restore", "SELECT @@GLOBAL.GTID_EXECUTED", failure=None)
+    if initial_gtids is None:
+        return None, "restore GTID query failed"
+    got = gtid_set(initial_gtids)
     applied = 0
     errs = []
+    log_root = os.path.join(WORK, "logs")
+    os.makedirs(log_root, exist_ok=True)
+    replay_logs = tempfile.mkdtemp(prefix=f"replay-{label}-", dir=log_root)
     for f, _, _ in files_ordered:
         missing = gtid_subtract(target_gtids, got)
         if not any(missing.values()):
             break
-        inc = "--include-gtids='" + target_raw + "' " if target_raw else ""
-        r = sh(mysqlbinlog("--disable-log-bin " + inc + rpath(f))
-               + " | docker exec -i soak-restore mysql -uroot -proot --binary-mode --force 2>&1")
-        if r.returncode != 0:
-            errs.append(os.path.basename(f) + ":" + ((r.stderr or "") + (r.stdout or ""))[:300])
-        ep = os.path.join(WORK, "logs", "replay-%s.err" % os.path.basename(f))
-        open(ep, "w").write((r.stderr or "") + (r.stdout or ""))
+        ok, detail = replay_segment(f, target_raw)
+        if not ok:
+            errs.append(os.path.basename(f) + ":" + detail[:300])
+        ep = os.path.join(replay_logs, f"{applied:06d}-{os.path.basename(f)}.err")
+        with open(ep, "x") as fh:
+            fh.write(detail)
         applied += 1
-        got = gtid_set(sql("soak-restore", "SELECT @@GLOBAL.GTID_EXECUTED"))
+        current_gtids = sql("soak-restore", "SELECT @@GLOBAL.GTID_EXECUTED", failure=None)
+        if current_gtids is None:
+            return None, "restore GTID query failed"
+        got = gtid_set(current_gtids)
     missing = gtid_subtract(target_gtids, got)
     covered = not any(missing.values())
     unexpl = {u: s - (explained or {}).get(u, Intervals()) for u, s in missing.items()}
@@ -614,10 +656,12 @@ def verify_replays(ordered, explained):
             unexplained = {u: s.first(5) for u, s in unexplained.items() if s}
             res["lossy"] = not unexplained
             res["unexplained"] = unexplained
-        good = res and res["covered"] and str(res["checksum"]) == str(chk)
+        good = res and res["covered"] and not res.get("errs") and str(res["checksum"]) == str(chk)
         ok_n += 1 if good else 0
         if res and res["covered"] and good:
             details.append(f"{label}:ok")
+        elif res and res.get("errs"):
+            details.append(f"{label}:replay-error {res['errs'][0]}")
         elif res and not res["covered"] and res["lossy"]:
             details.append(f"{label}:LOSSY missing={res['missing']} (inside lost segment or its cascade; checksum not verified)")
         elif res and not res["covered"]:
@@ -934,12 +978,18 @@ def main():
     passed = all(c["ok"] for c in checks)
     verdict = {"generated_at": int(time.time()), "profile": PROFILE,
                "h1_eligible": PROFILE == "h1" and passed, "checks": checks, "ok": passed}
-    with open(os.path.join(WORK, "verdict.json"), "w") as fh:
+    try:
+        fh = open(os.path.join(WORK, "verdict.json"), "x")
+    except FileExistsError:
+        fh = tempfile.NamedTemporaryFile(mode="w", prefix="verdict-", suffix=".json",
+                                         dir=WORK, delete=False)
+    with fh:
         json.dump(verdict, fh, indent=2)
     print("\n=== SOAK VERDICT ===")
     for c in checks:
         print(f"[{'PASS' if c['ok'] else 'FAIL'}] {c['name']}: {c['detail']}")
     print("verdict:", "PASS" if verdict["ok"] else "FAIL")
+    print("verdict file:", fh.name)
     if PROFILE == "smoke":
         print("H1: NOT ASSESSED (smoke profile)")
     sys.exit(0 if verdict["ok"] else 1)

@@ -187,6 +187,17 @@ class InjectionVerdictTest(unittest.TestCase):
             self.assertTrue(report["ok"])
             self.assertEqual(report["profile"], "smoke")
             self.assertFalse(report["h1_eligible"])
+            original = (root / "verdict.json").read_bytes()
+            with patch.multiple(module, verify_gtid_chain=lambda: ([], {}),
+                                verify_replays=lambda *args: None,
+                                verify_injections=lambda: None, verify_health=lambda: None,
+                                verify_resources=lambda: None, verify_load_rotate=lambda: None):
+                with self.assertRaises(SystemExit):
+                    module.main()
+            self.assertEqual((root / "verdict.json").read_bytes(), original)
+            reruns = list(root.glob("verdict-*.json"))
+            self.assertEqual(len(reruns), 1)
+            self.assertFalse(json.loads(reruns[0].read_text())["h1_eligible"])
 
 
 if __name__ == "__main__":

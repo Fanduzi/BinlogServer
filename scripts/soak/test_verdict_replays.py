@@ -4,9 +4,11 @@
 # pos: offline regression for soak replay evidence, without Docker or MySQL
 # note: if this file changes, update this header and scripts/soak/README.md.
 import importlib.util
+import os
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -79,6 +81,98 @@ class ReplayVerdictTest(unittest.TestCase):
         )
         self.assertTrue(checks["snapshot_plan"]["ok"])
         self.assertTrue(checks["replay_checksums"]["ok"])
+
+    def test_covered_matching_checksum_with_replay_errors_fails(self):
+        checks = self.verdict(
+            "s1\nlatest\nfinal\n",
+            "1\ts1\tbin.1\t4\t123\n2\tlatest\tbin.1\t5\t123\n3\tfinal\tbin.1\t6\t123\n",
+            {"covered": True, "checksum": "123", "errs": ["mysqlbinlog failed"]},
+        )
+        self.assertFalse(checks["replay_checksums"]["ok"])
+
+    def test_replay_pipeline_checks_both_commands(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            docker = root / "docker"
+            docker.write_text("""#!/bin/sh
+case "$1" in
+  run) printf 'SELECT 1;\\n'; exit "$BINLOG_RC" ;;
+  exec) case " $* " in *" --force "*) exit 9 ;; esac
+        cat >/dev/null; exit "$MYSQL_RC" ;;
+  *) exit 99 ;;
+esac
+""")
+            docker.chmod(0o755)
+            spec = importlib.util.spec_from_file_location(
+                "soak_verdict", Path(__file__).with_name("verdict.py")
+            )
+            module = importlib.util.module_from_spec(spec)
+            with patch.object(sys, "argv", ["verdict.py", str(root)]):
+                spec.loader.exec_module(module)
+            for binlog_rc, mysql_rc, expected in ((0, 0, True), (1, 0, False), (0, 1, False)):
+                with self.subTest(binlog_rc=binlog_rc, mysql_rc=mysql_rc):
+                    env = {"PATH": str(root) + os.pathsep + os.environ["PATH"],
+                           "BINLOG_RC": str(binlog_rc), "MYSQL_RC": str(mysql_rc)}
+                    with patch.dict(os.environ, env):
+                        ok, _ = module.replay_segment(str(root / "binlog" / "bin.1"), GTID)
+                    self.assertEqual(ok, expected)
+
+    def test_replay_logs_do_not_overwrite_previous_attempts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "baseline").mkdir()
+            (root / "baseline" / "baseline.sql").write_text("baseline")
+            spec = importlib.util.spec_from_file_location(
+                "soak_verdict", Path(__file__).with_name("verdict.py")
+            )
+            module = importlib.util.module_from_spec(spec)
+            with patch.object(sys, "argv", ["verdict.py", str(root)]):
+                spec.loader.exec_module(module)
+            current = [GTID.replace("1-2", "1")]
+            def sql(_container, query, **kwargs):
+                if query.startswith("DROP DATABASE"):
+                    current[0] = GTID.replace("1-2", "1")
+                    return ""
+                if query.startswith("CHECKSUM"):
+                    return "soak.t 123"
+                return current[0]
+            def replay(_file, _target):
+                current[0] = GTID
+                return True, "successful"
+            module.sql = sql
+            module.sh = lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="", stderr="")
+            module.replay_segment = replay
+            files = [(str(root / "binlog" / "mysql-bin.1"), None, None)]
+            for _ in range(2):
+                result, err = module.replay_point(files, module.gtid_set(GTID), "s1", GTID)
+                self.assertIsNone(err)
+                self.assertTrue(result["covered"])
+            logs = list((root / "logs").glob("replay-s1-*/*.err"))
+            self.assertEqual(len(logs), 2)
+            self.assertTrue(all(path.read_text() == "successful" for path in logs))
+
+    def test_restore_reset_and_schema_errors_abort_replay(self):
+        for failed in ("database", "gtid", "schema"):
+            with self.subTest(failed=failed), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "baseline").mkdir()
+                (root / "baseline" / "baseline.sql").write_text("baseline")
+                spec = importlib.util.spec_from_file_location(
+                    "soak_verdict", Path(__file__).with_name("verdict.py")
+                )
+                module = importlib.util.module_from_spec(spec)
+                with patch.object(sys, "argv", ["verdict.py", str(root)]):
+                    spec.loader.exec_module(module)
+                module.sql = lambda *args, **kwargs: None if failed == "database" else ""
+                def sh(command, **kwargs):
+                    fail = (failed == "gtid" and "RESET MASTER" in command
+                            or failed == "schema" and kwargs.get("input", "").startswith("CREATE TABLE"))
+                    return SimpleNamespace(returncode=int(fail), stdout="", stderr="error")
+                module.sh = sh
+                module.replay_segment = lambda *args: self.fail("replay must not start")
+                result, err = module.replay_point([], module.gtid_set(GTID), "s1", GTID)
+                self.assertIsNone(result)
+                self.assertTrue(err)
 
     def test_explained_loss_is_not_checksum_success(self):
         checks = self.verdict(
