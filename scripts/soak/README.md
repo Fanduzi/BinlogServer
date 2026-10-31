@@ -19,6 +19,7 @@
 | `test_shutdown.py` | 不启动容器的退出回归：TERM 后编排器等待三个后台任务退出 |
 | `test_inject_diskfull.py` | 模拟 Docker 检查：未显式隔离、设备共享或无法验证时不填盘 |
 | `test_inject_clock.py` | 模拟 Docker 检查：没有隔离时不执行系统时钟修改 |
+| `test_inject_network.py` | 模拟代理双向切换后网络故障目标，拒绝未知源 |
 | `test_inject_switchover.py` | 模拟 Docker/代理：双向切换、目标落后及读锁失效时拒绝切换 |
 | `test_verdict_injections.py` | 离线判定回归：注入计划缺失、格式错误或故障次数不匹配时失败 |
 | `test_verdict_replays.py` | 离线回放回归：快照计划缺失、有损回放或无有效 GTID/checksum 时失败 |
@@ -59,6 +60,8 @@ SOAK_DISKFULL_ISOLATED=1 SOAK_DUR_SEC=1800 SOAK_TPS=50 SOAK_TPS_MIN=45 SOAK_MIN_
   `/metrics`（go_goroutines/process_*，H1 资源证据源）。
 - `deploy/soak/proxy.py`：soak-proxy 容器内 TCP 转发+`/point` 重指 API；
   所有源/meta/对象流量唯一通道，netem/iptables 故障都打在它的 eth0。
+- `netem`、`netcut`、`halfopen` 从代理读取当前源并在注入记录中保存目标；
+  切到 B 后不会继续只扰动 A，代理目标未知时直接失败。
 - 对象存储是 `adobe/s3mock`（不校验签名）：对象枚举/下载/篡改/删除全部
   走宿主机 `$SOAK_S3_HTTP`（默认 `http://127.0.0.1:29001`）的无签名 HTTP，
   不需要 mc/aws-cli 辅助镜像。故障名沿用 `minio-*`（语义=对象存储）。

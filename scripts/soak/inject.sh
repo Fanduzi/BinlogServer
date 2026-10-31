@@ -22,7 +22,14 @@ BUCKET="binlog-soak"
 s3_keys() { # s3mock ignores signatures; unsigned list-type=2 is fine for tooling
   curl -fsS "$S3_HTTP/$BUCKET?list-type=2" | grep -o '<Key>[^<]*' | sed 's/<Key>//'
 }
-src_now() { curl -fsS "$PROXY_CTRL/status" | jq -r '.source.to' | sed 's/^a$/src-a/;s/^b$/src-b/'; }
+src_now() {
+  local current
+  current="$(curl -fsS "$PROXY_CTRL/status" | jq -r '.source.to // empty')"
+  case "$current" in
+    a|b) echo "src-$current" ;;
+    *) echo "unknown current source: $current" >&2; return 1 ;;
+  esac
+}
 force_seal() { # rotate the live source so a seal+upload attempt lands inside the window
   cex "soak-$(src_now)" mysql -uroot -proot -e "FLUSH BINARY LOGS;" || true
 }
@@ -117,25 +124,28 @@ trap 'rc=$?; restore_proxy; echo "[inject] $fault failed mid-way (rc=$rc)" >&2; 
 
 case "$fault" in
   netem) # 30% loss + 2s delay on the proxy->src leg
-    ip="$(target_ip soak-src-a)"
+    current_src="$(src_now)"
+    ip="$(target_ip "soak-$current_src")"
     cex soak-proxy sh -c "tc qdisc add dev eth0 root handle 1: prio; tc qdisc add dev eth0 parent 1:3 handle 30: netem delay 2000ms loss 30%; tc filter add dev eth0 protocol ip parent 1:0 u32 match ip dst $ip flowid 1:3"
     sleep "$dur"
     cex soak-proxy sh -c "tc qdisc del dev eth0 root" || true
-    record "DUMP_STALLED,SOURCE_UNREACHABLE,EVT:TASK_RUNNER_ERROR" ;;
+    record "DUMP_STALLED,SOURCE_UNREACHABLE,EVT:TASK_RUNNER_ERROR" "$current_src" ;;
   netcut) # both directions to the source dropped
-    ip="$(target_ip soak-src-a)"
+    current_src="$(src_now)"
+    ip="$(target_ip "soak-$current_src")"
     cex soak-proxy iptables -A OUTPUT -d "$ip" -j DROP
     cex soak-proxy iptables -A INPUT -s "$ip" -j DROP
     sleep "$dur"
     cex soak-proxy iptables -D OUTPUT -d "$ip" -j DROP || true
     cex soak-proxy iptables -D INPUT -s "$ip" -j DROP || true
-    record "SOURCE_UNREACHABLE,DUMP_STALLED,EVT:TASK_RUNNER_ERROR" ;;
+    record "SOURCE_UNREACHABLE,DUMP_STALLED,EVT:TASK_RUNNER_ERROR" "$current_src" ;;
   halfopen) # proxy->src only: requests enter a blackhole, client stalls
-    ip="$(target_ip soak-src-a)"
+    current_src="$(src_now)"
+    ip="$(target_ip "soak-$current_src")"
     cex soak-proxy iptables -A OUTPUT -d "$ip" -j DROP
     sleep "$dur"
     cex soak-proxy iptables -D OUTPUT -d "$ip" -j DROP || true
-    record "DUMP_STALLED,EVT:TASK_RUNNER_ERROR" ;;
+    record "DUMP_STALLED,EVT:TASK_RUNNER_ERROR" "$current_src" ;;
   diskfull)
     c="$(owner_container)"
     if ! diskfull_isolated "$c"; then exit 1; fi
