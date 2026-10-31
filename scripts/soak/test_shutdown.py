@@ -234,6 +234,8 @@ chmod +x "$3"
                                  "22222222-2222-2222-2222-222222222222")
                 self.assertEqual((baseline / "source-b-gtid.txt").read_text().strip(),
                                  "11111111-1111-1111-1111-111111111111:1")
+                start, end = map(int, (tmp / "work" / "run-window.tsv").read_text().split())
+                self.assertEqual(end - start, 600)
                 while not (tmp / "inject.pid").exists():
                     if proc.poll() is not None or time.monotonic() >= deadline:
                         log.flush()

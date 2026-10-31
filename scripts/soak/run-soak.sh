@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # input: SOAK_DUR_SEC (default 86400), SOAK_TPS (500), SOAK_FAULT_SET (full|smoke), SOAK_WORK, compose env
-# output: a soak evidence bundle under $SOAK_WORK, or non-zero exit on failure; full H1 run is blocked until clock isolation exists
+# output: a soak evidence bundle including the run window, or non-zero exit; full H1 run is blocked until clock isolation exists
 #         owned background jobs, including the current injector, stop on exit
 # pos: orchestrator for ADR 0009 §6; load/inject/sample/rotate run concurrently, verdict.py scores at the end
 # note: if this file changes, update this header and scripts/soak/README.md.
@@ -191,7 +191,9 @@ log "task RUNNING owner=$(api "/api/tasks/$TASK_ID" | jq -r .owner_worker_id)"
 log "phase2: load tps=$TPS conns=${SOAK_CONNS:-32} until +${DUR}s"
 LOAD_BIN="$(mktemp "${TMPDIR:-/tmp}/binlog-soak-load.XXXXXX")"
 ( cd "$ROOT_DIR" && go build -o "$LOAD_BIN" ./scripts/soak/load.go )
-END_TS=$(( $(ts) + DUR ))
+LOAD_START="$(ts)"
+END_TS=$(( LOAD_START + DUR ))
+printf '%s\t%s\n' "$LOAD_START" "$END_TS" >"$SOAK_WORK/run-window.tsv"
 "$LOAD_BIN" -dsn "root:root@tcp($SRC_DSN_HOST:$SRC_DSN_PORT)/soak" \
   -tps "$TPS" -conns "${SOAK_CONNS:-32}" -maxrows 100000 -ddl_every 45s -until "$END_TS" \
   >"$SOAK_WORK/load.log" 2>&1 &

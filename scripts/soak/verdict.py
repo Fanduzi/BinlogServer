@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-# input: a $SOAK_WORK bundle from run-soak.sh (tsv samples, injection and snapshot plans, snapshots/, baseline/, load.log)
+# input: a $SOAK_WORK bundle from run-soak.sh (run window, tsv samples, injection and snapshot plans, snapshots/, baseline/, load.log)
 # output: verdict.json + a human report on stdout; exit 1 on any failed check
 # pos: independent H1 verifier — reads s3mock objects + worker disk + source/meta
 #      MySQL + mysqlbinlog, never BinlogServer's own window/coverage answers
 # note: if this file changes, update this header and scripts/soak/README.md.
 import json
+import math
 import os
 import re
 import subprocess
@@ -28,6 +29,11 @@ MIN_SNAPSHOTS = int(os.environ.get("SOAK_MIN_SNAPSHOTS", "10"))
 BINLOG_IMAGE = os.environ.get("SOAK_BINLOG_IMAGE", "percona/percona-server:8.0")
 GROWTH_MAX = float(os.environ.get("SOAK_GROWTH_MAX", "1.5"))
 CAPS = {"goroutines": 10000, "rss_bytes": 8 << 30, "fds": 65536}
+RESOURCE_NODES = ("cp", "w1", "w2")
+RESOURCE_SAMPLE_INTERVAL_SEC = 10
+RESOURCE_SAMPLE_COVERAGE = 0.8
+RESOURCE_MIN_SAMPLES = 20
+RESOURCE_EDGE_TOLERANCE_SEC = 30
 
 checks = []
 
@@ -661,22 +667,67 @@ def verify_health():
 
 # ---------- resource bounds ----------
 def verify_resources():
-    rows = tsv(os.path.join(WORK, "metrics.tsv"), 5)
+    try:
+        with open(os.path.join(WORK, "run-window.tsv")) as fh:
+            window = [line.rstrip("\n").split("\t") for line in fh]
+        if len(window) != 1 or len(window[0]) != 2 or not all(x.isdigit() for x in window[0]):
+            raise ValueError("invalid run window")
+        start, end = map(int, window[0])
+        if start >= end:
+            raise ValueError("invalid run window")
+    except (OSError, ValueError) as err:
+        check("resource_bounded", False, str(err))
+        return
+
+    try:
+        with open(os.path.join(WORK, "metrics.tsv")) as fh:
+            rows = [line.rstrip("\n").split("\t") for line in fh]
+    except OSError as err:
+        check("resource_bounded", False, str(err))
+        return
     per = defaultdict(lambda: defaultdict(list))
-    for ts, name, g, r, f in rows:
-        if name == "disk":
-            continue
-        per[name]["g"].append(float(g or 0)); per[name]["r"].append(float(r or 0)); per[name]["f"].append(float(f or 0))
+    times = defaultdict(set)
     fails = []
-    for name, m in per.items():
+    for row in rows:
+        if len(row) >= 2 and row[1] == "disk":
+            continue
+        if len(row) != 5:
+            fails.append("malformed resource row")
+            continue
+        ts, name, g, r, f = row
+        if name not in RESOURCE_NODES:
+            fails.append(f"unknown resource node: {name}")
+            continue
+        try:
+            t = int(ts)
+            values = [float(value) for value in (g, r, f)]
+            if not all(math.isfinite(value) and value > 0 for value in values):
+                raise ValueError("invalid metric")
+        except ValueError:
+            fails.append(f"{name}: malformed sample")
+            continue
+        if not start <= t < end:
+            continue
+        times[name].add(t)
+        for key, value in zip(("g", "r", "f"), values):
+            per[name][key].append(value)
+    minimum = max(RESOURCE_MIN_SAMPLES, math.ceil(
+        (end - start) / RESOURCE_SAMPLE_INTERVAL_SEC * RESOURCE_SAMPLE_COVERAGE))
+    for name in RESOURCE_NODES:
+        samples = sorted(times[name])
+        buckets = {(t - start) // RESOURCE_SAMPLE_INTERVAL_SEC for t in samples}
+        if (len(buckets) < minimum or not samples
+                or samples[0] > start + RESOURCE_EDGE_TOLERANCE_SEC
+                or samples[-1] < end - RESOURCE_EDGE_TOLERANCE_SEC):
+            fails.append(f"{name}: incomplete samples ({len(buckets)}/{minimum})")
+            continue
+        m = per[name]
         for k, series in m.items():
-            if len(series) < 20:
-                continue
             head = sorted(series[: len(series) // 10 or 1])[-1]
             tail = sorted(series[-len(series) // 10 or 1:])[-1]
             cap = {"g": CAPS["goroutines"], "r": CAPS["rss_bytes"], "f": CAPS["fds"]}[k]
-            if tail > cap:
-                fails.append(f"{name}.{k} tail {tail:.0f} > cap {cap}")
+            if max(series) > cap:
+                fails.append(f"{name}.{k} peak {max(series):.0f} > cap {cap}")
             elif head > 0 and tail > head * GROWTH_MAX and tail - head > {"g": 200, "r": 512 << 20, "f": 100}[k]:
                 fails.append(f"{name}.{k} grew {head:.0f}->{tail:.0f}")
     check("resource_bounded", not fails, ";".join(fails[:6]) or "all series bounded")
