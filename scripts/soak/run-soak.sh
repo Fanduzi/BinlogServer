@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # input: SOAK_DUR_SEC (default 86400), SOAK_TPS (500), SOAK_FAULT_SET (full|smoke), SOAK_WORK, compose env
 # output: a full H1 evidence bundle under $SOAK_WORK — metrics.tsv, health.tsv, injections.tsv,
-#         snapshots/, baseline/, restore logs, verdict.json, report.md — plus non-zero exit on failure
+#         snapshots/, baseline/, restore logs, verdict.json, report.md — plus non-zero exit on failure; owned background jobs stop on exit
 # pos: orchestrator for ADR 0009 §6; load/inject/sample/rotate run concurrently, verdict.py scores at the end
 # note: if this file changes, update this header and scripts/soak/README.md.
 set -euo pipefail
@@ -18,10 +18,57 @@ ROTATE_SEC="${SOAK_ROTATE_SEC:-240}"
 SNAP_N="${SOAK_SNAPSHOTS:-10}"
 FAULT_SET="${SOAK_FAULT_SET:-full}"
 KEEP_UP="${SOAK_KEEP_UP:-0}"
+FAULTS_FULL=(netem netcut halfopen minio-down minio-503 minio-tamper minio-delete diskfull meta-ro meta-cut switchover-good switchover-stale kill-worker kill-meta clock)
+FAULTS_SMOKE=(netem minio-503 switchover-good diskfull meta-ro kill-worker)
+GAP="${SOAK_INJECT_GAP_SEC:-360}"
+FAULT_ROUNDS="${SOAK_FAULT_ROUNDS:-3}"
+declare -a FLIST
+case "$FAULT_SET" in
+  full) FLIST=("${FAULTS_FULL[@]}") ;;
+  smoke) FLIST=("${FAULTS_SMOKE[@]}") ;;
+  *) echo "unknown fault set: $FAULT_SET" >&2; exit 1 ;;
+esac
+[[ "$FAULT_ROUNDS" =~ ^[1-9][0-9]*$ ]] || { echo "invalid fault rounds: $FAULT_ROUNDS" >&2; exit 1; }
+if [[ -e "$SOAK_WORK" ]]; then
+  [[ -d "$SOAK_WORK" && -r "$SOAK_WORK" ]] || { echo "cannot read work directory: $SOAK_WORK" >&2; exit 1; }
+  [[ -z "$(ls -A "$SOAK_WORK")" ]] || { echo "work directory is not empty: $SOAK_WORK" >&2; exit 1; }
+fi
+[[ "${SOAK_DISKFULL_ISOLATED:-0}" == "1" ]] || {
+  echo "diskfull is in the fault set; configure isolated storage and set SOAK_DISKFULL_ISOLATED=1" >&2
+  exit 1
+}
+
+compose_config="$(docker compose -f "$COMPOSE" config --format json)" || { echo "cannot read compose config" >&2; exit 1; }
+project="$(jq -er '.name | select(type == "string" and length > 0)' <<<"$compose_config")" || { echo "invalid compose project" >&2; exit 1; }
+[[ "$project" =~ ^[a-z0-9][a-z0-9_-]*$ && -d /tmp && -w /tmp ]] || { echo "invalid project or lock directory" >&2; exit 1; }
+RUN_LOCK="/tmp/binlogserver-soak-${project}.lock"
+if ! mkdir "$RUN_LOCK" 2>/dev/null; then
+  echo "active or stale soak lock: $RUN_LOCK" >&2; exit 1
+fi
+trap 'rmdir "$RUN_LOCK" 2>/dev/null || true' EXIT
+existing_volumes="$(docker volume ls --format '{{.Name}}')" || { echo "cannot list docker volumes" >&2; exit 1; }
+declared_volumes="$(jq -r '(.volumes // {})[] | .name // empty' <<<"$compose_config")"
+while IFS= read -r name; do
+  [[ -n "$name" ]] || continue
+  if grep -Fxq -- "$name" <<<"$existing_volumes"; then
+    echo "refusing to reuse existing volume: $name" >&2; exit 1
+  fi
+done <<<"$declared_volumes"
+project_containers="$(docker ps -aq --filter "label=com.docker.compose.project=$project")" || { echo "cannot list compose containers" >&2; exit 1; }
+[[ -z "$project_containers" ]] || { echo "refusing to reuse compose project: $project" >&2; exit 1; }
+existing_containers="$(docker ps -a --format '{{.Names}}')" || { echo "cannot list docker containers" >&2; exit 1; }
+declared_containers="$(jq -r '(.services // {})[] | .container_name // empty' <<<"$compose_config")"
+while IFS= read -r name; do
+  [[ -n "$name" ]] || continue
+  if grep -Fxq -- "$name" <<<"$existing_containers"; then
+    echo "refusing to reuse existing container: $name" >&2; exit 1
+  fi
+done <<<"$declared_containers"
 
 mkdir -p "$SOAK_WORK"/{snapshots,baseline,logs,restore}
 : >"$SOAK_WORK/metrics.tsv"; : >"$SOAK_WORK/health.tsv"; : >"$SOAK_WORK/injections.tsv"
 : >"$SOAK_WORK/rotations.tsv"; : >"$SOAK_WORK/snapshots.tsv"; : >"$SOAK_WORK/checksums.tsv"
+for f in "${FLIST[@]}"; do printf '%s\t%s\n' "$f" "$FAULT_ROUNDS"; done >"$SOAK_WORK/injection-plan.tsv"
 
 dc() { docker compose -f "$COMPOSE" "$@"; }
 S3_HTTP="${SOAK_S3_HTTP:-http://127.0.0.1:${SOAK_S3_PORT:-29001}}"
@@ -41,13 +88,26 @@ api() { curl -fsS "${AUTH[@]}" "$API$1"; }
 
 cleanup() {
   rc=$?
+  trap - EXIT INT TERM
+  for pid in $(jobs -pr); do
+    case "$pid" in
+      "${LOAD_PID:-}"|"${SAMPLE_PID:-}"|"${ROT_PID:-}") kill "$pid" 2>/dev/null || true ;;
+    esac
+  done
+  for pid in "${LOAD_PID:-}" "${SAMPLE_PID:-}" "${ROT_PID:-}"; do
+    [[ -z "$pid" ]] || wait "$pid" 2>/dev/null || true
+  done
+  [[ -z "${LOAD_BIN:-}" ]] || rm -f -- "$LOAD_BIN"
   if [[ "$KEEP_UP" != "1" ]]; then
     dc logs --no-color --tail=2000 cp w1 w2 >"$SOAK_WORK/logs/servers.log" 2>/dev/null || true
-    dc down -v --remove-orphans >/dev/null 2>&1 || true
+    dc down >/dev/null 2>&1 || true
   fi
+  [[ -z "${RUN_LOCK:-}" ]] || rmdir "$RUN_LOCK" 2>/dev/null || true
   exit $rc
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # ---------- phase 0: topology ----------
 # servers boot-validate the meta schema and exit while it is absent, so infra
@@ -110,10 +170,12 @@ log "task RUNNING owner=$(api "/api/tasks/$TASK_ID" | jq -r .owner_worker_id)"
 
 # ---------- phase 2: load + background samplers ----------
 log "phase2: load tps=$TPS conns=${SOAK_CONNS:-32} until +${DUR}s"
+LOAD_BIN="$(mktemp "${TMPDIR:-/tmp}/binlog-soak-load.XXXXXX")"
+( cd "$ROOT_DIR" && go build -o "$LOAD_BIN" ./scripts/soak/load.go )
 END_TS=$(( $(ts) + DUR ))
-( cd "$ROOT_DIR" && go run ./scripts/soak/load.go -dsn "root:root@tcp($SRC_DSN_HOST:$SRC_DSN_PORT)/soak" \
-    -tps "$TPS" -conns "${SOAK_CONNS:-32}" -maxrows 100000 -ddl_every 45s -until "$END_TS" \
-    >"$SOAK_WORK/load.log" 2>&1 ) &
+"$LOAD_BIN" -dsn "root:root@tcp($SRC_DSN_HOST:$SRC_DSN_PORT)/soak" \
+  -tps "$TPS" -conns "${SOAK_CONNS:-32}" -maxrows 100000 -ddl_every 45s -until "$END_TS" \
+  >"$SOAK_WORK/load.log" 2>&1 &
 LOAD_PID=$!
 
 # resource + health sampler, 10s cadence.
@@ -195,11 +257,6 @@ snapshot() { # label
 }
 
 # ---------- phase 3: timed snapshots + fault schedule ----------
-FAULTS_FULL=(netem netcut halfopen minio-down minio-503 minio-tamper minio-delete diskfull meta-ro meta-cut switchover-good switchover-stale kill-worker kill-meta clock)
-FAULTS_SMOKE=(netem minio-503 switchover-good diskfull meta-ro kill-worker)
-GAP="${SOAK_INJECT_GAP_SEC:-360}"
-FAULT_ROUNDS="${SOAK_FAULT_ROUNDS:-3}"
-
 snapshot_times=()
 if (( DUR >= 1800 )); then
   step=$(( (DUR - 600) / (SNAP_N + 1) ))
@@ -210,7 +267,6 @@ if (( DUR >= 1800 )); then
 fi
 
 next_fault_idx=0; round=0
-declare -a FLIST; [[ "$FAULT_SET" == "full" ]] && FLIST=("${FAULTS_FULL[@]}") || FLIST=("${FAULTS_SMOKE[@]}")
 log "phase3: run for ${DUR}s; faults=${#FLIST[@]}x$FAULT_ROUNDS gap=${GAP}s snaps=$SNAP_N"
 sleep "${SOAK_WARMUP_SEC:-120}"
 

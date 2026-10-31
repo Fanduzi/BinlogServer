@@ -13,6 +13,9 @@
 | `inject.sh` | 故障注入层：每个故障执行+恢复+写 `injections.tsv`（seq fault target start end expect_kinds） |
 | `load.go` | TPS 驱动：共享令牌桶控速，DML 混合（55% insert / 25% update / 15% delete / 5% marker）+ DDL 旁路；末尾输出 avg tps |
 | `verdict.py` | 独立验证：GTID 连续性/无重叠、N 点回放校验、注入↔finding 交叉、健康分钟比、资源有界 |
+| `test_shutdown.py` | 不启动容器的退出回归：TERM 后编排器等待三个后台任务退出 |
+| `test_inject_diskfull.py` | 模拟 Docker 检查：未显式隔离、设备共享或无法验证时不填盘 |
+| `test_verdict_injections.py` | 离线判定回归：注入计划缺失、格式错误或故障次数不匹配时失败 |
 
 配套：`deploy/soak/`（compose 拓扑：src-a/src-b GTID 源、meta、s3mock
 对象存储、可重指 TCP 代理 soak-proxy、cp、w1、w2、独立 restore 实例）。
@@ -20,18 +23,29 @@
 ## 接口
 
 ```bash
-# 完整 24h 验收跑（ADR §6 参数全默认即合规）
-bash scripts/soak/run-soak.sh
+# 完整 24h 验收跑（先按下方要求配置隔离的 worker 数据卷）
+SOAK_DISKFULL_ISOLATED=1 bash scripts/soak/run-soak.sh
 
-# 冒烟验证机制本身（10 分钟、故障集减半、每类 1 次）
-SOAK_DUR_SEC=600 SOAK_FAULT_SET=smoke SOAK_FAULT_ROUNDS=1 \
-  SOAK_WARMUP_SEC=30 SOAK_SETTLE_SEC=30 bash scripts/soak/run-soak.sh
+# 冒烟验证机制本身（30 分钟，不作为生产验收证据；同样要求隔离数据卷）
+SOAK_DISKFULL_ISOLATED=1 SOAK_DUR_SEC=1800 SOAK_TPS=50 SOAK_TPS_MIN=45 \
+  SOAK_FAULT_SET=smoke SOAK_FAULT_ROUNDS=1 SOAK_FAULT_DUR_SEC=10 \
+  SOAK_INJECT_GAP_SEC=5 SOAK_SNAPSHOTS=2 SOAK_WARMUP_SEC=30 \
+  SOAK_SETTLE_SEC=30 bash scripts/soak/run-soak.sh
 ```
 
 关键 env：`SOAK_DUR_SEC`（86400）、`SOAK_TPS`（500）、`SOAK_ROTATE_SEC`
 （240，≤5min）、`SOAK_SNAPSHOTS`（10 随机点）、`SOAK_FAULT_ROUNDS`（3）、
 `SOAK_FAULT_DUR_SEC`（60）、`SOAK_INJECT_GAP_SEC`（360 恢复窗口）、
 `SOAK_WORK`（证据目录，默认 `tmp/soak`）、`SOAK_KEEP_UP=1`（跑完不拆栈）。
+为防止覆盖证据，`SOAK_WORK` 必须不存在或为空；不合法的故障集或轮数在启动前拒绝。
+启动前还会检查 Compose 项目、容器名和声明的卷，发现已有资源则拒绝复用，
+不停止容器或删除数据；Docker 状态无法读取时同样拒绝启动。
+同机同项目用 `/tmp/binlogserver-soak-<project>.lock` 防止并发启动；
+异常强杀可能遗留锁，需先确认没有运行中的编排器再手工处理。此锁不跨宿主机。
+负载先编译为临时二进制并直接启动；退出或收到 INT/TERM 时，编排器停止并
+等待自己启动的负载、采样和轮转任务，然后删除刚创建的临时二进制。
+默认拆栈不删除 Docker 卷；重跑需要单独准备干净的拓扑与数据卷，避免把
+旧数据当成本轮证据。
 
 ## 依赖
 
@@ -53,9 +67,13 @@ SOAK_DUR_SEC=600 SOAK_FAULT_SET=smoke SOAK_FAULT_ROUNDS=1 \
   拒绝跟随（这是防护存在的意义，harness 必须先把 B 追平）。
 - `switchover-stale`/`switchover-purged` 方向感知：读取代理当前源，
   把「另一侧」做成旧源切过去，期望防护拒绝，随后切回并 resync。
-- `diskfull` 用 `fallocate` 瞬时占满 owner `/data`（留 ~4MiB），
-  dd 兜底；集群下证据是 runner error 事件 + LEASE_DEGRADED/接管链，
-  不是本地写失败的 finding（那类 finding 针对 meta 写）。
+- `diskfull` 必须先为每个 worker 的 `/data` 配置有容量上限的隔离文件系统，
+  确认底层存储有足够余量后显式设置 `SOAK_DISKFULL_ISOLATED=1`。注入前还须
+  验证 owner 与另一个 worker、控制面、源库、meta、restore 和对象存储的设备号
+  均不同；设备号不同本身不能证明底层空间独立。检查失败时拒绝注入，不计成功。
+  通过后用 `fallocate` 瞬时占满 owner `/data`（留 ~4MiB），dd 兜底；
+  临时填充文件由本次注入创建，失败或 INT/TERM 时尝试清除；集群下证据是
+  runner error 事件 + LEASE_DEGRADED/接管链。
 
 ## verdict 判项（ADR §6）
 
@@ -72,6 +90,8 @@ SOAK_DUR_SEC=600 SOAK_FAULT_SET=smoke SOAK_FAULT_ROUNDS=1 \
   会把含 CREATE 的先序文件排到后面，回放先撞 INSERT）。
   覆盖不到的快照报 `UNCOVERED`（捕获没到快照点=任务死/落后），
   与 checksum 不符的 `MISMATCH` 分开标注。
+- `injection_plan`：逐项核对 `injection-plan.tsv` 的计划次数与实际成功记录；
+  缺计划、计划错误或任何故障未打完时失败。历史证据没有计划时不能判定完整。
 - `injection_findings`：每次注入在 [start-60, end+grace] 内有期望 finding
   开启且已关闭（或对应事件）；`STABLE` 类（clock）要求窗口内零新增。
 - `healthy_minutes`：注入窗口外的分钟粒度健康率 ≥99.9%（API 200 +

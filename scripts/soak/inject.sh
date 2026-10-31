@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# input: inject <fault> <duration_s> against the soak compose topology; API for owner lookup
+# input: inject <fault> <duration_s> against the soak compose topology; API for owner lookup; explicit diskfull isolation opt-in
 # output: the fault applied then reverted, and one injections.tsv row (seq fault target start end expect)
 # pos: fault-injection layer for scripts/soak/run-soak.sh; every injector logs the finding kinds the verdict should see
 # note: if this file changes, update this header and scripts/soak/README.md.
@@ -54,6 +54,48 @@ owner_container() {
   esac
 }
 
+diskfull_isolated() {
+  local owner="$1" owner_dev target container path device
+  [[ "${SOAK_DISKFULL_ISOLATED:-0}" == "1" ]] || {
+    echo "diskfull requires SOAK_DISKFULL_ISOLATED=1 and a bounded isolated filesystem" >&2
+    return 1
+  }
+  owner_dev="$(cex "$owner" stat -c '%d' /data)" || {
+    echo "cannot determine diskfull owner filesystem" >&2; return 1
+  }
+  [[ "$owner_dev" =~ ^[0-9]+$ ]] || {
+    echo "invalid diskfull owner filesystem identity" >&2; return 1
+  }
+  for target in soak-w1:/data soak-w2:/data soak-cp:/data \
+    soak-src-a:/var/lib/mysql soak-src-b:/var/lib/mysql \
+    soak-meta:/var/lib/mysql soak-restore:/var/lib/mysql soak-s3mock:/s3mock; do
+    container="${target%%:*}"; path="${target#*:}"
+    [[ "$container" == "$owner" ]] && continue
+    device="$(cex "$container" stat -c '%d' "$path")" || {
+      echo "cannot determine filesystem for $target" >&2; return 1
+    }
+    [[ "$device" =~ ^[0-9]+$ ]] || {
+      echo "invalid filesystem identity for $target" >&2; return 1
+    }
+    [[ "$device" != "$owner_dev" ]] || {
+      echo "diskfull refused: $owner:/data shares a filesystem with $target" >&2
+      return 1
+    }
+  done
+}
+
+diskfull_cleanup() {
+  local rc=$?
+  trap - EXIT
+  if [[ -n "${diskfull_path:-}" ]]; then
+    if ! cex "$c" rm -f -- "$diskfull_path"; then
+      echo "failed to remove diskfull temporary file $diskfull_path" >&2
+      (( rc == 0 )) && rc=1
+    fi
+  fi
+  exit "$rc"
+}
+
 target_ip() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$1"; }
 
 record() { # expect_kinds_csv
@@ -94,12 +136,22 @@ case "$fault" in
     record "DUMP_STALLED,EVT:TASK_RUNNER_ERROR" ;;
   diskfull)
     c="$(owner_container)"
+    if ! diskfull_isolated "$c"; then exit 1; fi
     avail="$(cex "$c" df -Pk /data | awk 'NR==2 {print $4}')"
     leave=$(( 4 * 1024 ))
     (( avail > leave + 1024 )) || { echo "not enough space to fill" >&2; exit 1; }
-    cex "$c" sh -c "fallocate -l $((avail - leave))K /data/.soak-fill 2>/dev/null || dd if=/dev/zero of=/data/.soak-fill bs=1M count=$(( (avail - leave) / 1024 )) oflag=direct 2>/dev/null || dd if=/dev/zero of=/data/.soak-fill bs=1M count=$(( (avail - leave) / 1024 ))"
+    diskfull_path="$(cex "$c" mktemp /data/.soak-fill.XXXXXX)"
+    [[ "$diskfull_path" =~ ^/data/\.soak-fill\.[[:alnum:]]{6}$ ]] || {
+      echo "invalid diskfull temporary file path" >&2; exit 1
+    }
+    trap diskfull_cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    cex "$c" sh -c "fallocate -l $((avail - leave))K $diskfull_path 2>/dev/null || dd if=/dev/zero of=$diskfull_path bs=1M count=$(( (avail - leave) / 1024 )) oflag=direct 2>/dev/null || dd if=/dev/zero of=$diskfull_path bs=1M count=$(( (avail - leave) / 1024 ))"
     sleep "$dur"
-    cex "$c" rm -f /data/.soak-fill
+    cex "$c" rm -f -- "$diskfull_path"
+    diskfull_path=""
+    trap - EXIT INT TERM
     # cluster: local-disk-full makes binlog writes fail -> runner error events and
     # a LEASE_DEGRADED/RETRY cycle + possible lease handoff to the peer worker.
     # Persist-failed findings are for meta writes, not local disk.

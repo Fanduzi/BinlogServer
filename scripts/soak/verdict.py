@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# input: a $SOAK_WORK bundle from run-soak.sh (tsv samples, snapshots/, baseline/, load.log)
+# input: a $SOAK_WORK bundle from run-soak.sh (tsv samples, injection plan, snapshots/, baseline/, load.log)
 # output: verdict.json + a human report on stdout; exit 1 on any failed check
 # pos: independent H1 verifier — reads s3mock objects + worker disk + source/meta
 #      MySQL + mysqlbinlog, never BinlogServer's own window/coverage answers
@@ -10,7 +10,7 @@ import re
 import subprocess
 import sys
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 WORK = sys.argv[1]
 MINIO_BUCKET = "binlog-soak"
@@ -43,10 +43,11 @@ def tsv(path, cols):
     rows = []
     if not os.path.exists(path):
         return rows
-    for line in open(path):
-        p = line.rstrip("\n").split("\t")
-        if len(p) >= cols:
-            rows.append(p)
+    with open(path) as fh:
+        for line in fh:
+            p = line.rstrip("\n").split("\t")
+            if len(p) >= cols:
+                rows.append(p)
     return rows
 
 
@@ -473,8 +474,47 @@ CUMULATIVE_KINDS = {"UPLOAD_UNVERIFIED", "UPLOAD_RECORD_FAILED", "SEGMENT_MISSIN
                     "FINDINGS_PERSIST_FAILED", "TASK_PERSIST_FAILED"}
 
 
+def verify_injection_plan(inj):
+    try:
+        with open(os.path.join(WORK, "injection-plan.tsv")) as fh:
+            lines = fh.read().splitlines()
+    except OSError as err:
+        check("injection_plan", False, f"cannot read plan: {err}")
+        return
+    expected = {}
+    for line in lines:
+        parts = line.split("\t")
+        if (len(parts) != 2 or not parts[0] or parts[0] in expected or
+                not re.fullmatch(r"[1-9][0-9]*", parts[1])):
+            check("injection_plan", False, "malformed injection plan")
+            return
+        expected[parts[0]] = int(parts[1])
+    if not expected:
+        check("injection_plan", False, "empty injection plan")
+        return
+    actual = Counter(row[1] for row in inj)
+    differences = [f"{name}: {actual[name]}/{expected.get(name, 0)}"
+                   for name in sorted(set(expected) | set(actual))
+                   if actual[name] != expected.get(name, 0)]
+    check("injection_plan", not differences,
+          "; ".join(differences) if differences else f"{len(inj)} planned injections recorded")
+
+
 def verify_injections():
-    inj = tsv(os.path.join(WORK, "injections.tsv"), 6)
+    try:
+        with open(os.path.join(WORK, "injections.tsv")) as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        lines = []
+    inj = []
+    for seq, line in enumerate(lines, 1):
+        row = line.split("\t")
+        if (len(row) != 6 or row[0] != str(seq) or not row[1] or not row[5] or
+                not row[3].isdigit() or not row[4].isdigit() or int(row[3]) > int(row[4])):
+            check("injection_plan", False, f"malformed injection record at line {seq}")
+            return
+        inj.append(row)
+    verify_injection_plan(inj)
     if not inj:
         check("injections_recorded", False, "no injections")
         return
