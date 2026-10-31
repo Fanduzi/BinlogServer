@@ -237,7 +237,7 @@ def cpath(host_path):
     return "/work/" + os.path.relpath(host_path, WORK)
 
 
-BINDIR = os.path.join(WORK, "binlog")
+BINDIR = os.path.abspath(os.path.join(WORK, "binlog"))
 
 
 def rpath(host_path):
@@ -270,14 +270,30 @@ def chain_order(per_file):
 
 
 def file_gtids(path):
-    """GTID_NEXT events in one file, in event order, plus the first event's
+    """GTID_NEXT events in one file, in event order, plus the last event's
     timestamp for cross-uuid chain ordering."""
-    r = sh(mysqlbinlog("--verbose " + rpath(path)) + " 2>/dev/null")
     out = GtidEvents()
-    for m in re.finditer(r"GTID_NEXT=\s*'([0-9a-fA-F-]+):(\d+)'", r.stdout or ""):
-        out.append(sys.intern(m.group(1).lower()), int(m.group(2)))
-    tms = re.findall(r"^#(\d{6})\s+(\d+):(\d+):(\d+)", r.stdout or "", re.M)
-    ts = "".join(tms[-1]) if tms else ""
+    ts = ""
+    args = ["docker", "run", "--rm", "-v", f"{BINDIR}:/replay:ro",
+            "--entrypoint", "mysqlbinlog", BINLOG_IMAGE, "--verbose", rpath(path)]
+    try:
+        with tempfile.TemporaryFile() as stderr:
+            with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=stderr, text=True) as process:
+                for line in process.stdout:
+                    if "GTID_NEXT" in line:
+                        for m in re.finditer(r"GTID_NEXT=\s*'([0-9a-fA-F-]+):(\d+)'", line):
+                            out.append(sys.intern(m.group(1).lower()), int(m.group(2)))
+                    if line.startswith("#"):
+                        m = re.match(r"^#(\d{6})\s+(\d+):(\d+):(\d+)", line)
+                        if m:
+                            ts = "".join(m.groups())
+                code = process.wait()
+            if code:
+                stderr.seek(0)
+                detail = stderr.read(1024).decode("utf-8", errors="replace").strip()
+                raise ValueError(f"{os.path.basename(path)}: mysqlbinlog exited {code}: {detail}")
+    except OSError as err:
+        raise ValueError(f"{os.path.basename(path)}: cannot run mysqlbinlog: {err}") from err
     return out, ts
 
 
@@ -368,10 +384,10 @@ def verify_gtid_chain():
     check("s3_objects_uploaded", bool(keys), f"{len(keys or [])} objects" if keys is not None else "object list unavailable")
     if not files:
         # every downstream check is vacuous on an empty capture: missing is
-        # excused above captured-max, lag iterates captured uuids only, replay
-        # has nothing to apply. Fail them explicitly instead of green-washing
-        # a collection outage (medium8: a name filter dropped every segment).
-        for name in ("gtid_no_overlap", "gtid_no_gap", "gtid_no_extra",
+        # not comparable, lag iterates captured uuids only, replay has nothing
+        # to apply. Fail them explicitly instead of green-washing a collection
+        # outage (medium8: a name filter dropped every segment).
+        for name in ("gtid_files_parse", "gtid_no_overlap", "gtid_no_gap", "gtid_no_extra",
                      "gtid_capture_lag", "gtid_monotone_files"):
             check(name, False, "no collected evidence")
         return [], {}
@@ -380,8 +396,13 @@ def verify_gtid_chain():
     dir_captured = defaultdict(lambda: defaultdict(Intervals))
     dupes = 0
     relayed = 0
+    parse_errors = []
     for f in files:
-        evs, ts = file_gtids(f)
+        try:
+            evs, ts = file_gtids(f)
+        except ValueError as err:
+            parse_errors.append(str(err))
+            continue
         per_file.append((f, evs, ts))
         dset = dir_captured[os.path.dirname(f)]
         for u, first, last in evs.runs:
@@ -392,6 +413,7 @@ def verify_gtid_chain():
             relayed += len(run) - len(run - captured[u]) - same_dir
             captured[u].add_range(first, last)
             dset[u].add_range(first, last)
+    check("gtid_files_parse", not parse_errors, "; ".join(parse_errors[:4]) or "all files parsed")
     check("gtid_no_overlap", dupes == 0,
           f"{dupes} duplicated GTIDs within one dir ({relayed} legit relayed cross-dir)")
 

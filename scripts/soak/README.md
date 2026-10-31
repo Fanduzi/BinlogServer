@@ -117,10 +117,12 @@ SOAK_DISKFULL_ISOLATED=1 SOAK_VERDICT_PROFILE=smoke \
 - `gtid_no_gap` / `gtid_no_overlap` / `gtid_no_extra` /
   `gtid_monotone_files`：归档 binlog 的 GTID 集 == 源 committed ∖ baseline；
   即使缺失发生在捕获尾部、滞后量低于诊断阈值，也不能判定无缺口。
-  判定器对连续 GTID 保存区间和保序事件段，而非每个 GTID 一个 Python 集合项；
-  碎片化序列及单个 mysqlbinlog 输出仍消耗与实际输入相关的内存。
+  判定器流式解析 mysqlbinlog，对连续 GTID 保存区间和保序事件段，而非每个
+  GTID 一个 Python 集合项；碎片化序列仍消耗与实际输入相关的内存。
   故障记录可解释缺口来源，但不能豁免缺失事务；已收集的段不会因曾遭故障
   而从回放链中跳过。
+- `gtid_files_parse`：每个采集段必须由 mysqlbinlog 成功解析；错误退出不能
+  把之前输出的部分事件当作完整段。
 - `baseline_gtids` / `initial_source_gtids` / `source_identity` /
   `committed_gtids`：启动时记录双源 UUID 和 replica 的初始 GTID，
   判定时要求 baseline、两个未重建的源和最终快照的 GTID 可读且有效。

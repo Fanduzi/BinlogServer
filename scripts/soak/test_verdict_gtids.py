@@ -4,6 +4,7 @@
 # pos: offline regression for soak GTID comparisons
 # note: if this file changes, update this header and scripts/soak/README.md.
 import importlib.util
+import io
 from pathlib import Path
 import random
 import re
@@ -18,6 +19,25 @@ from gtid_intervals import GtidEvents, Intervals
 
 UUID = "11111111-1111-1111-1111-111111111111"
 UUID_B = "22222222-2222-2222-2222-222222222222"
+
+
+class FakeBinlogProcess:
+    def __init__(self, output, returncode=0):
+        class StreamingOnly(io.StringIO):
+            def read(self, *args, **kwargs):
+                raise AssertionError("mysqlbinlog output must be streamed")
+
+        self.stdout = StreamingOnly(output)
+        self.returncode = returncode
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.stdout.close()
+
+    def wait(self):
+        return self.returncode
 
 
 class GTIDVerdictTest(unittest.TestCase):
@@ -44,15 +64,29 @@ class GTIDVerdictTest(unittest.TestCase):
                   f"#240101 12:34:56\nSET GTID_NEXT='{UUID}:1';\n"
                   f"SET GTID_NEXT='{UUID}:2';\nSET GTID_NEXT='{UUID}:2';\n")
         module.sh = lambda *args, **kwargs: SimpleNamespace(stdout=output, returncode=0)
-        events, timestamp = module.file_gtids("/unused/binlog/bin.1")
+        with patch.object(module.subprocess, "Popen", return_value=FakeBinlogProcess(output)):
+            events, timestamp = module.file_gtids("/unused/binlog/bin.1")
         self.assertEqual(events.runs, [(UUID, 1, 2), (UUID, 2, 2)])
         self.assertEqual(timestamp, "240101123456")
         previous = module.file_prev_gtids("/unused/binlog/bin.1")
         self.assertEqual(previous[UUID].ranges, [(1, 43_200_000)])
 
+    def test_failed_mysqlbinlog_is_not_accepted_as_complete_evidence(self):
+        spec = importlib.util.spec_from_file_location(
+            "soak_verdict", Path(__file__).with_name("verdict.py")
+        )
+        module = importlib.util.module_from_spec(spec)
+        with patch.object(sys, "argv", ["verdict.py", "/unused"]):
+            spec.loader.exec_module(module)
+        output = f"SET GTID_NEXT='{UUID}:1';\n"
+        module.sh = lambda *args, **kwargs: SimpleNamespace(stdout=output, returncode=1)
+        with patch.object(module.subprocess, "Popen", return_value=FakeBinlogProcess(output, 1)):
+            with self.assertRaises(ValueError):
+                module.file_gtids("/unused/binlog/bin.1")
+
     def verdict(self, segments, source_end=4, source_a=None, source_b=None,
                 final=True, initial_b="", live_a=UUID, live_b=UUID_B,
-                baseline_gtid=UUID + ":1", injections="", include_order=False):
+                baseline_gtid=UUID + ":1", injections="", include_order=False, parse_error=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "baseline").mkdir()
@@ -88,7 +122,11 @@ class GTIDVerdictTest(unittest.TestCase):
                 events[file] = series
             module.collect_files = lambda: files
             module.s3_keys = lambda: ["object"]
-            module.file_gtids = lambda file: (events[file], file)
+            def file_gtids(file):
+                if parse_error:
+                    raise ValueError("mysqlbinlog failed")
+                return events[file], file
+            module.file_gtids = file_gtids
             module.file_prev_gtids = lambda file: {}
             default = f"{UUID}:1-{source_end}"
             a = default if source_a is None else source_a
@@ -104,6 +142,11 @@ class GTIDVerdictTest(unittest.TestCase):
 
     def test_internal_gap_is_not_excused_as_lag(self):
         checks = self.verdict([("a/bin.1", [1, 2, 4])])
+        self.assertFalse(checks["gtid_no_gap"]["ok"])
+
+    def test_segment_parse_failure_fails_verdict(self):
+        checks = self.verdict([("a/bin.1", [1, 2, 3, 4])], parse_error=True)
+        self.assertFalse(checks["gtid_files_parse"]["ok"])
         self.assertFalse(checks["gtid_no_gap"]["ok"])
 
     def test_missing_tail_is_not_excused_by_small_capture_lag(self):
