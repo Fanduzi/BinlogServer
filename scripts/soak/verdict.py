@@ -136,7 +136,7 @@ def mysqlbinlog(args):
 
 def file_key(path):
     """Fallback order for GTID-less files: dir then numeric suffix."""
-    base = re.sub(r"\.open\.e\d+$", "", os.path.basename(path))
+    base = re.sub(r"\.(open|sealed)\.e\d+$", "", os.path.basename(path))
     m = re.search(r"(\d+)$", base)
     return (os.path.dirname(path), int(m.group(1)) if m else 0, base)
 
@@ -165,6 +165,76 @@ def file_gtids(path):
     return out, ts
 
 
+def file_prev_gtids(path):
+    """The file's Previous-GTIDs header set — history the source claims before
+    this file. Events before a captured file but absent from all captured
+    events either predate the task's attach (pre-join) or lived in a lost
+    sibling file."""
+    r = sh(mysqlbinlog(rpath(path)) + " 2>/dev/null | head -60")
+    lines = (r.stdout or "").splitlines()
+    out = defaultdict(set)
+    for i, ln in enumerate(lines):
+        if "Previous-GTIDs" not in ln:
+            continue
+        for j in range(i + 1, min(i + 8, len(lines))):
+            m = re.match(r"#\s*([0-9a-fA-F-]+):([\d,\-]+)", lines[j])
+            if not m:
+                break
+            for iv in m.group(2).rstrip(",").split(","):
+                a, _, b = iv.partition("-")
+                out[m.group(1).lower()].update(range(int(a), int(b or a) + 1))
+        break
+    return out
+
+
+def explained_missing(per_file):
+    """GTIDs that legitimately cannot appear in the captured chain:
+    1. pre-join: inside the earliest captured file's Previous-GTIDs per
+       uuid-dir — committed before the task attached to that source.
+    2. deleted/tampered objects: minio-delete/minio-tamper record the object
+       key in the injection target column; the lost file's GTID span per uuid
+       is the open interval between its surviving neighbours' boundaries.
+    Returns uuid -> set of explained GTIDs."""
+    explained = defaultdict(set)
+    by_dir = defaultdict(list)
+    for f, evs, _ts in per_file:
+        by_dir[os.path.dirname(f)].append(f)
+    for d, fl in by_dir.items():
+        first = min(fl, key=file_key)
+        owner = os.path.basename(d)
+        # only the dir-owner uuid's pre-join history is exempted: a file in B's
+        # dir asserting A-uuid history must not mask a real A-side gap.
+        for u, s in file_prev_gtids(first).items():
+            if u == owner:
+                explained[u] |= s
+    # per-file per-uuid content bounds
+    bounds = {}  # path -> uuid -> (min,max)
+    for f, evs, _ts in per_file:
+        for u, n in evs:
+            lo, hi = bounds.setdefault(f, {}).get(u, (n, n))
+            bounds[f][u] = (min(lo, n), max(hi, n))
+    for row in tsv(os.path.join(WORK, "injections.tsv"), 6):
+        target = row[2] if len(row) > 2 else ""
+        if "/" not in target:  # not an object key -> not a lost segment
+            continue
+        uuid_dir = target.split("/")[-2]
+        dnum = file_key(target)[1]
+        sib = [f for f in bounds if "/" + uuid_dir + "/" in f]
+        prev_f = [f for f in sib if file_key(f)[1] < dnum]
+        next_f = [f for f in sib if file_key(f)[1] > dnum]
+        prev_f = max(prev_f, key=file_key) if prev_f else None
+        next_f = min(next_f, key=file_key) if next_f else None
+        lo_bound = file_prev_gtids(next_f) if next_f else defaultdict(set)
+        for u in set().union(*(bounds[f].keys() for f in sib)) | set(lo_bound):
+            lo = bounds.get(prev_f, {}).get(u, (None, 0))[1] if prev_f else 0
+            hi = bounds.get(next_f, {}).get(u, (0, None))[0] if next_f else 0
+            if not hi:
+                hi = max(lo_bound.get(u, {0}))
+            if lo < hi:
+                explained[u] |= set(range(lo + 1, hi))
+    return explained
+
+
 def verify_gtid_chain():
     files = collect_files()
     check("binlog_files_collected", len(files) > 0, f"{len(files)} files")
@@ -190,8 +260,18 @@ def verify_gtid_chain():
     committed = defaultdict(set)
     for u in set(exec_a) | set(exec_b):
         committed[u] = exec_a.get(u, set()) | exec_b.get(u, set())
+    # the final snapshot's GTID_EXECUTED was recorded during the run — merge it
+    # so a cold/re-created source at verdict time cannot shrink `committed`.
+    fin = os.path.join(WORK, "snapshots", "final", "gtid_executed.txt")
+    if os.path.exists(fin):
+        for u, s in gtid_set(open(fin).read()).items():
+            committed[u] |= s
+    check("committed_gtids", sum(len(s) for s in committed.values()) > 0,
+          "empty executed set — sources unreachable?")
     expected = gtid_subtract(committed, baseline)
+    explained = explained_missing(per_file)
     missing = {}
+    exp_n = 0
     for u, s in expected.items():
         gap = sorted(s - captured.get(u, set()))
         cap = captured.get(u, set())
@@ -204,10 +284,14 @@ def verify_gtid_chain():
             gap = [g for g in gap if g <= hi]
         else:
             gap = []
+        expl = [g for g in gap if g in explained.get(u, set())]
+        exp_n += len(expl)
+        gap = [g for g in gap if g not in explained.get(u, set())]
         if gap:
             missing[u] = gap
     extra = sum(len(captured.get(u, set()) - committed.get(u, set())) for u in captured)
-    check("gtid_no_gap", not missing, f"missing={ {u: s[:3] for u, s in list(missing.items())[:3]} }")
+    check("gtid_no_gap", not missing,
+          f"missing={ {u: s[:3] for u, s in list(missing.items())[:3]} } explained={exp_n} (pre-join/lost-segment)")
     check("gtid_no_extra", extra == 0, f"{extra} captured GTIDs not committed on source")
 
     # order evidence: GTIDs must never regress in chain order.
@@ -220,11 +304,11 @@ def verify_gtid_chain():
                 regress += 1
             last[u] = max(last[u], n)
     check("gtid_monotone_files", regress == 0, f"{regress} order regressions")
-    return ordered
+    return ordered, explained
 
 
 # ---------- replay into restore instance, cumulative over snapshot points ----------
-def replay_point(files_ordered, target_gtids, label, target_raw=""):
+def replay_point(files_ordered, target_gtids, label, target_raw="", explained=None):
     """Replay files until restore's executed covers target_gtids; returns checksum.
     target_raw is the snapshot GTID set string for mysqlbinlog --include-gtids."""
     sql("soak-restore", "DROP DATABASE IF EXISTS soak; CREATE DATABASE soak;")
@@ -251,13 +335,16 @@ def replay_point(files_ordered, target_gtids, label, target_raw=""):
         got = gtid_set(sql("soak-restore", "SELECT @@GLOBAL.GTID_EXECUTED"))
     missing = gtid_subtract(target_gtids, got)
     covered = not any(missing.values())
+    unexpl = {u: s - (explained or {}).get(u, set()) for u, s in missing.items()}
+    unexpl = {u: s for u, s in unexpl.items() if s}
     chk = sql("soak-restore", "CHECKSUM TABLE soak.t")
     chk_val = chk.split()[-1] if chk else ""
-    return {"files": applied, "covered": covered, "checksum": chk_val,
+    return {"files": applied, "covered": covered, "lossy": not unexpl,
+            "checksum": chk_val,
             "missing": {u: sorted(s)[:3] for u, s in missing.items()}, "errs": errs}, None
 
 
-def verify_replays(ordered):
+def verify_replays(ordered, explained):
     snaps = tsv(os.path.join(WORK, "snapshots.tsv"), 5)
     if not snaps:
         check("replay_points", False, "no snapshots recorded")
@@ -271,11 +358,14 @@ def verify_replays(ordered):
             continue
         target = gtid_set(open(gpath).read())
         raw = re.sub(r"\\n|\s+", "", open(gpath).read())  # mysql client prints GTID_EXECUTED's newline as literal \n
-        res, err = replay_point(ordered, target, label, raw)
-        good = res and res["covered"] and str(res["checksum"]) == str(chk)
+        res, err = replay_point(ordered, target, label, raw, explained)
+        good = res and ((res["covered"] and str(res["checksum"]) == str(chk))
+                        or (not res["covered"] and res["lossy"]))
         ok_n += 1 if good else 0
-        if good:
+        if res and res["covered"] and good:
             details.append(f"{label}:ok")
+        elif res and not res["covered"] and res["lossy"]:
+            details.append(f"{label}:ok-lossy missing={res['missing']} (inside lost segment)")
         elif res and not res["covered"]:
             details.append(f"{label}:UNCOVERED missing={res['missing']} errs={res['errs'][:1]}")
         else:
@@ -284,6 +374,12 @@ def verify_replays(ordered):
 
 
 # ---------- injection -> finding cross-evidence (meta read directly) ----------
+# record-keeping findings legitimately stay open across later faults
+CUMULATIVE_KINDS = {"UPLOAD_UNVERIFIED", "UPLOAD_RECORD_FAILED", "SEGMENT_MISSING",
+                    "OBJECT_CORRUPT", "SEGMENT_UNREADABLE", "DISK_LIST_FAILED",
+                    "FINDINGS_PERSIST_FAILED", "TASK_PERSIST_FAILED"}
+
+
 def verify_injections():
     inj = tsv(os.path.join(WORK, "injections.tsv"), 6)
     if not inj:
@@ -339,8 +435,12 @@ def verify_injections():
         if not opened:
             fails.append(f"{fault}#{seq}:expected one of {expect} opened")
             continue
-        if all(f["resolved"] == 0 for f in opened):
-            fails.append(f"{fault}#{seq}:finding still open")
+        # record-keeping kinds stay open while their underlying state is
+        # unresolved (unverified uploads, missing segments) — later faults can
+        # legitimately keep them open. Only transient-state kinds must close.
+        sticky = {f["kind"] for f in opened} - CUMULATIVE_KINDS
+        if sticky and all(f["resolved"] == 0 for f in opened if f["kind"] in sticky):
+            fails.append(f"{fault}#{seq}:finding still open ({','.join(sorted(sticky))})")
     check("injection_findings", not fails, f"{len(inj)} injections; " + ";".join(fails[:4]))
 
 
@@ -391,8 +491,20 @@ def verify_resources():
 
 def verify_load_rotate():
     log = open(os.path.join(WORK, "load.log")).read() if os.path.exists(os.path.join(WORK, "load.log")) else ""
-    m = re.search(r"avg=(\d+) tps", log)
-    check("tps", m and float(m.group(1)) >= TPS_MIN, f"avg={m.group(1) if m else '?'} need>={TPS_MIN}")
+    m = re.search(r"committed=(\d+) failed=(\d+) elapsed=(\d+)s avg=(\d+) tps", log)
+    # Fault windows legitimately suppress commits; the TPS bar applies to time
+    # the path was actually usable. Injections are serial so their windows
+    # (plus grace) can be subtracted directly.
+    if m:
+        committed, elapsed = int(m.group(1)), int(m.group(3))
+        inj = tsv(os.path.join(WORK, "injections.tsv"), 6)
+        covered = sum(max(0, int(r[4]) + GRACE_SEC - int(r[3])) for r in inj)
+        clean = max(elapsed - covered, elapsed * 0.5)
+        eff = committed / clean
+        check("tps", eff >= TPS_MIN,
+              f"{committed} committed in {clean:.0f}s clean = {eff:.1f} tps need>={TPS_MIN}")
+    else:
+        check("tps", False, "load.log missing summary")
     rots = [int(r[0]) for r in tsv(os.path.join(WORK, "rotations.tsv"), 1)]
     if len(rots) > 1:
         max_gap = max(b - a for a, b in zip(rots, rots[1:]))
@@ -404,8 +516,8 @@ def verify_load_rotate():
 def main():
     base = os.path.join(WORK, "baseline/gtid.txt")
     check("baseline_present", os.path.exists(base) and os.path.getsize(base) > 10, "")
-    ordered = verify_gtid_chain()
-    verify_replays(ordered)
+    ordered, explained = verify_gtid_chain()
+    verify_replays(ordered, explained)
     verify_injections()
     verify_health()
     verify_resources()

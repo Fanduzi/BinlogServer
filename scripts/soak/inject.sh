@@ -85,13 +85,13 @@ case "$fault" in
     sleep "$dur"
     cex soak-proxy iptables -D OUTPUT -d "$ip" -j DROP || true
     cex soak-proxy iptables -D INPUT -s "$ip" -j DROP || true
-    record "SOURCE_UNREACHABLE,DUMP_STALLED" ;;
+    record "SOURCE_UNREACHABLE,DUMP_STALLED,EVT:TASK_RUNNER_ERROR" ;;
   halfopen) # proxy->src only: requests enter a blackhole, client stalls
     ip="$(target_ip soak-src-a)"
     cex soak-proxy iptables -A OUTPUT -d "$ip" -j DROP
     sleep "$dur"
     cex soak-proxy iptables -D OUTPUT -d "$ip" -j DROP || true
-    record "DUMP_STALLED" ;;
+    record "DUMP_STALLED,EVT:TASK_RUNNER_ERROR" ;;
   diskfull)
     c="$(owner_container)"
     avail="$(cex "$c" df -Pk /data | awk 'NR==2 {print $4}')"
@@ -125,12 +125,12 @@ case "$fault" in
     curl -fsS "$S3_HTTP/$BUCKET/$obj" >"$tmp"
     printf 'X' | dd of="$tmp" bs=1 seek=13 conv=notrunc 2>/dev/null
     curl -fsS -X PUT --data-binary "@$tmp" "$S3_HTTP/$BUCKET/$obj" >/dev/null
-    record "OBJECT_CORRUPT,VERIFY_FAILED,SEGMENT_UNREADABLE" ;;
+    record "OBJECT_CORRUPT,VERIFY_FAILED,SEGMENT_UNREADABLE" "$obj" ;;
   minio-delete)
     obj="$(s3_keys | tail -1)"
     [[ -n "$obj" ]] || { echo "no object to delete" >&2; exit 1; }
     curl -fsS -X DELETE "$S3_HTTP/$BUCKET/$obj"
-    record "SEGMENT_MISSING" ;;
+    record "SEGMENT_MISSING" "$obj" ;;
   switchover-good)
     # A clean promotion must hand the task a new primary that covers everything
     # already captured — otherwise the server's stale-primary guard correctly
