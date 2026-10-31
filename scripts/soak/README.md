@@ -26,6 +26,7 @@
 | `test_snapshot.py` | 模拟快照采集，验证重复标签和 worker 盘回退不会覆盖证据 |
 | `test_verdict_injections.py` | 离线判定回归：注入计划缺失、格式错误或故障次数不匹配时失败 |
 | `test_verdict_health.py` | 离线健康判定回归：未采样分钟与全豁免窗口不能假绿 |
+| `test_verdict_load.py` | 离线负载判定回归：吞吐、时长和轮转证据须覆盖运行窗口 |
 | `test_verdict_resources.py` | 离线资源判定回归：缺失、稀疏、无效或超限样本失败 |
 | `test_verdict_replays.py` | 离线回放回归：快照计划缺失、有损回放或无有效 GTID/checksum 时失败 |
 
@@ -39,13 +40,14 @@
 SOAK_DISKFULL_ISOLATED=1 bash scripts/soak/run-soak.sh
 
 # 冒烟验证机制本身（30 分钟，不作为生产验收证据；同样要求隔离数据卷）
-SOAK_DISKFULL_ISOLATED=1 SOAK_DUR_SEC=1800 SOAK_TPS=50 SOAK_TPS_MIN=45 SOAK_MIN_SNAPSHOTS=2 \
+SOAK_DISKFULL_ISOLATED=1 SOAK_DUR_SEC=1860 SOAK_MIN_DUR_SEC=1800 SOAK_TPS=50 SOAK_TPS_MIN=45 SOAK_MIN_SNAPSHOTS=2 \
   SOAK_FAULT_SET=smoke SOAK_FAULT_ROUNDS=1 SOAK_FAULT_DUR_SEC=10 \
   SOAK_INJECT_GAP_SEC=5 SOAK_SNAPSHOTS=2 SOAK_WARMUP_SEC=30 \
   SOAK_SETTLE_SEC=30 bash scripts/soak/run-soak.sh
 ```
 
-关键 env：`SOAK_DUR_SEC`（86400）、`SOAK_TPS`（500）、`SOAK_ROTATE_SEC`
+关键 env：`SOAK_DUR_SEC`（86400）、`SOAK_MIN_DUR_SEC`（86400）、
+`SOAK_TPS`（500）、`SOAK_ROTATE_SEC`
 （240，≤5min）、`SOAK_SNAPSHOTS`（10 随机点）、`SOAK_FAULT_ROUNDS`（3）、
 `SOAK_FAULT_DUR_SEC`（60）、`SOAK_INJECT_GAP_SEC`（360，注入结束后的最小间隔）、
 `SOAK_OBJECT_WAIT_SEC`（1800，等待对象 finding 的上限）、
@@ -103,8 +105,10 @@ SOAK_DISKFULL_ISOLATED=1 SOAK_DUR_SEC=1800 SOAK_TPS=50 SOAK_TPS_MIN=45 SOAK_MIN_
 
 ## verdict 判项（ADR §6）
 
-- `tps`：load.log 平均 ≥475（500 的 95% 容忍抖动）。
-- `rotation`：相邻 FLUSH 间隔 ≤320s（5min+缓冲）。
+- `tps` / `duration`：负载日志须有唯一终态，实际运行 ≥24h，成功事务除以
+  全部运行时间 ≥500 TPS；不以故障窗口缩短分母。目标 TPS 和运行时间须给
+  启动及故障留余量，否则默认配置可能因未达到门槛而失败。
+- `rotation`：运行窗口首尾及相邻 FLUSH 间隔均 ≤300s。
 - `gtid_no_gap` / `gtid_no_overlap` / `gtid_no_extra` /
   `gtid_monotone_files`：归档 binlog 的 GTID 集 == 源 committed ∖ baseline；
   缺口判定到该 uuid 捕获 max 为止（高于 max 的缺失属快照时延，

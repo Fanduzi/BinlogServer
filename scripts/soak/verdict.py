@@ -19,9 +19,10 @@ WORK = sys.argv[1]
 MINIO_BUCKET = "binlog-soak"
 GRACE_SEC = int(os.environ.get("SOAK_FINDING_GRACE_SEC", "300"))
 HEALTHY_MIN = float(os.environ.get("SOAK_HEALTHY_MIN_RATIO", "0.999"))
-TPS_MIN = float(os.environ.get("SOAK_TPS_MIN", "475"))
+TPS_MIN = float(os.environ.get("SOAK_TPS_MIN", "500"))
+MIN_DURATION_SEC = int(os.environ.get("SOAK_MIN_DUR_SEC", "86400"))
 LAG_MAX = int(os.environ.get("SOAK_MAX_LAG", "0")) or max(2000, int(TPS_MIN * 60))
-ROTATE_MAX = int(os.environ.get("SOAK_ROTATE_MAX_SEC", "320"))
+ROTATE_MAX = int(os.environ.get("SOAK_ROTATE_MAX_SEC", "300"))
 MIN_ROT = int(os.environ.get("SOAK_MIN_ROTATIONS", "2"))
 MIN_SNAPSHOTS = int(os.environ.get("SOAK_MIN_SNAPSHOTS", "10"))
 # official mysql images ship no mysqlbinlog; Percona of the same series does
@@ -752,27 +753,45 @@ def verify_resources():
 
 
 def verify_load_rotate():
-    log = open(os.path.join(WORK, "load.log")).read() if os.path.exists(os.path.join(WORK, "load.log")) else ""
-    m = re.search(r"committed=(\d+) failed=(\d+) elapsed=(\d+)s avg=(\d+) tps", log)
-    # Fault windows legitimately suppress commits; the TPS bar applies to time
-    # the path was actually usable. Injections are serial so their windows
-    # (plus grace) can be subtracted directly.
-    if m:
-        committed, elapsed = int(m.group(1)), int(m.group(3))
-        inj = tsv(os.path.join(WORK, "injections.tsv"), 6)
-        covered = sum(max(0, int(r[4]) + GRACE_SEC - int(r[3])) for r in inj)
-        clean = max(elapsed - covered, elapsed * 0.5)
-        eff = committed / clean
-        check("tps", eff >= TPS_MIN,
-              f"{committed} committed in {clean:.0f}s clean = {eff:.1f} tps need>={TPS_MIN}")
+    try:
+        with open(os.path.join(WORK, "load.log")) as fh:
+            log = fh.read()
+    except OSError:
+        log = ""
+    matches = re.findall(r"^\[load\] done committed=(\d+) failed=(\d+) elapsed=(\d+)s avg=(\d+) tps$",
+                         log, re.MULTILINE)
+    if len(matches) == 1:
+        committed, failed, elapsed, _ = map(int, matches[0])
+        rate = committed / elapsed if elapsed else 0
+        check("tps", elapsed > 0 and rate >= TPS_MIN,
+              f"{committed} committed, {failed} failed in {elapsed}s = {rate:.1f} tps need>={TPS_MIN}")
+        try:
+            start, end = read_run_window()
+            duration_ok = elapsed >= MIN_DURATION_SEC and elapsed <= end - start + 5
+            detail = f"load={elapsed}s planned={end - start}s need>={MIN_DURATION_SEC}s"
+        except (OSError, ValueError) as err:
+            duration_ok, detail = False, str(err)
+        check("duration", duration_ok, detail)
     else:
         check("tps", False, "load.log missing summary")
-    rots = [int(r[0]) for r in tsv(os.path.join(WORK, "rotations.tsv"), 1)]
-    if len(rots) > 1:
-        max_gap = max(b - a for a, b in zip(rots, rots[1:]))
-        check("rotation", max_gap <= ROTATE_MAX, f"{len(rots)} rotations max gap {max_gap}s (<=300 required)")
-    else:
-        check("rotation", len(rots) >= MIN_ROT, f"only {len(rots)} rotations")
+        check("duration", False, "load.log missing or ambiguous summary")
+    try:
+        start, end = read_run_window()
+        with open(os.path.join(WORK, "rotations.tsv")) as fh:
+            lines = [line.rstrip("\n") for line in fh]
+        if not all(line.isdigit() for line in lines):
+            raise ValueError("malformed rotation sample")
+        rots = [int(line) for line in lines]
+        if (len(rots) < MIN_ROT or any(a >= b for a, b in zip(rots, rots[1:]))
+                or not all(start <= t <= end for t in rots)):
+            raise ValueError("incomplete or unordered rotation evidence")
+        gaps = [rots[0] - start, end - rots[-1]]
+        gaps.extend(b - a for a, b in zip(rots, rots[1:]))
+        max_gap = max(gaps)
+        check("rotation", max_gap <= ROTATE_MAX,
+              f"{len(rots)} rotations max gap {max_gap}s (limit {ROTATE_MAX}s)")
+    except (OSError, ValueError) as err:
+        check("rotation", False, str(err))
 
 
 def main():
