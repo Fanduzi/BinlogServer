@@ -115,6 +115,7 @@ services:
       args:
         GO_IMAGE: "${SOAK_GO_IMAGE:-golang:1.26-bookworm}"
     container_name: soak-cp
+    restart: unless-stopped
     depends_on:
       meta:
         condition: service_healthy
@@ -155,6 +156,7 @@ services:
       args:
         GO_IMAGE: "${SOAK_GO_IMAGE:-golang:1.26-bookworm}"
     container_name: soak-w1
+    restart: unless-stopped
     depends_on:
       cp:
         condition: service_started
@@ -206,6 +208,7 @@ services:
       args:
         GO_IMAGE: "${SOAK_GO_IMAGE:-golang:1.26-bookworm}"
     container_name: soak-w2
+    restart: unless-stopped
     depends_on:
       cp:
         condition: service_started

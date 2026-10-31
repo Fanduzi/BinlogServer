@@ -180,7 +180,9 @@ snapshot() { # label
   printf '%s\n' "$gset" >"$out/gtid_executed.txt"
   api "/api/tasks/$TASK_ID/checkpoint" >"$out/checkpoint.json" 2>/dev/null || true
   s3_keys >"$out/objects.txt" 2>/dev/null || true
-  docker exec "$(basename "$(api "/api/tasks/$TASK_ID" | jq -r .owner_worker_id)")" sh -c 'ls -l /data/* 2>/dev/null || ls -lR /data' >"$out/worker-files.txt" 2>/dev/null || true
+  owner="$(basename "$(api "/api/tasks/$TASK_ID" | jq -r .owner_worker_id)")"
+  { docker exec "$owner" sh -c 'ls -lR /data' 2>/dev/null \
+    || { rm -rf "$out/wfiles" && docker cp "$owner:/data/." "$out/wfiles" 2>/dev/null && ls -lR "$out/wfiles"; }; } >"$out/worker-files.txt" 2>/dev/null || true
   log "snapshot $n at $master_file:$master_pos checksum=$chk"
 }
 

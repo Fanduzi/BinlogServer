@@ -17,6 +17,7 @@ MINIO_BUCKET = "binlog-soak"
 GRACE_SEC = int(os.environ.get("SOAK_FINDING_GRACE_SEC", "300"))
 HEALTHY_MIN = float(os.environ.get("SOAK_HEALTHY_MIN_RATIO", "0.999"))
 TPS_MIN = float(os.environ.get("SOAK_TPS_MIN", "475"))
+LAG_MAX = int(os.environ.get("SOAK_MAX_LAG", "0")) or max(2000, int(TPS_MIN * 60))
 ROTATE_MAX = int(os.environ.get("SOAK_ROTATE_MAX_SEC", "320"))
 MIN_ROT = int(os.environ.get("SOAK_MIN_ROTATIONS", "2"))
 # official mysql images ship no mysqlbinlog; Percona of the same series does
@@ -100,20 +101,26 @@ def collect_files():
         os.makedirs(os.path.dirname(rel), exist_ok=True)
         with open(rel, "w") as fh:
             sh("curl -fsS '%s/%s/%s'" % (S3_HTTP, MINIO_BUCKET, key), stdout=fh)
-    # open file(s) still on the owner worker disk
+    # open file(s) still on the owner worker disk — docker cp also works on an
+    # exited container; docker exec does not, and a killed worker is exactly
+    # where the most interesting un-uploaded tail sits.
     for w in ("soak-w1", "soak-w2"):
-        r = sh("docker exec %s sh -c 'find /data -type f -name \"*binlog*\" | grep -v json' 2>/dev/null" % w)
-        for f in (r.stdout or "").split():
-            rel = os.path.join(dst, w + f)
-            os.makedirs(os.path.dirname(rel), exist_ok=True)
-            sh("docker cp %s:%s %s" % (w, f, rel))
+        wdst = os.path.join(dst, w)
+        os.makedirs(wdst, exist_ok=True)
+        sh("docker cp %s:/data/. %s 2>/dev/null" % (w, wdst))
     files = []
     for root, _, names in os.walk(dst):
         for n in names:
+            if "binlog" not in n:
+                continue
             p = os.path.join(root, n)
             if os.path.getsize(p) > 4:
                 files.append(p)
-    return files
+    # the worker copy of an uploaded object is the same segment — replaying it
+    # twice only re-runs its transactions; drop it and keep un-uploaded tails.
+    s3bases = {os.path.basename(f) for f in files if "/soak-w" not in f}
+    return [f for f in files
+            if "/soak-w" not in f or os.path.basename(f) not in s3bases]
 
 
 def cpath(host_path):
@@ -214,6 +221,11 @@ def explained_missing(per_file, committed):
     for d, fl in by_dir.items():
         first = min(fl, key=file_key)
         owner = os.path.basename(d)
+        if not re.fullmatch(r"[0-9a-f-]{36}", owner):
+            # worker-disk dirs are /data/<taskID>/ — the source uuid sits in
+            # the {identity}.{file} name prefix instead of the dir name.
+            m = re.match(r"([0-9a-f-]{36})\.", os.path.basename(first))
+            owner = m.group(1) if m else owner
         # only the dir-owner uuid's pre-join history is exempted: a file in B's
         # dir asserting A-uuid history must not mask a real A-side gap.
         for u, s in file_prev_gtids(first).items():
@@ -316,6 +328,14 @@ def verify_gtid_chain():
     check("gtid_no_gap", not missing,
           f"missing={ {u: s[:3] for u, s in list(missing.items())[:3]} } explained={exp_n} (pre-join/lost-segment)")
     check("gtid_no_extra", extra == 0, f"{extra} captured GTIDs not committed on source")
+    # Trailing GTIDs above captured-max are excused only up to a bound: a live
+    # task trails the source tip by seconds, a dead one trails by the whole
+    # post-mortem write volume. Unbounded forgiveness hid a 60min capture
+    # outage in medium7 (~98k GTIDs).
+    lag = {u: max(committed[u]) - max(captured[u]) for u in captured
+           if committed.get(u) and max(committed[u]) > max(captured[u])}
+    check("gtid_capture_lag", all(v <= LAG_MAX for v in lag.values()),
+          f"lag={lag} bound={LAG_MAX}")
 
     # order evidence: GTIDs must never regress in chain order. Objects an
     # injection corrupted or deleted cannot replay — by design they are lost
