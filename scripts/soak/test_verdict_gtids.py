@@ -106,6 +106,11 @@ class GTIDVerdictTest(unittest.TestCase):
         checks = self.verdict([("a/bin.1", [1, 2, 4])])
         self.assertFalse(checks["gtid_no_gap"]["ok"])
 
+    def test_missing_tail_is_not_excused_by_small_capture_lag(self):
+        checks = self.verdict([("a/bin.1", [1, 2, 3])], source_end=4)
+        self.assertTrue(checks["gtid_capture_lag"]["ok"])
+        self.assertFalse(checks["gtid_no_gap"]["ok"])
+
     def test_fault_record_does_not_excuse_missing_transactions(self):
         target = f"prefix/{UUID}/mysql-bin.2"
         checks = self.verdict(

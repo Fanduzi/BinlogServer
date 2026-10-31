@@ -116,8 +116,7 @@ SOAK_DISKFULL_ISOLATED=1 SOAK_VERDICT_PROFILE=smoke \
 - `rotation`：运行窗口首尾及相邻 FLUSH 间隔均 ≤300s。
 - `gtid_no_gap` / `gtid_no_overlap` / `gtid_no_extra` /
   `gtid_monotone_files`：归档 binlog 的 GTID 集 == 源 committed ∖ baseline；
-  缺口判定到该 uuid 捕获 max 为止（高于 max 的缺失属快照时延，
-  低于 max 的缺失——含捕获前缘缺漏——是真洞）。
+  即使缺失发生在捕获尾部、滞后量低于诊断阈值，也不能判定无缺口。
   判定器对连续 GTID 保存区间和保序事件段，而非每个 GTID 一个 Python 集合项；
   碎片化序列及单个 mysqlbinlog 输出仍消耗与实际输入相关的内存。
   故障记录可解释缺口来源，但不能豁免缺失事务；已收集的段不会因曾遭故障

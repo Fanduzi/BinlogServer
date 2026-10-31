@@ -453,15 +453,7 @@ def verify_gtid_chain():
     missing = {}
     exp_n = 0
     for u, s in expected.items():
-        cap = captured.get(u, set())
-        if cap:
-            # a hole below captured-max is real loss: the source served the range
-            # while the stream was live. Above max is snapshot-timing lag, not a
-            # gap. The replica's own pre-run transactions were removed from
-            # expected above; an entirely uncaptured new uuid is not excused.
-            gap = (s - cap).through(cap.maximum())
-        else:
-            gap = s
+        gap = s - captured.get(u, Intervals())
         unexplained = gap - explained.get(u, Intervals())
         exp_n += len(gap) - len(unexplained)
         if gap:
@@ -470,10 +462,7 @@ def verify_gtid_chain():
     check("gtid_no_gap", not missing,
           f"missing={ {u: s[:3] for u, s in list(missing.items())[:3]} } explained={exp_n} (pre-join/lost-segment)")
     check("gtid_no_extra", extra == 0, f"{extra} captured GTIDs not committed on source")
-    # Trailing GTIDs above captured-max are excused only up to a bound: a live
-    # task trails the source tip by seconds, a dead one trails by the whole
-    # post-mortem write volume. Unbounded forgiveness hid a 60min capture
-    # outage in medium7 (~98k GTIDs).
+    # Report lag separately for diagnostics; it does not excuse missing GTIDs.
     lag = {u: committed[u].maximum() - captured[u].maximum() for u in captured
            if committed.get(u) and committed[u].maximum() > captured[u].maximum()}
     check("gtid_capture_lag", all(v <= LAG_MAX for v in lag.values()),
