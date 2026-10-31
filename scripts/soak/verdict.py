@@ -214,17 +214,6 @@ def file_prev_gtids(path):
     return out
 
 
-def lost_targets():
-    """(uuid_dir, basename) of objects an injection deliberately lost or
-    corrupted — they must not enter the replay chain."""
-    out = set()
-    for row in tsv(os.path.join(WORK, "injections.tsv"), 6):
-        target = row[2] if len(row) > 2 else ""
-        if "/" in target:
-            out.add((target.split("/")[-2], target.rsplit("/", 1)[-1]))
-    return out
-
-
 def explained_missing(per_file, committed):
     """GTIDs that legitimately cannot appear in the captured chain:
     1. pre-join: inside the earliest captured file's Previous-GTIDs per
@@ -386,7 +375,6 @@ def verify_gtid_chain():
             gap = s
         unexplained = gap - explained.get(u, Intervals())
         exp_n += len(gap) - len(unexplained)
-        gap = unexplained
         if gap:
             missing[u] = gap.first(3)
     extra = sum(len(captured[u] - committed.get(u, Intervals())) for u in captured)
@@ -402,12 +390,9 @@ def verify_gtid_chain():
     check("gtid_capture_lag", all(v <= LAG_MAX for v in lag.values()),
           f"lag={lag} bound={LAG_MAX}")
 
-    # order evidence: GTIDs must never regress in chain order. Objects an
-    # injection corrupted or deleted cannot replay — by design they are lost
-    # bytes — so they leave the replay chain (their span is in `explained`).
-    lost = lost_targets()
-    ordered = [x for x in chain_order(per_file)
-               if (os.path.basename(os.path.dirname(x[0])), os.path.basename(x[0])) not in lost]
+    # A fault record does not prove a present object is still damaged: replay
+    # every collected segment, including one that may have since been repaired.
+    ordered = chain_order(per_file)
     last = defaultdict(int)
     regress = 0
     for f, evs, _ in ordered:

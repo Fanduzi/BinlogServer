@@ -52,7 +52,7 @@ class GTIDVerdictTest(unittest.TestCase):
 
     def verdict(self, segments, source_end=4, source_a=None, source_b=None,
                 final=True, initial_b="", live_a=UUID, live_b=UUID_B,
-                baseline_gtid=UUID + ":1"):
+                baseline_gtid=UUID + ":1", injections="", include_order=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "baseline").mkdir()
@@ -61,6 +61,7 @@ class GTIDVerdictTest(unittest.TestCase):
             (root / "baseline" / "source-b-uuid.txt").write_text(UUID_B)
             if initial_b is not None:
                 (root / "baseline" / "source-b-gtid.txt").write_text(initial_b)
+            (root / "injections.tsv").write_text(injections)
             if final:
                 (root / "snapshots" / "final").mkdir(parents=True)
                 (root / "snapshots" / "final" / "gtid_executed.txt").write_text(
@@ -97,12 +98,30 @@ class GTIDVerdictTest(unittest.TestCase):
                     return live_a if container == "soak-src-a" else live_b
                 return a if container == "soak-src-a" else b
             module.sql = sql
-            module.verify_gtid_chain()
-            return {check["name"]: check for check in module.checks}
+            ordered, _ = module.verify_gtid_chain()
+            checks = {check["name"]: check for check in module.checks}
+            return (checks, [Path(file).name for file, _, _ in ordered]) if include_order else checks
 
     def test_internal_gap_is_not_excused_as_lag(self):
         checks = self.verdict([("a/bin.1", [1, 2, 4])])
         self.assertFalse(checks["gtid_no_gap"]["ok"])
+
+    def test_fault_record_does_not_excuse_missing_transactions(self):
+        target = f"prefix/{UUID}/mysql-bin.2"
+        checks = self.verdict(
+            [(f"{UUID}/mysql-bin.1", [1]), (f"{UUID}/mysql-bin.3", [3, 4])],
+            injections=f"1\tminio-delete\t{target}\t1\t2\tI6_MISSING_OBJECT\n",
+        )
+        self.assertFalse(checks["gtid_no_gap"]["ok"])
+
+    def test_fault_record_does_not_exclude_a_present_segment_from_replay(self):
+        target = f"prefix/{UUID}/mysql-bin.2"
+        _, ordered = self.verdict(
+            [(f"{UUID}/mysql-bin.1", [1]), (f"{UUID}/mysql-bin.2", [2, 3, 4])],
+            injections=f"1\tminio-tamper\t{target}\t1\t2\tOBJECT_CORRUPT\n",
+            include_order=True,
+        )
+        self.assertIn("mysql-bin.2", ordered)
 
     def test_missing_source_or_final_gtids_fails_closed(self):
         for options in ({"source_a": ""}, {"source_b": ""}, {"final": False},
