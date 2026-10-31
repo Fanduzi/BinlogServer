@@ -106,9 +106,9 @@ def gtid_or_empty(text):
         return {}
 
 
-def sql(container, q, opt="-N -B"):
+def sql(container, q, opt="-N -B", failure=""):
     r = sh(f"docker exec {container} mysql -uroot -proot {opt} -e \"{q}\"")
-    return r.stdout.strip() if r.returncode == 0 else ""
+    return r.stdout.strip() if r.returncode == 0 else failure
 
 
 # ---------- collect archived + live binlog files ----------
@@ -591,18 +591,38 @@ def verify_injections():
     if not inj:
         check("injections_recorded", False, "no injections")
         return
-    rows = sql("soak-meta", "SELECT kind,subject,UNIX_TIMESTAMP(first_seen),UNIX_TIMESTAMP(COALESCE(resolved_at,0)) FROM soak_meta.task_findings", "-N -B")
-    events = sql("soak-meta", "SELECT event_type,message,UNIX_TIMESTAMP(event_time) FROM soak_meta.task_events WHERE event_type IN ('FINDING_REPORTED','FINDING_RESOLVED','SOURCE_SWITCHOVER','TASK_START_DISPATCHED','TASK_START_REQUESTED','STARTED','RUNNING','TASK_RUNNER_ERROR','TASK_RETRYING','TASK_FAILED','TASK_LEASE_DEGRADED','TASK_LEASE_LOST','TASK_RUNNING')", "-N -B")
+    try:
+        with open(os.path.join(WORK, "task-create.json")) as fh:
+            task_id = json.load(fh).get("id")
+        if isinstance(task_id, bool) or not isinstance(task_id, (str, int)) or not str(task_id).strip():
+            raise ValueError("invalid task identity")
+        task_id = str(task_id)
+    except (OSError, ValueError, AttributeError) as err:
+        check("injection_findings", False, f"missing task identity: {err}")
+        return
+    rows = sql("soak-meta", "SELECT task_id,kind,subject,UNIX_TIMESTAMP(first_seen),COALESCE(UNIX_TIMESTAMP(resolved_at),0) FROM soak_meta.task_findings", "-N -B", failure=None)
+    events = sql("soak-meta", "SELECT task_id,event_type,message,UNIX_TIMESTAMP(event_time) FROM soak_meta.task_events WHERE event_type IN ('FINDING_REPORTED','FINDING_RESOLVED','SOURCE_SWITCHOVER','TASK_START_DISPATCHED','TASK_START_REQUESTED','STARTED','RUNNING','TASK_RUNNER_ERROR','TASK_RETRYING','TASK_FAILED','TASK_LEASE_DEGRADED','TASK_LEASE_LOST','TASK_RUNNING')", "-N -B", failure=None)
+    if rows is None or events is None:
+        check("injection_findings", False, "cannot read metadata findings or events")
+        return
     finds = []
-    for line in rows.splitlines():
-        p = line.split("\t")
-        if len(p) >= 4:
-            finds.append({"kind": p[0], "subject": p[1], "first": int(float(p[2] or 0)), "resolved": int(float(p[3] or 0))})
     evts = []
-    for line in events.splitlines():
-        p = line.split("\t")
-        if len(p) >= 3:
-            evts.append({"type": p[0], "msg": p[1], "ts": int(float(p[2] or 0))})
+    try:
+        for line in rows.splitlines():
+            p = line.split("\t")
+            if len(p) != 5:
+                raise ValueError("malformed finding")
+            if p[0] == task_id or (p[0] == "_cluster" and p[1] in ("META_UNREACHABLE", "HEALTH_STORE_UNAVAILABLE")):
+                finds.append({"kind": p[1], "subject": p[2], "first": int(float(p[3])), "resolved": int(float(p[4]))})
+        for line in events.splitlines():
+            p = line.split("\t")
+            if len(p) != 4:
+                raise ValueError("malformed event")
+            if p[0] == task_id:
+                evts.append({"type": p[1], "msg": p[2], "ts": int(float(p[3]))})
+    except (ValueError, OverflowError) as err:
+        check("injection_findings", False, str(err))
+        return
     appm = {}
     for ts, name, val in tsv(os.path.join(WORK, "appmetrics.tsv"), 3):
         appm.setdefault(name, []).append((int(ts), float(val or 0)))

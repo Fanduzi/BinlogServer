@@ -13,12 +13,15 @@ from unittest.mock import patch
 
 
 class InjectionVerdictTest(unittest.TestCase):
-    def verdict(self, plan, recorded, profile="smoke", findings="", events=""):
+    def verdict(self, plan, recorded, profile="smoke", findings="", events="",
+                task_id="1", sql_unavailable=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             if plan is not None:
                 (root / "injection-plan.tsv").write_text(plan)
             (root / "injections.tsv").write_text(recorded)
+            if task_id is not None:
+                (root / "task-create.json").write_text(json.dumps({"id": task_id}))
             spec = importlib.util.spec_from_file_location(
                 "soak_verdict", Path(__file__).with_name("verdict.py")
             )
@@ -26,7 +29,8 @@ class InjectionVerdictTest(unittest.TestCase):
             with patch.object(sys, "argv", ["verdict.py", str(root)]):
                 spec.loader.exec_module(module)
             module.PROFILE = profile
-            module.sql = lambda _container, query, *args: (
+            module.sql = lambda _container, query, *args, **kwargs: (
+                None if sql_unavailable else
                 findings if "task_findings" in query else events if "task_events" in query else ""
             )
             module.verify_injections()
@@ -76,26 +80,59 @@ class InjectionVerdictTest(unittest.TestCase):
     def test_running_event_does_not_prove_source_switchover(self):
         plan = "switchover-good\t1\n"
         record = "1\tswitchover-good\t\t1\t10\tSOURCE_SWITCHOVER\n"
-        bad = self.verdict(plan, record, events="TASK_RUNNING\tRUNNING\t5\n")
-        good = self.verdict(plan, record, events="SOURCE_SWITCHOVER\tchanged\t5\n")
+        bad = self.verdict(plan, record, events="1\tTASK_RUNNING\tRUNNING\t5\n")
+        good = self.verdict(plan, record, events="1\tSOURCE_SWITCHOVER\tchanged\t5\n")
         self.assertFalse(bad["injection_findings"]["ok"])
         self.assertTrue(good["injection_findings"]["ok"])
 
     def test_fault_finding_must_resolve(self):
         plan = "minio-tamper\t1\n"
         record = "1\tminio-tamper\tobject\t1\t10\tOBJECT_CORRUPT\n"
-        opened = self.verdict(plan, record, findings="OBJECT_CORRUPT\tobject#object\t5\t0\n")
-        closed = self.verdict(plan, record, findings="OBJECT_CORRUPT\tobject#object\t5\t9\n")
+        opened = self.verdict(plan, record, findings="1\tOBJECT_CORRUPT\tobject#object\t5\t0\n")
+        closed = self.verdict(plan, record, findings="1\tOBJECT_CORRUPT\tobject#object\t5\t9\n")
         self.assertFalse(opened["injection_findings"]["ok"])
         self.assertTrue(closed["injection_findings"]["ok"])
 
     def test_other_object_finding_does_not_prove_fault(self):
         plan = "minio-tamper\t1\n"
         record = "1\tminio-tamper\tprefix/object\t1\t10\tOBJECT_CORRUPT\n"
-        unrelated = self.verdict(plan, record, findings="OBJECT_CORRUPT\tother#object\t5\t9\n")
-        target = self.verdict(plan, record, findings="OBJECT_CORRUPT\tobject#object\t5\t9\n")
+        unrelated = self.verdict(plan, record, findings="1\tOBJECT_CORRUPT\tother#object\t5\t9\n")
+        target = self.verdict(plan, record, findings="1\tOBJECT_CORRUPT\tobject#object\t5\t9\n")
         self.assertFalse(unrelated["injection_findings"]["ok"])
         self.assertTrue(target["injection_findings"]["ok"])
+
+    def test_other_task_event_does_not_prove_switchover(self):
+        plan = "switchover-good\t1\n"
+        record = "1\tswitchover-good\t\t1\t10\tSOURCE_SWITCHOVER\n"
+        check = self.verdict(plan, record, events="2\tSOURCE_SWITCHOVER\tchanged\t5\n")
+        self.assertFalse(check["injection_findings"]["ok"])
+
+    def test_other_task_finding_does_not_prove_object_fault(self):
+        plan = "minio-tamper\t1\n"
+        record = "1\tminio-tamper\tprefix/object\t1\t10\tOBJECT_CORRUPT\n"
+        checks = self.verdict(plan, record, findings="2\tOBJECT_CORRUPT\tobject#object\t5\t9\n")
+        self.assertFalse(checks["injection_findings"]["ok"])
+
+    def test_cluster_metadata_finding_can_prove_metadata_fault(self):
+        plan = "meta-cut\t1\n"
+        record = "1\tmeta-cut\t\t1\t10\tMETA_UNREACHABLE\n"
+        checks = self.verdict(plan, record, findings="_cluster\tMETA_UNREACHABLE\tnode\t5\t9\n")
+        self.assertTrue(checks["injection_findings"]["ok"])
+
+    def test_missing_task_or_unreadable_metadata_fails(self):
+        plan = "netem\t1\n"
+        record = "1\tnetem\t\t1\t2\tSTABLE\n"
+        for kwargs in ({"task_id": None}, {"sql_unavailable": True}):
+            with self.subTest(kwargs=kwargs):
+                checks = self.verdict(plan, record, **kwargs)
+                self.assertFalse(checks["injection_findings"]["ok"])
+
+    def test_malformed_metadata_fails(self):
+        plan = "netem\t1\n"
+        record = "1\tnetem\t\t1\t2\tSTABLE\n"
+        for kwargs in ({"findings": "1\tbroken\n"}, {"events": "1\tbroken\n"}):
+            with self.subTest(kwargs=kwargs):
+                self.assertFalse(self.verdict(plan, record, **kwargs)["injection_findings"]["ok"])
 
     def test_h1_plan_requires_three_of_every_adr_fault(self):
         faults = ("netem", "netcut", "halfopen", "minio-down", "minio-503",

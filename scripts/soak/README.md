@@ -145,7 +145,8 @@ SOAK_DISKFULL_ISOLATED=1 SOAK_VERDICT_PROFILE=smoke \
 - `injection_findings`：每次注入在 [start-60, end+grace] 内有期望 finding
   开启且在 end+grace 前关闭（或对应事件）；对象故障要求命中目标对象，
   主源切换要求 `SOURCE_SWITCHOVER` 事件，不能用普通 RUNNING 代替。
-  `STABLE` 类要求窗口内零新增。
+  任务 finding/事件须属于本次创建的任务，集群级 metadata finding 例外；
+  任务身份缺失或 metadata 不可读时失败。`STABLE` 类要求窗口内零新增。
 - `healthy_minutes`：注入窗口外的分钟粒度健康率 ≥99.9%（API 200 +
   RUNNING + 无 open CRITICAL）。按运行窗口逐分钟核对；未采样分钟计不健康，
   所有分钟都被故障窗口豁免时失败。
