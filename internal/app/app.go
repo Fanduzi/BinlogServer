@@ -4,6 +4,7 @@
 // note P2-6.1 (§28): health.stale_after_sec (0 = 5×sweep, then the ADR 0011 floor max(2×sweep+lock_wait, min(S, RTO))) is EvaluatorConfig.StaleAfter
 // note P2-6.2 (§30): health.node_gone_after_sec (0 = max(3×sweep, lease_ttl+2×sweep)) is EvaluatorConfig.NodeGoneAfter
 // note ADR 0011: the scheduler gets cluster.storage, the refusal cap, and the meta cluster gate when the store implements it
+// note: the startup meta open retries transient errors inside a bounded budget — a restart during a meta blip waits in place instead of crash-looping; permanent DSN/auth/schema errors still fail fast
 // note F2: a non-empty notify.webhook_url is the evaluator's HealthNotifier; an empty URL leaves it nil
 // pos: application composition layer that wires modules into runnable service modes
 // note: if this file changes, update this header and module README.md.
@@ -228,7 +229,7 @@ func (a *App) Run(ctx context.Context) error {
 		}
 		// 如果配置了 metadata DB，把它同时注入 scheduler（control plane）
 		// 和 runner（data plane 的 checkpoint/file metadata）。
-		mysqlStore, err = newAppMetaStoreForRun(a.cfg)
+		mysqlStore, err = openMetaStoreForRun(runCtx, a.cfg)
 		if err != nil {
 			return err
 		}
