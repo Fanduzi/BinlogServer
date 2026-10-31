@@ -4,6 +4,7 @@
 # pos: offline regression for the soak injection completeness gate
 # note: if this file changes, update this header and scripts/soak/README.md.
 import importlib.util
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -12,7 +13,7 @@ from unittest.mock import patch
 
 
 class InjectionVerdictTest(unittest.TestCase):
-    def verdict(self, plan, recorded):
+    def verdict(self, plan, recorded, profile="smoke"):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             if plan is not None:
@@ -24,6 +25,7 @@ class InjectionVerdictTest(unittest.TestCase):
             module = importlib.util.module_from_spec(spec)
             with patch.object(sys, "argv", ["verdict.py", str(root)]):
                 spec.loader.exec_module(module)
+            module.PROFILE = profile
             module.sql = lambda *args, **kwargs: ""
             module.verify_injections()
             return {check["name"]: check for check in module.checks}
@@ -63,6 +65,65 @@ class InjectionVerdictTest(unittest.TestCase):
             with self.subTest(recorded=recorded):
                 checks = self.verdict("netem\t1\n", recorded)
                 self.assertFalse(checks["injection_plan"]["ok"])
+
+    def test_h1_plan_cannot_omit_required_faults(self):
+        checks = self.verdict("netem\t1\n", "1\tnetem\t\t1\t2\tSTABLE\n", profile="h1")
+        self.assertFalse(checks["injection_plan"]["ok"])
+        self.assertIn("clock", checks["injection_plan"]["detail"])
+
+    def test_h1_plan_requires_three_of_every_adr_fault(self):
+        faults = ("netem", "netcut", "halfopen", "minio-down", "minio-503",
+                  "minio-tamper", "minio-delete", "minio-throttle", "diskfull",
+                  "meta-ro", "meta-cut", "switchover-good", "switchover-stale",
+                  "switchover-purged", "kill-worker", "kill-meta", "clock")
+        plan = "".join(f"{fault}\t3\n" for fault in faults)
+        records = "".join(f"{i}\t{fault}\t\t1\t2\tSTABLE\n"
+                          for i, fault in enumerate((f for f in faults for _ in range(3)), 1))
+        self.assertTrue(self.verdict(plan, records, profile="h1")["injection_plan"]["ok"])
+        incomplete_plan = plan.replace("minio-throttle\t3\n", "")
+        incomplete_records = "".join(f"{i}\t{fault}\t\t1\t2\tSTABLE\n" for i, fault in
+                                     enumerate((f for f in faults if f != "minio-throttle"
+                                                for _ in range(3)), 1))
+        check = self.verdict(incomplete_plan, incomplete_records, profile="h1")["injection_plan"]
+        self.assertFalse(check["ok"])
+        self.assertIn("minio-throttle", check["detail"])
+
+    def test_unimplemented_h1_evidence_cannot_pass(self):
+        with tempfile.TemporaryDirectory() as directory:
+            spec = importlib.util.spec_from_file_location(
+                "soak_verdict", Path(__file__).with_name("verdict.py")
+            )
+            module = importlib.util.module_from_spec(spec)
+            with patch.object(sys, "argv", ["verdict.py", directory]):
+                spec.loader.exec_module(module)
+            module.PROFILE = "h1"
+            module.verify_acceptance_scope()
+            checks = {check["name"]: check for check in module.checks}
+            self.assertFalse(checks["h1_evidence_scope"]["ok"])
+
+    def test_smoke_pass_is_explicitly_not_h1(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "baseline").mkdir()
+            (root / "baseline" / "gtid.txt").write_text("baseline-evidence")
+            spec = importlib.util.spec_from_file_location(
+                "soak_verdict", Path(__file__).with_name("verdict.py")
+            )
+            module = importlib.util.module_from_spec(spec)
+            with patch.object(sys, "argv", ["verdict.py", str(root)]):
+                spec.loader.exec_module(module)
+            module.PROFILE = "smoke"
+            with patch.multiple(module, verify_gtid_chain=lambda: ([], {}),
+                                verify_replays=lambda *args: None,
+                                verify_injections=lambda: None, verify_health=lambda: None,
+                                verify_resources=lambda: None, verify_load_rotate=lambda: None):
+                with self.assertRaises(SystemExit) as result:
+                    module.main()
+            self.assertEqual(result.exception.code, 0)
+            report = json.loads((root / "verdict.json").read_text())
+            self.assertTrue(report["ok"])
+            self.assertEqual(report["profile"], "smoke")
+            self.assertFalse(report["h1_eligible"])
 
 
 if __name__ == "__main__":

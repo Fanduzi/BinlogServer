@@ -17,6 +17,14 @@ from gtid_intervals import GtidEvents, Intervals
 
 WORK = sys.argv[1]
 MINIO_BUCKET = "binlog-soak"
+PROFILE = os.environ.get("SOAK_VERDICT_PROFILE", "h1")
+H1_REQUIRED_FAULTS = frozenset({
+    "netem", "netcut", "halfopen", "minio-down", "minio-503",
+    "minio-tamper", "minio-delete", "minio-throttle", "diskfull",
+    "meta-ro", "meta-cut", "switchover-good", "switchover-stale",
+    "switchover-purged", "kill-worker", "kill-meta", "clock",
+})
+H1_MIN_FAULT_ROUNDS = 3
 GRACE_SEC = int(os.environ.get("SOAK_FINDING_GRACE_SEC", "300"))
 HEALTHY_MIN = float(os.environ.get("SOAK_HEALTHY_MIN_RATIO", "0.999"))
 TPS_MIN = float(os.environ.get("SOAK_TPS_MIN", "500"))
@@ -563,6 +571,10 @@ def verify_injection_plan(inj):
     differences = [f"{name}: {actual[name]}/{expected.get(name, 0)}"
                    for name in sorted(set(expected) | set(actual))
                    if actual[name] != expected.get(name, 0)]
+    if PROFILE == "h1":
+        differences.extend(f"{name}: H1 requires {H1_MIN_FAULT_ROUNDS}, planned {expected.get(name, 0)}"
+                           for name in sorted(H1_REQUIRED_FAULTS)
+                           if expected.get(name, 0) < H1_MIN_FAULT_ROUNDS)
     check("injection_plan", not differences,
           "; ".join(differences) if differences else f"{len(inj)} planned injections recorded")
 
@@ -794,7 +806,22 @@ def verify_load_rotate():
         check("rotation", False, str(err))
 
 
+def verify_acceptance_scope():
+    if PROFILE != "h1":
+        return
+    gaps = []
+    if TPS_MIN < 500 or MIN_DURATION_SEC < 86400:
+        gaps.append("load thresholds below H1")
+    if MIN_SNAPSHOTS < 10 or HEALTHY_MIN < 0.999 or ROTATE_MAX > 300 or GROWTH_MAX > 1.5:
+        gaps.append("verdict thresholds below H1")
+    check("h1_policy", not gaps, "; ".join(gaps) or "H1 thresholds enabled")
+    # These acceptance requirements have no independent measured verdict yet.
+    check("h1_evidence_scope", False,
+          "source latency and retention-bounded disk usage are not independently verified")
+
+
 def main():
+    check("profile", PROFILE in ("h1", "smoke"), f"profile={PROFILE}")
     base = os.path.join(WORK, "baseline/gtid.txt")
     check("baseline_present", os.path.exists(base) and os.path.getsize(base) > 10, "")
     ordered, explained = verify_gtid_chain()
@@ -803,14 +830,18 @@ def main():
     verify_health()
     verify_resources()
     verify_load_rotate()
-    verdict = {"generated_at": int(time.time()), "checks": checks,
-               "ok": all(c["ok"] for c in checks)}
+    verify_acceptance_scope()
+    passed = all(c["ok"] for c in checks)
+    verdict = {"generated_at": int(time.time()), "profile": PROFILE,
+               "h1_eligible": PROFILE == "h1" and passed, "checks": checks, "ok": passed}
     with open(os.path.join(WORK, "verdict.json"), "w") as fh:
         json.dump(verdict, fh, indent=2)
     print("\n=== SOAK VERDICT ===")
     for c in checks:
         print(f"[{'PASS' if c['ok'] else 'FAIL'}] {c['name']}: {c['detail']}")
     print("verdict:", "PASS" if verdict["ok"] else "FAIL")
+    if PROFILE == "smoke":
+        print("H1: NOT ASSESSED (smoke profile)")
     sys.exit(0 if verdict["ok"] else 1)
 
 

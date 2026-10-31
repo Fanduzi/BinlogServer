@@ -1,10 +1,12 @@
 # scripts/soak — H1 24h 长跑证据线（ADR 0009 §6）
 
 独立 soak harness：在 `deploy/soak/` 的双源 GTID 拓扑上跑 ≥500 TPS 混合
-负载 ≥24h，按计划注入 15 类故障（每类 ≥3 次），采集资源/健康样本，最后
+负载 ≥24h，按计划注入故障（每类 ≥3 次），采集资源/健康样本，最后
 由 `verdict.py` 用 **mysqlbinlog + 源库 GTID_EXECUTED + 独立 MySQL 回放**
 产出结论——不依赖 BinlogServer 自身的 /window 或内部断言。
 完整故障集当前禁止启动：clock 注入尚无经过验证的单 worker 时钟隔离。
+现有 full 计划还缺 ADR 要求的对象限速和已 purge 源切换；
+判定器尚不验证源写入延迟和保留期约束内的磁盘增长，H1 判定因此固定失败。
 
 ## 成员
 
@@ -40,7 +42,8 @@
 SOAK_DISKFULL_ISOLATED=1 bash scripts/soak/run-soak.sh
 
 # 冒烟验证机制本身（30 分钟，不作为生产验收证据；同样要求隔离数据卷）
-SOAK_DISKFULL_ISOLATED=1 SOAK_DUR_SEC=1860 SOAK_MIN_DUR_SEC=1800 SOAK_TPS=50 SOAK_TPS_MIN=45 SOAK_MIN_SNAPSHOTS=2 \
+SOAK_DISKFULL_ISOLATED=1 SOAK_VERDICT_PROFILE=smoke \
+  SOAK_DUR_SEC=1860 SOAK_MIN_DUR_SEC=1800 SOAK_TPS=50 SOAK_TPS_MIN=45 SOAK_MIN_SNAPSHOTS=2 \
   SOAK_FAULT_SET=smoke SOAK_FAULT_ROUNDS=1 SOAK_FAULT_DUR_SEC=10 \
   SOAK_INJECT_GAP_SEC=5 SOAK_SNAPSHOTS=2 SOAK_WARMUP_SEC=30 \
   SOAK_SETTLE_SEC=30 bash scripts/soak/run-soak.sh
@@ -51,6 +54,7 @@ SOAK_DISKFULL_ISOLATED=1 SOAK_DUR_SEC=1860 SOAK_MIN_DUR_SEC=1800 SOAK_TPS=50 SOA
 （240，≤5min）、`SOAK_SNAPSHOTS`（10 随机点）、`SOAK_FAULT_ROUNDS`（3）、
 `SOAK_FAULT_DUR_SEC`（60）、`SOAK_INJECT_GAP_SEC`（360，注入结束后的最小间隔）、
 `SOAK_OBJECT_WAIT_SEC`（1800，等待对象 finding 的上限）、
+`SOAK_VERDICT_PROFILE`（默认 `h1`，冒烟须显式设为 `smoke`）、
 `SOAK_WORK`（证据目录，默认 `tmp/soak`）、`SOAK_KEEP_UP=1`（跑完不拆栈）。
 为防止覆盖证据，`SOAK_WORK` 必须不存在或为空；不合法的故障集或轮数在启动前拒绝。
 启动前还会检查 Compose 项目、容器名和声明的卷，发现已有资源则拒绝复用，
@@ -133,7 +137,11 @@ SOAK_DISKFULL_ISOLATED=1 SOAK_DUR_SEC=1860 SOAK_MIN_DUR_SEC=1800 SOAK_TPS=50 SOA
   `latest`、`final`）；冒烟可设 `SOAK_MIN_SNAPSHOTS` 降低最低随机点数，
   但这不是 H1 生产验收。
 - `injection_plan`：逐项核对 `injection-plan.tsv` 的计划次数与实际成功记录；
-  缺计划、计划错误或任何故障未打完时失败。历史证据没有计划时不能判定完整。
+  缺计划、计划错误或任何故障未打完时失败。H1 另要求完整故障类各至少三次；
+  历史证据没有计划时不能判定完整。
+- `h1_policy` / `h1_evidence_scope`：H1 不允许放宽负载、快照、健康或轮转门槛；
+  延迟和保留期磁盘增长尚无独立检查，故 H1 明确失败。`smoke` 的结论和
+  `verdict.json` 会标注非 H1，即使冒烟测试通过也不能作为验收证据。
 - `injection_findings`：每次注入在 [start-60, end+grace] 内有期望 finding
   开启且已关闭（或对应事件）；`STABLE` 类要求窗口内零新增。
 - `healthy_minutes`：注入窗口外的分钟粒度健康率 ≥99.9%（API 200 +

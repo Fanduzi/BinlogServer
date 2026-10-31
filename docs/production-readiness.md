@@ -81,7 +81,7 @@ CI 现状（`.github/workflows/e2e.yml`，workflow 名叫 `ci`）：
 
 | # | 要求 | 验证 | 状态 | 阻塞 |
 |---|---|---|---|---|
-| H1 | 在约定负载下（ADR 0009 §6：≥500 TPS、24h、注入各类故障）延迟有界，RSS/fd/goroutine 不会单调增长，用独立判定器验收 | `scripts/soak/` 和 `deploy/soak/` 提供编排与独立 GTID/回放判定；`python3 -m unittest discover -s scripts/soak -p 'test_*.py'` 验证注入计划、快照、进程清理和判定器的离线边界，不是生产档验收。旧 24h 尝试因负载重叠、注入失败和共享磁盘 ENOSPC 无效；medium9 未完成 clock 注入，也不是完整故障集证据 | NOT MET | 无有效 24h × ≥500 TPS 全故障集独立证据；需隔离磁盘、实现安全的单 worker 时钟注入、解决源切换锁竞态并实测。当前 full 档启动前拒绝 |
+| H1 | 在约定负载下（ADR 0009 §6：≥500 TPS、24h、注入各类故障）延迟有界，RSS/fd/goroutine 不会单调增长，用独立判定器验收 | `scripts/soak/` 和 `deploy/soak/` 提供编排与独立 GTID/回放判定；`python3 -m unittest discover -s scripts/soak -p 'test_*.py'` 验证注入计划、快照、进程清理和判定器的离线边界，不是生产档验收。旧 24h 尝试因负载重叠、注入失败和共享磁盘 ENOSPC 无效；medium9 未完成 clock 注入，也不是完整故障集证据 | NOT MET | 无有效 24h × ≥500 TPS 全故障集独立证据；需隔离磁盘、实现安全的单 worker 时钟注入、解决源切换锁竞态并实测。现有 full 计划缺对象限速和已 purge 源场景，判定器尚无独立延迟及保留期磁盘增长检查；当前 full 档启动前拒绝，H1 判定也显式失败 |
 | H2 | CI 里跑 `go test -race` | `race-and-vet` job 每个 PR 和 push main 跑 `go vet ./...` 和 `go test -race -count=1 ./...`，不再 `-skip`。原先在 -race 下偶发失败的 `TestFailurePathMatrixMetaOutage`、`TestOpenEpochENOENTAfterTakeoverDoesNotFail`（#490），`TestOpenReplayArchive_MissingOpenSegmentIsNotOnProcess`、`TestEvaluator_1500SegmentsNearLinear`（#504），`TestApp_ProductionAuthProtectsRealRoutes`（#439），`TestTaskRecords_StopAndDeleteApplyWhenSaveFails`（#526）都在这个 job 里跑 | MET | #386 没有点名测试，仍开着 |
 
 ## I. 运维文档与 runbook
