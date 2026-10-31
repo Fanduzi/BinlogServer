@@ -16,10 +16,11 @@
 | `verdict.py` | 独立验证：GTID 连续性/无重叠、N 点回放校验、注入↔finding 交叉、健康分钟比、资源有界 |
 | `gtid_intervals.py` | 判定器的 GTID 区间集合和保序事件段，避免把连续序号逐个保留在内存中 |
 | `test_gtid_intervals.py` / `test_verdict_gtids.py` | 区间集合、事件顺序及 GTID 判项的离线等价与规模回归 |
-| `test_shutdown.py` | 不启动容器的退出回归：TERM 后编排器等待三个后台任务退出 |
+| `test_shutdown.py` | 不启动容器的退出回归：TERM 后编排器回收负载、采样、轮转和注入任务 |
 | `test_inject_diskfull.py` | 模拟 Docker 检查：未显式隔离、设备共享或无法验证时不填盘 |
 | `test_inject_clock.py` | 模拟 Docker 检查：没有隔离时不执行系统时钟修改 |
 | `test_inject_network.py` | 模拟代理双向切换后网络故障目标，拒绝未知源 |
+| `test_inject_object.py` | 模拟对象篡改/删除后的 finding、恢复、异常和中断 |
 | `test_inject_switchover.py` | 模拟 Docker/代理：双向切换、目标落后及读锁失效时拒绝切换 |
 | `test_schedule.py` | 模拟时间和健康状态，验证注入最小间隔及恢复门 |
 | `test_verdict_injections.py` | 离线判定回归：注入计划缺失、格式错误或故障次数不匹配时失败 |
@@ -44,6 +45,7 @@ SOAK_DISKFULL_ISOLATED=1 SOAK_DUR_SEC=1800 SOAK_TPS=50 SOAK_TPS_MIN=45 SOAK_MIN_
 关键 env：`SOAK_DUR_SEC`（86400）、`SOAK_TPS`（500）、`SOAK_ROTATE_SEC`
 （240，≤5min）、`SOAK_SNAPSHOTS`（10 随机点）、`SOAK_FAULT_ROUNDS`（3）、
 `SOAK_FAULT_DUR_SEC`（60）、`SOAK_INJECT_GAP_SEC`（360，注入结束后的最小间隔）、
+`SOAK_OBJECT_WAIT_SEC`（1800，等待对象 finding 的上限）、
 `SOAK_WORK`（证据目录，默认 `tmp/soak`）、`SOAK_KEEP_UP=1`（跑完不拆栈）。
 为防止覆盖证据，`SOAK_WORK` 必须不存在或为空；不合法的故障集或轮数在启动前拒绝。
 启动前还会检查 Compose 项目、容器名和声明的卷，发现已有资源则拒绝复用，
@@ -51,7 +53,7 @@ SOAK_DISKFULL_ISOLATED=1 SOAK_DUR_SEC=1800 SOAK_TPS=50 SOAK_TPS_MIN=45 SOAK_MIN_
 同机同项目用 `/tmp/binlogserver-soak-<project>.lock` 防止并发启动；
 异常强杀可能遗留锁，需先确认没有运行中的编排器再手工处理。此锁不跨宿主机。
 负载先编译为临时二进制并直接启动；退出或收到 INT/TERM 时，编排器停止并
-等待自己启动的负载、采样和轮转任务，然后删除刚创建的临时二进制。
+等待自己启动的负载、采样、轮转和注入任务，然后删除刚创建的临时二进制。
 默认拆栈不删除 Docker 卷；重跑需要单独准备干净的拓扑与数据卷，避免把
 旧数据当成本轮证据。
 下一次注入须等最小间隔结束且任务为 RUNNING、`/api/health` 返回 200；
@@ -65,6 +67,10 @@ SOAK_DISKFULL_ISOLATED=1 SOAK_DUR_SEC=1800 SOAK_TPS=50 SOAK_TPS_MIN=45 SOAK_MIN_
   所有源/meta/对象流量唯一通道，netem/iptables 故障都打在它的 eth0。
 - `netem`、`netcut`、`halfopen` 从代理读取当前源并在注入记录中保存目标；
   切到 B 后不会继续只扰动 A，代理目标未知时直接失败。
+- `minio-tamper` / `minio-delete` 先保存原对象，等待目标对象对应的
+  `OBJECT_CORRUPT` / `I6_MISSING_OBJECT` 打开后恢复原字节；超时或中断
+  不记录成功并尝试恢复。备份留在证据目录，检测到其他版本不覆盖。
+  检查和恢复不是原子操作，必须独占测试桶；这些路径目前只有离线桩测试。
 - 对象存储是 `adobe/s3mock`（不校验签名）：对象枚举/下载/篡改/删除全部
   走宿主机 `$SOAK_S3_HTTP`（默认 `http://127.0.0.1:29001`）的无签名 HTTP，
   不需要 mc/aws-cli 辅助镜像。故障名沿用 `minio-*`（语义=对象存储）。

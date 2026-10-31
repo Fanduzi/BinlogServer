@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # input: inject <fault> <duration_s> against the soak compose topology; API for owner lookup; explicit diskfull isolation opt-in
-# output: the fault applied then reverted and one injections.tsv row; clock fails closed pending isolation
+# output: the fault applied then reverted and one injections.tsv row; object faults require a matching finding and clock fails closed
 # pos: fault-injection layer for scripts/soak/run-soak.sh; every injector logs the finding kinds the verdict should see
 # note: if this file changes, update this header and scripts/soak/README.md.
 set -euo pipefail
@@ -105,6 +105,70 @@ diskfull_cleanup() {
   exit "$rc"
 }
 
+restore_object() {
+  local current code
+  [[ "${object_dirty:-0}" == "1" ]] || return 0
+  current="$(mktemp "$WORK/object-current.XXXXXX")"
+  code="$(curl -sS --max-time 10 -o "$current" -w '%{http_code}' "$object_url")" || return 1
+  if [[ "$code" == "200" ]] && cmp -s "$current" "$object_original"; then
+    object_dirty=0
+    return 0
+  fi
+  if [[ "$fault" == "minio-tamper" && "$code" == "200" ]] && cmp -s "$current" "$object_modified"; then
+    :
+  elif [[ "$fault" == "minio-delete" && "$code" == "404" ]]; then
+    :
+  else
+    echo "object changed concurrently or is unreadable; original preserved at $object_original" >&2
+    return 1
+  fi
+  curl -fsS --max-time 30 -X PUT --data-binary "@$object_original" "$object_url" >/dev/null || return 1
+  code="$(curl -sS --max-time 10 -o "$current" -w '%{http_code}' "$object_url")" || return 1
+  [[ "$code" == "200" ]] && cmp -s "$current" "$object_original" || return 1
+  object_dirty=0
+}
+
+object_cleanup() {
+  local rc=$?
+  trap - EXIT
+  if [[ -n "${object_wait_pid:-}" ]]; then
+    kill "$object_wait_pid" 2>/dev/null || true
+    wait "$object_wait_pid" 2>/dev/null || true
+  fi
+  if ! restore_object; then
+    echo "object restoration failed; original preserved at $object_original" >&2
+    (( rc == 0 )) && rc=1
+  fi
+  exit "$rc"
+}
+
+wait_object_finding() {
+  local kind="$1" obj="$2" wait_sec="${SOAK_OBJECT_WAIT_SEC:-1800}"
+  local poll_sec="${SOAK_OBJECT_POLL_SEC:-5}" deadline earliest now observed=0 body
+  [[ "$wait_sec" =~ ^[1-9][0-9]*$ && "$poll_sec" =~ ^[1-9][0-9]*$ ]] || {
+    echo "invalid object finding wait or poll interval" >&2; return 1
+  }
+  (( wait_sec >= dur )) || { echo "object finding wait is shorter than fault duration" >&2; return 1; }
+  now="$(date +%s)"
+  deadline=$(( now + wait_sec ))
+  earliest=$(( now + dur ))
+  while (( $(date +%s) <= deadline )); do
+    body="$(curl -fsS "${AUTH[@]}" --max-time 10 "$API/api/findings?limit=500" 2>/dev/null)" || body=""
+    if jq -e --arg task "$TASK_ID" --arg kind "$kind" --arg subject "${obj##*/}#object" \
+      'any(.[]; (.task_id | tostring) == $task and .kind == $kind and .subject == $subject and .resolved_at == null)' \
+      <<<"$body" >/dev/null 2>&1; then
+      observed=1
+    fi
+    (( observed && $(date +%s) >= earliest )) && return 0
+    sleep "$poll_sec" &
+    object_wait_pid=$!
+    wait "$object_wait_pid"
+    object_wait_pid=""
+  done
+  echo "$kind for $obj was not observed in time" >&2
+  return 1
+}
+
 target_ip() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$1"; }
 
 record() { # expect_kinds_csv
@@ -182,23 +246,41 @@ case "$fault" in
     sleep "$((dur - 5))"
     curl -fsS "$PROXY_CTRL/point?name=minio&to=minio&cut=1"
     record "UPLOAD_LATE,UPLOAD_UNVERIFIED,UPLOAD_RECORD_FAILED,METRIC:binlog_server_upload_failures_total" ;;
-  minio-tamper)
-    # head -1: a different object than minio-delete's tail -1 — a corrupted
-    # object must outlive a verify sweep for OBJECT_CORRUPT to open.
-    obj="$(s3_keys | head -1)"
-    [[ -n "$obj" ]] || { echo "no object to tamper" >&2; exit 1; }
-    tmp="$WORK/tamper.bin"
-    curl -fsS "$S3_HTTP/$BUCKET/$obj" >"$tmp"
-    printf 'X' | dd of="$tmp" bs=1 seek=13 conv=notrunc 2>/dev/null
-    curl -fsS -X PUT --data-binary "@$tmp" "$S3_HTTP/$BUCKET/$obj" >/dev/null
-    record "OBJECT_CORRUPT,VERIFY_FAILED,SEGMENT_UNREADABLE" "$obj" ;;
-  minio-delete)
-    # newest segment: nothing depends on the tail of history, so a lost tail
-    # does not cascade into replay failures of still-present transactions.
-    obj="$(s3_keys | awk '{k=$0; sub(/\.(open|sealed)\.e[0-9]+$/,"",k); n=k; sub(/.*\./,"",n); if(n+0>m){m=n+0; line=$0}} END{print line}')"
-    [[ -n "$obj" ]] || { echo "no object to delete" >&2; exit 1; }
-    curl -fsS -X DELETE "$S3_HTTP/$BUCKET/$obj"
-    record "SEGMENT_MISSING" "$obj" ;;
+  minio-tamper|minio-delete)
+    if [[ "$fault" == "minio-tamper" ]]; then
+      obj="$(s3_keys | awk 'NR==1 {first=$0} END {print first}')"
+      kind="OBJECT_CORRUPT"
+    else
+      obj="$(s3_keys | awk '{k=$0; sub(/\.(open|sealed)\.e[0-9]+$/,"",k); n=k; sub(/.*\./,"",n); if(n+0>m){m=n+0; line=$0}} END{print line}')"
+      kind="I6_MISSING_OBJECT"
+    fi
+    [[ -n "$obj" ]] || { echo "no object for $fault" >&2; exit 1; }
+    object_url="$S3_HTTP/$BUCKET/$obj"
+    object_original="$(mktemp "$WORK/object-original.XXXXXX")"
+    curl -fsS "$object_url" >"$object_original"
+    object_modified=""
+    if [[ "$fault" == "minio-tamper" ]]; then
+      (( $(wc -c <"$object_original") > 13 )) || { echo "object too short to tamper" >&2; exit 1; }
+      object_modified="$(mktemp "$WORK/object-modified.XXXXXX")"
+      cp "$object_original" "$object_modified"
+      printf 'X' | dd of="$object_modified" bs=1 seek=13 conv=notrunc 2>/dev/null
+      if cmp -s "$object_original" "$object_modified"; then
+        printf 'Y' | dd of="$object_modified" bs=1 seek=13 conv=notrunc 2>/dev/null
+      fi
+    fi
+    object_dirty=1
+    trap object_cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    if [[ "$fault" == "minio-tamper" ]]; then
+      curl -fsS -X PUT --data-binary "@$object_modified" "$object_url" >/dev/null
+    else
+      curl -fsS -X DELETE "$object_url" >/dev/null
+    fi
+    wait_object_finding "$kind" "$obj"
+    restore_object
+    trap - EXIT INT TERM
+    record "$kind" "$obj" ;;
   switchover-good)
     # A clean promotion must hand the task a new primary that covers everything
     # already captured — otherwise the server's stale-primary guard correctly

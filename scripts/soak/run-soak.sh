@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # input: SOAK_DUR_SEC (default 86400), SOAK_TPS (500), SOAK_FAULT_SET (full|smoke), SOAK_WORK, compose env
 # output: a soak evidence bundle under $SOAK_WORK, or non-zero exit on failure; full H1 run is blocked until clock isolation exists
-#         owned background jobs stop on exit
+#         owned background jobs, including the current injector, stop on exit
 # pos: orchestrator for ADR 0009 §6; load/inject/sample/rotate run concurrently, verdict.py scores at the end
 # note: if this file changes, update this header and scripts/soak/README.md.
 set -euo pipefail
@@ -98,10 +98,10 @@ cleanup() {
   trap - EXIT INT TERM
   for pid in $(jobs -pr); do
     case "$pid" in
-      "${LOAD_PID:-}"|"${SAMPLE_PID:-}"|"${ROT_PID:-}") kill "$pid" 2>/dev/null || true ;;
+      "${LOAD_PID:-}"|"${SAMPLE_PID:-}"|"${ROT_PID:-}"|"${INJECT_PID:-}") kill "$pid" 2>/dev/null || true ;;
     esac
   done
-  for pid in "${LOAD_PID:-}" "${SAMPLE_PID:-}" "${ROT_PID:-}"; do
+  for pid in "${LOAD_PID:-}" "${SAMPLE_PID:-}" "${ROT_PID:-}" "${INJECT_PID:-}"; do
     [[ -z "$pid" ]] || wait "$pid" 2>/dev/null || true
   done
   [[ -z "${LOAD_BIN:-}" ]] || rm -f -- "$LOAD_BIN"
@@ -306,11 +306,14 @@ while (( $(ts) < END_TS )); do
     fi
     f="${FLIST[$(( next_fault_idx % ${#FLIST[@]} ))]}"
     log "inject $f (round $(( next_fault_idx / ${#FLIST[@]} + 1 )))"
-    if bash "$ROOT_DIR/scripts/soak/inject.sh" "$f" "${SOAK_FAULT_DUR_SEC:-60}" >>"$SOAK_WORK/logs/inject.log" 2>&1; then
+    bash "$ROOT_DIR/scripts/soak/inject.sh" "$f" "${SOAK_FAULT_DUR_SEC:-60}" >>"$SOAK_WORK/logs/inject.log" 2>&1 &
+    INJECT_PID=$!
+    if wait "$INJECT_PID"; then
       :
     else
       log "inject $f failed (rc=$?)"
     fi
+    INJECT_PID=""
     next_fault_at=$(( $(ts) + GAP ))
     (( next_fault_idx++ )) || true
     continue

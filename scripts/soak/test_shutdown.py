@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # input: run-soak.sh cleanup and signal traps
-# output: regression checks for orphaned background jobs on exit
+# output: regression checks for orphaned load, sampler, rotator and injector jobs on exit
 # pos: isolated orchestrator shutdown test; does not start Docker or MySQL
 # note: if this file changes, update this header and scripts/soak/README.md.
 import os
@@ -163,7 +163,16 @@ case "$*" in
 esac
 """,
                 "curl": """#!/bin/sh
-echo '{"id":"1","state":"RUNNING","owner_worker_id":"soak-w1"}'
+case "$*" in
+  *"/api/health"*) printf 200 ;;
+  *) echo '{"id":"1","state":"RUNNING","owner_worker_id":"soak-w1"}' ;;
+esac
+""",
+                "bash": """#!/bin/sh
+case "$1" in
+  */scripts/soak/inject.sh) echo $$ > "$FAKE_INJECT_PID"; exec sleep 60 ;;
+  *) exec /bin/bash "$@" ;;
+esac
 """,
                 "go": """#!/bin/sh
 test "$1" = build && test "$2" = -o || exit 1
@@ -183,11 +192,12 @@ chmod +x "$3"
                 "PATH": str(fakebin) + os.pathsep + env["PATH"],
                 "FAKE_LOAD_SCRIPT": str(fake_load),
                 "FAKE_LOAD_PID": str(tmp / "load.pid"),
+                "FAKE_INJECT_PID": str(tmp / "inject.pid"),
                 "FAKE_PROJECT": "test-" + tmp.name.lower(),
                 "SOAK_WORK": str(tmp / "work"),
                 "SOAK_KEEP_UP": "1",
                 "SOAK_DUR_SEC": "600",
-                "SOAK_WARMUP_SEC": "3",
+                "SOAK_WARMUP_SEC": "0",
                 "SOAK_FAULT_SET": "smoke",
                 "SOAK_FAULT_ROUNDS": "1",
                 "SOAK_DISKFULL_ISOLATED": "1",
@@ -200,7 +210,7 @@ chmod +x "$3"
                 env=env,
                 start_new_session=True,
             )
-            load_pid = None
+            load_pid = inject_pid = None
             try:
                 deadline = time.monotonic() + 10
                 while not (tmp / "load.pid").exists():
@@ -224,6 +234,13 @@ chmod +x "$3"
                                  "22222222-2222-2222-2222-222222222222")
                 self.assertEqual((baseline / "source-b-gtid.txt").read_text().strip(),
                                  "11111111-1111-1111-1111-111111111111:1")
+                while not (tmp / "inject.pid").exists():
+                    if proc.poll() is not None or time.monotonic() >= deadline:
+                        log.flush()
+                        log.seek(0)
+                        self.fail(f"injector did not start: {log.read()}")
+                    time.sleep(0.05)
+                inject_pid = int((tmp / "inject.pid").read_text())
                 other_env = env.copy()
                 other_env["SOAK_WORK"] = str(tmp / "other-work")
                 other_env["FAKE_LOAD_PID"] = str(tmp / "other-load.pid")
@@ -249,10 +266,14 @@ chmod +x "$3"
                 self.assertEqual(proc.wait(timeout=10), 143)
                 with self.assertRaises(ProcessLookupError, msg="load survived orchestrator"):
                     os.kill(load_pid, 0)
+                with self.assertRaises(ProcessLookupError, msg="injector survived orchestrator"):
+                    os.kill(inject_pid, 0)
             finally:
-                if load_pid is not None:
+                for pid in (load_pid, inject_pid):
+                    if pid is None:
+                        continue
                     try:
-                        os.kill(load_pid, signal.SIGKILL)
+                        os.kill(pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
                 try:
@@ -273,8 +294,9 @@ dc() { echo "unexpected Docker call" >&2; return 1; }
 sleep 60 & LOAD_PID=$!
 sleep 60 & SAMPLE_PID=$!
 sleep 60 & ROT_PID=$!
-printf '%s %s %s\\n' "$LOAD_PID" "$SAMPLE_PID" "$ROT_PID"
-wait "$LOAD_PID"
+sleep 60 & INJECT_PID=$!
+printf '%s %s %s %s\\n' "$LOAD_PID" "$SAMPLE_PID" "$ROT_PID" "$INJECT_PID"
+wait "$INJECT_PID"
 """
         proc = subprocess.Popen(
             ["bash", "-c", shell],
@@ -286,7 +308,7 @@ wait "$LOAD_PID"
         children = []
         try:
             children = [int(pid) for pid in proc.stdout.readline().split()]
-            self.assertEqual(len(children), 3)
+            self.assertEqual(len(children), 4)
             proc.send_signal(signal.SIGTERM)
             exit_code = proc.wait(timeout=5)
             for pid in children:
