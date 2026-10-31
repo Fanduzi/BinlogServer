@@ -4,6 +4,7 @@
 负载 ≥24h，按计划注入 15 类故障（每类 ≥3 次），采集资源/健康样本，最后
 由 `verdict.py` 用 **mysqlbinlog + 源库 GTID_EXECUTED + 独立 MySQL 回放**
 产出结论——不依赖 BinlogServer 自身的 /window 或内部断言。
+完整故障集当前禁止启动：clock 注入尚无经过验证的单 worker 时钟隔离。
 
 ## 成员
 
@@ -15,6 +16,7 @@
 | `verdict.py` | 独立验证：GTID 连续性/无重叠、N 点回放校验、注入↔finding 交叉、健康分钟比、资源有界 |
 | `test_shutdown.py` | 不启动容器的退出回归：TERM 后编排器等待三个后台任务退出 |
 | `test_inject_diskfull.py` | 模拟 Docker 检查：未显式隔离、设备共享或无法验证时不填盘 |
+| `test_inject_clock.py` | 模拟 Docker 检查：没有隔离时不执行系统时钟修改 |
 | `test_verdict_injections.py` | 离线判定回归：注入计划缺失、格式错误或故障次数不匹配时失败 |
 | `test_verdict_replays.py` | 离线回放回归：快照计划缺失、有损回放或无有效 GTID/checksum 时失败 |
 
@@ -24,7 +26,7 @@
 ## 接口
 
 ```bash
-# 完整 24h 验收跑（先按下方要求配置隔离的 worker 数据卷）
+# 完整 24h 验收跑（当前会拒绝，须先实现隔离时钟并配置隔离的 worker 数据卷）
 SOAK_DISKFULL_ISOLATED=1 bash scripts/soak/run-soak.sh
 
 # 冒烟验证机制本身（30 分钟，不作为生产验收证据；同样要求隔离数据卷）
@@ -75,6 +77,9 @@ SOAK_DISKFULL_ISOLATED=1 SOAK_DUR_SEC=1800 SOAK_TPS=50 SOAK_TPS_MIN=45 SOAK_MIN_
   通过后用 `fallocate` 瞬时占满 owner `/data`（留 ~4MiB），dd 兜底；
   临时填充文件由本次注入创建，失败或 INT/TERM 时尝试清除；集群下证据是
   runner error 事件 + LEASE_DEGRADED/接管链。
+- `clock` 已禁用；直接对容器执行 `date -s` 没有证明只影响目标 worker，
+  可能影响共享内核的其他服务。需要真正隔离且可复原的时钟故障原语，
+  在那之前 full 故障集启动前失败，不生成合格证据。
 
 ## verdict 判项（ADR §6）
 
@@ -97,7 +102,7 @@ SOAK_DISKFULL_ISOLATED=1 SOAK_DUR_SEC=1800 SOAK_TPS=50 SOAK_TPS_MIN=45 SOAK_MIN_
 - `injection_plan`：逐项核对 `injection-plan.tsv` 的计划次数与实际成功记录；
   缺计划、计划错误或任何故障未打完时失败。历史证据没有计划时不能判定完整。
 - `injection_findings`：每次注入在 [start-60, end+grace] 内有期望 finding
-  开启且已关闭（或对应事件）；`STABLE` 类（clock）要求窗口内零新增。
+  开启且已关闭（或对应事件）；`STABLE` 类要求窗口内零新增。
 - `healthy_minutes`：注入窗口外的分钟粒度健康率 ≥99.9%（API 200 +
   RUNNING + 无 open CRITICAL）。
 - `resource_bounded`：go_goroutines/process RSS/fd 末分位不超首分位

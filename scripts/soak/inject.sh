@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # input: inject <fault> <duration_s> against the soak compose topology; API for owner lookup; explicit diskfull isolation opt-in
-# output: the fault applied then reverted, and one injections.tsv row (seq fault target start end expect)
+# output: the fault applied then reverted and one injections.tsv row; clock fails closed pending isolation
 # pos: fault-injection layer for scripts/soak/run-soak.sh; every injector logs the finding kinds the verdict should see
 # note: if this file changes, update this header and scripts/soak/README.md.
 set -euo pipefail
@@ -263,12 +263,8 @@ case "$fault" in
     cex soak-proxy iptables -D INPUT -s "$ip" -j DROP || true
     record "META_UNREACHABLE,TASK_PERSIST_FAILED,HEALTH_STORE_UNAVAILABLE" ;;
   clock)
-    c="$(owner_container)"
-    cex "$c" date -s "+300 seconds" >/dev/null || { echo "date -s refused on $c (no SYS_TIME); skipping" >&2; exit 3; }
-    sleep "$dur"
-    cex "$c" date -s "-300 seconds" >/dev/null || true
-    # HEALTH_STALE also legitimately bleeds in from a preceding meta fault.
-    record "HEALTH_STALE" ;;
+    echo "clock injection unavailable: no verified isolated worker clock" >&2
+    exit 3 ;;
   *)
     echo "unknown fault: $fault" >&2; exit 2 ;;
 esac

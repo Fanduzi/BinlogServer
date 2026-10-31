@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # input: SOAK_DUR_SEC (default 86400), SOAK_TPS (500), SOAK_FAULT_SET (full|smoke), SOAK_WORK, compose env
-# output: a full H1 evidence bundle under $SOAK_WORK — metrics.tsv, health.tsv, injections.tsv,
-#         snapshots/, baseline/, restore logs, verdict.json, report.md — plus non-zero exit on failure; owned background jobs stop on exit
+# output: a soak evidence bundle under $SOAK_WORK, or non-zero exit on failure; full H1 run is blocked until clock isolation exists
+#         owned background jobs stop on exit
 # pos: orchestrator for ADR 0009 §6; load/inject/sample/rotate run concurrently, verdict.py scores at the end
 # note: if this file changes, update this header and scripts/soak/README.md.
 set -euo pipefail
@@ -33,6 +33,10 @@ esac
 if [[ -e "$SOAK_WORK" ]]; then
   [[ -d "$SOAK_WORK" && -r "$SOAK_WORK" ]] || { echo "cannot read work directory: $SOAK_WORK" >&2; exit 1; }
   [[ -z "$(ls -A "$SOAK_WORK")" ]] || { echo "work directory is not empty: $SOAK_WORK" >&2; exit 1; }
+fi
+if [[ "$FAULT_SET" == "full" ]]; then
+  echo "full fault set unavailable: clock injection lacks an isolated worker clock" >&2
+  exit 1
 fi
 [[ "${SOAK_DISKFULL_ISOLATED:-0}" == "1" ]] || {
   echo "diskfull is in the fault set; configure isolated storage and set SOAK_DISKFULL_ISOLATED=1" >&2

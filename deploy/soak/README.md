@@ -25,6 +25,7 @@
   无签名 HTTP 即可列/下/改/删 `binlog-soak` 桶对象。
 - worker 健康口 8081/8082（宿主 18081/18082）暴露 `/metrics`
   （go_goroutines/process_*），是 H1 资源证据源。
+- worker 不授予 `SYS_TIME`；单 worker 时钟故障尚无隔离原语，full 档被阻止。
 - API 走 `Authorization: Bearer`（compose 内 `soak-token`）；healthz 公开。
 
 ## 依赖

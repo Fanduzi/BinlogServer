@@ -162,8 +162,6 @@ services:
         condition: service_started
       proxy:
         condition: service_healthy
-    cap_add:
-      - SYS_TIME
     environment:
       BINLOG_SERVER_MODE: cluster
       BINLOG_SERVER_CLUSTER_ROLE: worker
@@ -214,8 +212,6 @@ services:
         condition: service_started
       proxy:
         condition: service_healthy
-    cap_add:
-      - SYS_TIME
     environment:
       BINLOG_SERVER_MODE: cluster
       BINLOG_SERVER_CLUSTER_ROLE: worker

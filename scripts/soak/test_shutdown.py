@@ -43,6 +43,7 @@ esac
                     "FAKE_MUTATIONS": str(root / "mutations"),
                     "SOAK_WORK": str(root / "work"),
                     "SOAK_DISKFULL_ISOLATED": "1",
+                    "SOAK_FAULT_SET": "smoke",
                 })
                 result = subprocess.run(
                     ["bash", str(script)], env=env, capture_output=True, text=True, timeout=5
@@ -65,6 +66,7 @@ esac
                 "PATH": str(fakebin) + os.pathsep + env["PATH"],
                 "SOAK_WORK": str(root / "work"),
                 "SOAK_DISKFULL_ISOLATED": "0",
+                "SOAK_FAULT_SET": "smoke",
                 "FAKE_DOCKER_MARKER": str(root / "called"),
             })
             result = subprocess.run(
@@ -72,6 +74,31 @@ esac
             )
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("SOAK_DISKFULL_ISOLATED", result.stderr)
+            self.assertFalse((root / "called").exists())
+            self.assertFalse((root / "work").exists())
+
+    def test_full_fault_set_refuses_unsafe_clock_before_start(self):
+        script = Path(__file__).with_name("run-soak.sh")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fakebin = root / "bin"
+            fakebin.mkdir()
+            docker = fakebin / "docker"
+            docker.write_text('#!/bin/sh\necho called > "$FAKE_DOCKER_MARKER"\nexit 1\n')
+            docker.chmod(0o755)
+            env = os.environ.copy()
+            env.update({
+                "PATH": str(fakebin) + os.pathsep + env["PATH"],
+                "SOAK_WORK": str(root / "work"),
+                "SOAK_FAULT_SET": "full",
+                "SOAK_DISKFULL_ISOLATED": "1",
+                "FAKE_DOCKER_MARKER": str(root / "called"),
+            })
+            result = subprocess.run(
+                ["bash", str(script)], env=env, capture_output=True, text=True, timeout=5
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("clock", result.stderr)
             self.assertFalse((root / "called").exists())
             self.assertFalse((root / "work").exists())
 
