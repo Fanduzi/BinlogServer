@@ -252,7 +252,7 @@ ROT_PID=$!
 snapshot() { # label
   local n="$1"
   local out="$SOAK_WORK/snapshots/$n"
-  mkdir -p "$out"
+  mkdir "$out" || { log "snapshot $n already exists or cannot be created"; return 1; }
   local sc; sc="$(src_now)"
   docker exec "soak-$sc" mysql -uroot -proot -N -B -e "
     FLUSH TABLES WITH READ LOCK;
@@ -269,9 +269,10 @@ snapshot() { # label
   printf '%s\n' "$gset" >"$out/gtid_executed.txt"
   api "/api/tasks/$TASK_ID/checkpoint" >"$out/checkpoint.json" 2>/dev/null || true
   s3_keys >"$out/objects.txt" 2>/dev/null || true
+  local owner wfiles
   owner="$(basename "$(api "/api/tasks/$TASK_ID" | jq -r .owner_worker_id)")"
   { docker exec "$owner" sh -c 'ls -lR /data' 2>/dev/null \
-    || { rm -rf "$out/wfiles" && docker cp "$owner:/data/." "$out/wfiles" 2>/dev/null && ls -lR "$out/wfiles"; }; } >"$out/worker-files.txt" 2>/dev/null || true
+    || { wfiles="$(mktemp -d "$out/wfiles.XXXXXX")" && docker cp "$owner:/data/." "$wfiles" 2>/dev/null && ls -lR "$wfiles"; }; } >"$out/worker-files.txt" 2>/dev/null || true
   log "snapshot $n at $master_file:$master_pos checksum=$chk"
 }
 

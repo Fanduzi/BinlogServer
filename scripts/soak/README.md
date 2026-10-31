@@ -23,6 +23,7 @@
 | `test_inject_object.py` | 模拟对象篡改/删除后的 finding、恢复、异常和中断 |
 | `test_inject_switchover.py` | 模拟 Docker/代理：双向切换、目标落后及读锁失效时拒绝切换 |
 | `test_schedule.py` | 模拟时间和健康状态，验证注入最小间隔及恢复门 |
+| `test_snapshot.py` | 模拟快照采集，验证重复标签和 worker 盘回退不会覆盖证据 |
 | `test_verdict_injections.py` | 离线判定回归：注入计划缺失、格式错误或故障次数不匹配时失败 |
 | `test_verdict_replays.py` | 离线回放回归：快照计划缺失、有损回放或无有效 GTID/checksum 时失败 |
 
@@ -58,6 +59,7 @@ SOAK_DISKFULL_ISOLATED=1 SOAK_DUR_SEC=1800 SOAK_TPS=50 SOAK_TPS_MIN=45 SOAK_MIN_
 旧数据当成本轮证据。
 下一次注入须等最小间隔结束且任务为 RUNNING、`/api/health` 返回 200；
 等待期间仍采样和安排快照。若长跑结束时仍未恢复，未执行的计划故障使判定失败。
+快照标签必须是新目录；worker 已退出时复制到新建的唯一目录，不递归删除旧证据。
 
 ## 依赖
 
