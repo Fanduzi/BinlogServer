@@ -12,6 +12,8 @@ import sys
 import time
 from collections import Counter, defaultdict
 
+from gtid_intervals import GtidEvents, Intervals
+
 WORK = sys.argv[1]
 MINIO_BUCKET = "binlog-soak"
 GRACE_SEC = int(os.environ.get("SOAK_FINDING_GRACE_SEC", "300"))
@@ -53,8 +55,8 @@ def tsv(path, cols):
 
 
 def gtid_set(text):
-    """'uuid:1-5:8,uuid2:3' -> {uuid: set(int)}"""
-    out = defaultdict(set)
+    """'uuid:1-5:8,uuid2:3' -> {uuid: compact intervals}"""
+    out = defaultdict(Intervals)
     text = text.replace("\\n", "\n").replace("\r", "")
     for part in re.split(r"[,\n]", text.strip()):
         part = part.strip()
@@ -169,9 +171,9 @@ def file_gtids(path):
     """GTID_NEXT events in one file, in event order, plus the first event's
     timestamp for cross-uuid chain ordering."""
     r = sh(mysqlbinlog("--verbose " + rpath(path)) + " 2>/dev/null")
-    out = []
+    out = GtidEvents()
     for m in re.finditer(r"GTID_NEXT=\s*'([0-9a-fA-F-]+):(\d+)'", r.stdout or ""):
-        out.append((m.group(1).lower(), int(m.group(2))))
+        out.append(sys.intern(m.group(1).lower()), int(m.group(2)))
     tms = re.findall(r"^#(\d{6})\s+(\d+):(\d+):(\d+)", r.stdout or "", re.M)
     ts = "".join(tms[-1]) if tms else ""
     return out, ts
@@ -184,7 +186,7 @@ def file_prev_gtids(path):
     sibling file."""
     r = sh(mysqlbinlog(rpath(path)) + " 2>/dev/null | head -60")
     lines = (r.stdout or "").splitlines()
-    out = defaultdict(set)
+    out = defaultdict(Intervals)
     for i, ln in enumerate(lines):
         if "Previous-GTIDs" not in ln:
             continue
@@ -218,8 +220,8 @@ def explained_missing(per_file, committed):
        key in the injection target column; the lost file's GTID span per uuid
        is the open interval between its surviving neighbours' boundaries —
        or, for a tail segment with no newer neighbour, up to committed's max.
-    Returns uuid -> set of explained GTIDs."""
-    explained = defaultdict(set)
+    Returns uuid -> intervals of explained GTIDs."""
+    explained = defaultdict(Intervals)
     by_dir = defaultdict(list)
     for f, evs, _ts in per_file:
         by_dir[os.path.dirname(f)].append(f)
@@ -239,9 +241,9 @@ def explained_missing(per_file, committed):
     # per-file per-uuid content bounds
     bounds = {}  # path -> uuid -> (min,max)
     for f, evs, _ts in per_file:
-        for u, n in evs:
-            lo, hi = bounds.setdefault(f, {}).get(u, (n, n))
-            bounds[f][u] = (min(lo, n), max(hi, n))
+        for u, first, last in evs.runs:
+            lo, hi = bounds.setdefault(f, {}).get(u, (first, last))
+            bounds[f][u] = (min(lo, first), max(hi, last))
     for row in tsv(os.path.join(WORK, "injections.tsv"), 6):
         target = row[2] if len(row) > 2 else ""
         if "/" not in target:  # not an object key -> not a lost segment
@@ -253,16 +255,16 @@ def explained_missing(per_file, committed):
         next_f = [f for f in sib if file_key(f)[1] > dnum]
         prev_f = max(prev_f, key=file_key) if prev_f else None
         next_f = min(next_f, key=file_key) if next_f else None
-        lo_bound = file_prev_gtids(next_f) if next_f else defaultdict(set)
+        lo_bound = file_prev_gtids(next_f) if next_f else defaultdict(Intervals)
         for u in set().union(*(bounds[f].keys() for f in sib)) | set(lo_bound):
             lo = bounds.get(prev_f, {}).get(u, (None, 0))[1] if prev_f else 0
             hi = bounds.get(next_f, {}).get(u, (0, None))[0] if next_f else 0
-            if not hi:
-                hi = max(lo_bound.get(u, {0}))
+            if not hi and lo_bound.get(u):
+                hi = lo_bound[u].maximum()
             if not hi and committed.get(u):  # tail segment: nothing newer
-                hi = max(committed[u]) + 1
+                hi = committed[u].maximum() + 1
             if lo < hi:
-                explained[u] |= set(range(lo + 1, hi))
+                explained[u].add_range(lo + 1, hi - 1)
     return explained
 
 
@@ -283,38 +285,39 @@ def verify_gtid_chain():
             check(name, False, "no collected evidence")
         return [], {}
     per_file = []
-    captured = defaultdict(set)
-    dir_captured = defaultdict(lambda: defaultdict(set))
+    captured = defaultdict(Intervals)
+    dir_captured = defaultdict(lambda: defaultdict(Intervals))
     dupes = 0
     relayed = 0
     for f in files:
         evs, ts = file_gtids(f)
         per_file.append((f, evs, ts))
         dset = dir_captured[os.path.dirname(f)]
-        for u, n in evs:
-            if n in captured[u]:
-                if n in dset[u]:
-                    dupes += 1
-                else:
-                    relayed += 1  # a relayed txn keeps its origin uuid — the
-                    # same GTID under another dir is a second legit capture
-            captured[u].add(n)
-            dset[u].add(n)
+        for u, first, last in evs.runs:
+            run = Intervals()
+            run.add_range(first, last)
+            same_dir = len(run) - len(run - dset[u])
+            dupes += same_dir
+            relayed += len(run) - len(run - captured[u]) - same_dir
+            captured[u].add_range(first, last)
+            dset[u].add_range(first, last)
     check("gtid_no_overlap", dupes == 0,
           f"{dupes} duplicated GTIDs within one dir ({relayed} legit relayed cross-dir)")
 
     exec_a = gtid_set(sql("soak-src-a", "SELECT @@GLOBAL.GTID_EXECUTED"))
     exec_b = gtid_set(sql("soak-src-b", "SELECT @@GLOBAL.GTID_EXECUTED"))
-    baseline = gtid_set(open(os.path.join(WORK, "baseline/gtid.txt")).read())
-    committed = defaultdict(set)
+    with open(os.path.join(WORK, "baseline/gtid.txt")) as fh:
+        baseline = gtid_set(fh.read())
+    committed = defaultdict(Intervals)
     for u in set(exec_a) | set(exec_b):
-        committed[u] = exec_a.get(u, set()) | exec_b.get(u, set())
+        committed[u] = exec_a.get(u, Intervals()) | exec_b.get(u, Intervals())
     # the final snapshot's GTID_EXECUTED was recorded during the run — merge it
     # so a cold/re-created source at verdict time cannot shrink `committed`.
     fin = os.path.join(WORK, "snapshots", "final", "gtid_executed.txt")
     if os.path.exists(fin):
-        for u, s in gtid_set(open(fin).read()).items():
-            committed[u] |= s
+        with open(fin) as fh:
+            for u, s in gtid_set(fh.read()).items():
+                committed[u] |= s
     check("committed_gtids", sum(len(s) for s in committed.values()) > 0,
           "empty executed set — sources unreachable?")
     expected = gtid_subtract(committed, baseline)
@@ -322,23 +325,21 @@ def verify_gtid_chain():
     missing = {}
     exp_n = 0
     for u, s in expected.items():
-        gap = sorted(s - captured.get(u, set()))
         cap = captured.get(u, set())
         if cap:
             # a hole below captured-max is real loss: the source served the range
             # while the stream was live. Above max is snapshot-timing lag, not a
             # gap. An entirely uncaptured uuid is left alone — a never-promoted
             # replica's own-uuid txns are legitimately absent from the chain.
-            hi = max(cap)
-            gap = [g for g in gap if g <= hi]
+            gap = (s - cap).through(cap.maximum())
         else:
-            gap = []
-        expl = [g for g in gap if g in explained.get(u, set())]
-        exp_n += len(expl)
-        gap = [g for g in gap if g not in explained.get(u, set())]
+            continue
+        unexplained = gap - explained.get(u, Intervals())
+        exp_n += len(gap) - len(unexplained)
+        gap = unexplained
         if gap:
-            missing[u] = gap
-    extra = sum(len(captured.get(u, set()) - committed.get(u, set())) for u in captured)
+            missing[u] = gap.first(3)
+    extra = sum(len(captured[u] - committed.get(u, Intervals())) for u in captured)
     check("gtid_no_gap", not missing,
           f"missing={ {u: s[:3] for u, s in list(missing.items())[:3]} } explained={exp_n} (pre-join/lost-segment)")
     check("gtid_no_extra", extra == 0, f"{extra} captured GTIDs not committed on source")
@@ -346,8 +347,8 @@ def verify_gtid_chain():
     # task trails the source tip by seconds, a dead one trails by the whole
     # post-mortem write volume. Unbounded forgiveness hid a 60min capture
     # outage in medium7 (~98k GTIDs).
-    lag = {u: max(committed[u]) - max(captured[u]) for u in captured
-           if committed.get(u) and max(committed[u]) > max(captured[u])}
+    lag = {u: committed[u].maximum() - captured[u].maximum() for u in captured
+           if committed.get(u) and committed[u].maximum() > captured[u].maximum()}
     check("gtid_capture_lag", all(v <= LAG_MAX for v in lag.values()),
           f"lag={lag} bound={LAG_MAX}")
 
@@ -360,10 +361,10 @@ def verify_gtid_chain():
     last = defaultdict(int)
     regress = 0
     for f, evs, _ in ordered:
-        for u, n in evs:
-            if n < last[u]:
-                regress += 1
-            last[u] = max(last[u], n)
+        for u, first, end in evs.runs:
+            if first < last[u]:
+                regress += min(end, last[u] - 1) - first + 1
+            last[u] = max(last[u], end)
     check("gtid_monotone_files", regress == 0, f"{regress} order regressions")
     return ordered, explained
 
@@ -402,13 +403,13 @@ def replay_point(files_ordered, target_gtids, label, target_raw="", explained=No
         got = gtid_set(sql("soak-restore", "SELECT @@GLOBAL.GTID_EXECUTED"))
     missing = gtid_subtract(target_gtids, got)
     covered = not any(missing.values())
-    unexpl = {u: s - (explained or {}).get(u, set()) for u, s in missing.items()}
+    unexpl = {u: s - (explained or {}).get(u, Intervals()) for u, s in missing.items()}
     unexpl = {u: s for u, s in unexpl.items() if s}
     chk = sql("soak-restore", "CHECKSUM TABLE soak.t")
     chk_val = chk.split()[-1] if chk else ""
     return {"files": applied, "covered": covered, "lossy": not unexpl,
             "checksum": chk_val,
-            "missing": {u: sorted(s)[:3] for u, s in missing.items()},
+            "missing": {u: s.first(3) for u, s in missing.items()},
             "missing_full": missing, "errs": errs}, None
 
 
@@ -450,28 +451,6 @@ def verify_replays(ordered, explained):
     if not snaps:
         check("replay_points", False, "no snapshots recorded")
         return
-    # chain position of the earliest file after the first deliberately lost
-    # segment: GTIDs positioned at/after it may legitimately fail — their
-    # rows can depend on the lost bytes (real PITR boundary). Anything
-    # missing BEFORE that position is an unexplained hole.
-    gap_idx = len(ordered)
-    for udir, base in lost_targets():
-        dnum = file_key(base)[1]
-        succ = [i for i, (f, _e, _t) in enumerate(ordered)
-                if os.path.basename(os.path.dirname(f)) == udir and file_key(f)[1] > dnum]
-        if succ:
-            gap_idx = min(gap_idx, min(succ))
-    pos = {}
-    for i, (_f, evs, _t) in enumerate(ordered):
-        for u, n in evs:
-            pos.setdefault((u, n), i)
-
-    def admissible(u, g):
-        if g in explained.get(u, set()):
-            return True
-        i = pos.get((u, g))
-        return i is not None and i >= gap_idx
-
     ok_n = 0
     details = []
     for ts, label, mfile, mpos, chk in snaps:
@@ -495,10 +474,11 @@ def verify_replays(ordered, explained):
         raw = re.sub(r"\\n|\s+", "", gtid_text)  # mysql client prints GTID_EXECUTED's newline as literal \n
         res, err = replay_point(ordered, target, label, raw, explained)
         if res and not res["covered"]:
-            unexplained = [(u, g) for u, s in res["missing_full"].items()
-                           for g in s if not admissible(u, g)]
+            unexplained = {u: s - explained.get(u, Intervals())
+                           for u, s in res["missing_full"].items()}
+            unexplained = {u: s.first(5) for u, s in unexplained.items() if s}
             res["lossy"] = not unexplained
-            res["unexplained"] = unexplained[:5]
+            res["unexplained"] = unexplained
         good = res and res["covered"] and str(res["checksum"]) == str(chk)
         ok_n += 1 if good else 0
         if res and res["covered"] and good:

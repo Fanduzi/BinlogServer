@@ -14,6 +14,8 @@
 | `inject.sh` | 故障注入层：每个故障执行+恢复+写 `injections.tsv`（seq fault target start end expect_kinds） |
 | `load.go` | TPS 驱动：共享令牌桶控速，DML 混合（55% insert / 25% update / 15% delete / 5% marker）+ DDL 旁路；末尾输出 avg tps |
 | `verdict.py` | 独立验证：GTID 连续性/无重叠、N 点回放校验、注入↔finding 交叉、健康分钟比、资源有界 |
+| `gtid_intervals.py` | 判定器的 GTID 区间集合和保序事件段，避免把连续序号逐个保留在内存中 |
+| `test_gtid_intervals.py` / `test_verdict_gtids.py` | 区间集合、事件顺序及 GTID 判项的离线等价与规模回归 |
 | `test_shutdown.py` | 不启动容器的退出回归：TERM 后编排器等待三个后台任务退出 |
 | `test_inject_diskfull.py` | 模拟 Docker 检查：未显式隔离、设备共享或无法验证时不填盘 |
 | `test_inject_clock.py` | 模拟 Docker 检查：没有隔离时不执行系统时钟修改 |
@@ -91,6 +93,8 @@ SOAK_DISKFULL_ISOLATED=1 SOAK_DUR_SEC=1800 SOAK_TPS=50 SOAK_TPS_MIN=45 SOAK_MIN_
   `gtid_monotone_files`：归档 binlog 的 GTID 集 == 源 committed ∖ baseline；
   缺口判定到该 uuid 捕获 max 为止（高于 max 的缺失属快照时延，
   低于 max 的缺失——含捕获前缘缺漏——是真洞）。
+  判定器对连续 GTID 保存区间和保序事件段，而非每个 GTID 一个 Python 集合项；
+  碎片化序列及单个 mysqlbinlog 输出仍消耗与实际输入相关的内存。
 - `replay_checksums`：快照在源上 FTWRL 下同点取 `gtid_executed`+
   `CHECKSUM`；回放用 `mysqlbinlog --include-gtids=<快照集>` 精确到快照
   点（快照后提交的事务不会越界应用）；文件顺序按**末事件时间**排
