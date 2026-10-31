@@ -157,6 +157,9 @@ case "$*" in
   *"config --format json") printf '{"name":"%s","volumes":{},"services":{}}\\n' "$FAKE_PROJECT" ;;
   *mysqldump*) echo "GTID_PURGED='test-uuid:1';" ;;
   *"SHOW REPLICA STATUS"*) echo "Slave_IO_Running: Yes" ;;
+  *"soak-src-a"*"SELECT @@GLOBAL.SERVER_UUID"*) echo "11111111-1111-1111-1111-111111111111" ;;
+  *"soak-src-b"*"SELECT @@GLOBAL.SERVER_UUID"*) echo "22222222-2222-2222-2222-222222222222" ;;
+  *"SELECT @@GLOBAL.GTID_EXECUTED"*) echo "11111111-1111-1111-1111-111111111111:1" ;;
 esac
 """,
                 "curl": """#!/bin/sh
@@ -214,6 +217,13 @@ chmod +x "$3"
                 self.assertEqual(len(plan.read_text().splitlines()), 6)
                 snapshots = (tmp / "work" / "snapshot-plan.tsv").read_text().splitlines()
                 self.assertEqual(snapshots, [f"s{i}" for i in range(1, 11)] + ["latest", "final"])
+                baseline = tmp / "work" / "baseline"
+                self.assertEqual((baseline / "source-a-uuid.txt").read_text().strip(),
+                                 "11111111-1111-1111-1111-111111111111")
+                self.assertEqual((baseline / "source-b-uuid.txt").read_text().strip(),
+                                 "22222222-2222-2222-2222-222222222222")
+                self.assertEqual((baseline / "source-b-gtid.txt").read_text().strip(),
+                                 "11111111-1111-1111-1111-111111111111:1")
                 other_env = env.copy()
                 other_env["SOAK_WORK"] = str(tmp / "other-work")
                 other_env["FAKE_LOAD_PID"] = str(tmp / "other-load.pid")

@@ -95,6 +95,11 @@ SOAK_DISKFULL_ISOLATED=1 SOAK_DUR_SEC=1800 SOAK_TPS=50 SOAK_TPS_MIN=45 SOAK_MIN_
   低于 max 的缺失——含捕获前缘缺漏——是真洞）。
   判定器对连续 GTID 保存区间和保序事件段，而非每个 GTID 一个 Python 集合项；
   碎片化序列及单个 mysqlbinlog 输出仍消耗与实际输入相关的内存。
+- `baseline_gtids` / `initial_source_gtids` / `source_identity` /
+  `committed_gtids`：启动时记录双源 UUID 和 replica 的初始 GTID，
+  判定时要求 baseline、两个未重建的源和最终快照的 GTID 可读且有效。
+  只豁免 replica 自身在测试开始前已有的 GTID；新产生的 UUID 全部未采到
+  时按缺口失败。旧证据缺少这些基线记录时不通过。
 - `replay_checksums`：快照在源上 FTWRL 下同点取 `gtid_executed`+
   `CHECKSUM`；回放用 `mysqlbinlog --include-gtids=<快照集>` 精确到快照
   点（快照后提交的事务不会越界应用）；文件顺序按**末事件时间**排

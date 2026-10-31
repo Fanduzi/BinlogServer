@@ -17,9 +17,22 @@ from gtid_intervals import GtidEvents, Intervals
 
 
 UUID = "11111111-1111-1111-1111-111111111111"
+UUID_B = "22222222-2222-2222-2222-222222222222"
 
 
 class GTIDVerdictTest(unittest.TestCase):
+    def test_malformed_gtid_sets_are_rejected(self):
+        spec = importlib.util.spec_from_file_location(
+            "soak_verdict", Path(__file__).with_name("verdict.py")
+        )
+        module = importlib.util.module_from_spec(spec)
+        with patch.object(sys, "argv", ["verdict.py", "/unused"]):
+            spec.loader.exec_module(module)
+        for value in ("bad:1", f"{UUID}:0", f"{UUID}:3-1", f"{UUID}:1:bad",
+                      f"{UUID}:1\njunk"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                module.gtid_set(value)
+
     def test_mysqlbinlog_parser_preserves_event_order_and_header_ranges(self):
         spec = importlib.util.spec_from_file_location(
             "soak_verdict", Path(__file__).with_name("verdict.py")
@@ -37,11 +50,22 @@ class GTIDVerdictTest(unittest.TestCase):
         previous = module.file_prev_gtids("/unused/binlog/bin.1")
         self.assertEqual(previous[UUID].ranges, [(1, 43_200_000)])
 
-    def verdict(self, segments, source_end=4):
+    def verdict(self, segments, source_end=4, source_a=None, source_b=None,
+                final=True, initial_b="", live_a=UUID, live_b=UUID_B,
+                baseline_gtid=UUID + ":1"):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "baseline").mkdir()
-            (root / "baseline" / "gtid.txt").write_text(UUID + ":1")
+            (root / "baseline" / "gtid.txt").write_text(baseline_gtid)
+            (root / "baseline" / "source-a-uuid.txt").write_text(UUID)
+            (root / "baseline" / "source-b-uuid.txt").write_text(UUID_B)
+            if initial_b is not None:
+                (root / "baseline" / "source-b-gtid.txt").write_text(initial_b)
+            if final:
+                (root / "snapshots" / "final").mkdir(parents=True)
+                (root / "snapshots" / "final" / "gtid_executed.txt").write_text(
+                    f"{UUID}:1-{source_end}" if final is True else final
+                )
             spec = importlib.util.spec_from_file_location(
                 "soak_verdict", Path(__file__).with_name("verdict.py")
             )
@@ -65,13 +89,62 @@ class GTIDVerdictTest(unittest.TestCase):
             module.s3_keys = lambda: ["object"]
             module.file_gtids = lambda file: (events[file], file)
             module.file_prev_gtids = lambda file: {}
-            module.sql = lambda *args: f"{UUID}:1-{source_end}"
+            default = f"{UUID}:1-{source_end}"
+            a = default if source_a is None else source_a
+            b = default if source_b is None else source_b
+            def sql(container, query):
+                if "SERVER_UUID" in query:
+                    return live_a if container == "soak-src-a" else live_b
+                return a if container == "soak-src-a" else b
+            module.sql = sql
             module.verify_gtid_chain()
             return {check["name"]: check for check in module.checks}
 
     def test_internal_gap_is_not_excused_as_lag(self):
         checks = self.verdict([("a/bin.1", [1, 2, 4])])
         self.assertFalse(checks["gtid_no_gap"]["ok"])
+
+    def test_missing_source_or_final_gtids_fails_closed(self):
+        for options in ({"source_a": ""}, {"source_b": ""}, {"final": False},
+                        {"source_a": "bad:1"}, {"source_b": "bad:1"}, {"final": "bad:1"}):
+            with self.subTest(options=options):
+                checks = self.verdict([("a/bin.1", [1, 2, 3, 4])], **options)
+                self.assertFalse(checks["committed_gtids"]["ok"])
+
+    def test_empty_or_malformed_baseline_fails(self):
+        for baseline in ("", "bad:1"):
+            with self.subTest(baseline=baseline):
+                checks = self.verdict([("a/bin.1", [1, 2, 3, 4])], baseline_gtid=baseline)
+                self.assertFalse(checks["baseline_gtids"]["ok"])
+
+    def test_entirely_uncaptured_new_source_uuid_fails(self):
+        executed = f"{UUID}:1-4,{UUID_B}:1-3"
+        checks = self.verdict([("a/bin.1", [1, 2, 3, 4])], source_a=executed,
+                              source_b=executed, initial_b=f"{UUID_B}:1-2")
+        self.assertFalse(checks["gtid_no_gap"]["ok"])
+        self.assertIn(UUID_B, checks["gtid_no_gap"]["detail"])
+
+    def test_preexisting_replica_uuid_is_not_a_gap(self):
+        executed = f"{UUID}:1-4,{UUID_B}:1-2"
+        checks = self.verdict([("a/bin.1", [1, 2, 3, 4])], source_a=executed,
+                              source_b=executed, initial_b=f"{UUID_B}:1-2")
+        self.assertTrue(checks["gtid_no_gap"]["ok"])
+        self.assertTrue(checks["initial_source_gtids"]["ok"])
+
+    def test_missing_initial_replica_evidence_fails(self):
+        checks = self.verdict([("a/bin.1", [1, 2, 3, 4])], initial_b=None)
+        self.assertFalse(checks["initial_source_gtids"]["ok"])
+
+    def test_replica_initial_set_does_not_excuse_new_source_a_gtids(self):
+        initial = f"{UUID}:1-4,{UUID_B}:1-2"
+        checks = self.verdict([("a/bin.1", [1, 4])], initial_b=initial)
+        self.assertFalse(checks["gtid_no_gap"]["ok"])
+
+    def test_changed_or_unreadable_source_identity_fails(self):
+        for options in ({"live_a": UUID_B}, {"live_b": UUID}, {"live_b": ""}):
+            with self.subTest(options=options):
+                checks = self.verdict([("a/bin.1", [1, 2, 3, 4])], **options)
+                self.assertFalse(checks["source_identity"]["ok"])
 
     def test_same_directory_duplicate_is_not_relay(self):
         checks = self.verdict([("a/bin.1", [1, 2]), ("a/bin.2", [2, 3, 4])])

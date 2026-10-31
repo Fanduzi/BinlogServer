@@ -148,6 +148,18 @@ docker exec soak-src-a mysqldump -uroot -proot --single-transaction --source-dat
 BASE_GTID="$(grep -oE "GTID_PURGED=[^;]+" "$SOAK_WORK/baseline/baseline.sql" | head -1 | sed "s/.*'\(.*\)'.*/\1/;s/GTID_PURGED=//;s/'//g")"
 [[ -n "$BASE_GTID" ]] || { log "no baseline GTID in dump"; exit 1; }
 printf '%s\n' "$BASE_GTID" >"$SOAK_WORK/baseline/gtid.txt"
+for source in a b; do
+  uuid="$(docker exec "soak-src-$source" mysql -uroot -proot -Nse "SELECT @@GLOBAL.SERVER_UUID" | tr -d ' \r\n' | tr '[:upper:]' '[:lower:]')"
+  [[ "$uuid" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]] || {
+    log "invalid source-$source UUID"; exit 1
+  }
+  printf '%s\n' "$uuid" >"$SOAK_WORK/baseline/source-$source-uuid.txt"
+done
+[[ "$(cat "$SOAK_WORK/baseline/source-a-uuid.txt")" != "$(cat "$SOAK_WORK/baseline/source-b-uuid.txt")" ]] || {
+  log "source UUIDs are not distinct"; exit 1
+}
+docker exec soak-src-b mysql -uroot -proot -Nse "SELECT @@GLOBAL.GTID_EXECUTED" \
+  >"$SOAK_WORK/baseline/source-b-gtid.txt"
 
 # GTID start at the baseline point: the task captures every transaction the
 # baseline lacks, so baseline dump + captured binlogs replay exactly. LATEST

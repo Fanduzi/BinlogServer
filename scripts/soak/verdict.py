@@ -60,22 +60,35 @@ def gtid_set(text):
     text = text.replace("\\n", "\n").replace("\r", "")
     for part in re.split(r"[,\n]", text.strip()):
         part = part.strip()
-        if ":" not in part:
+        if not part:
             continue
         uuid, _, ranges = part.partition(":")
+        if not re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", uuid) or not ranges:
+            raise ValueError("invalid GTID UUID or missing interval")
+        uuid = uuid.lower()
         for r in ranges.split(":"):
-            if not r:
-                continue
+            if not re.fullmatch(r"[0-9]+(?:-[0-9]+)?", r):
+                raise ValueError("invalid GTID interval")
             if "-" in r:
                 a, b = r.split("-", 1)
-                out[uuid].update(range(int(a), int(b) + 1))
+                start, end = int(a), int(b)
             else:
-                out[uuid].add(int(r))
+                start = end = int(r)
+            if start < 1 or end < start:
+                raise ValueError("invalid GTID interval bounds")
+            out[uuid].add_range(start, end)
     return out
 
 
 def gtid_subtract(a, b):
     return {u: (a.get(u, set()) - b.get(u, set())) for u in a}
+
+
+def gtid_or_empty(text):
+    try:
+        return gtid_set(text)
+    except ValueError:
+        return {}
 
 
 def sql(container, q, opt="-N -B"):
@@ -304,22 +317,59 @@ def verify_gtid_chain():
     check("gtid_no_overlap", dupes == 0,
           f"{dupes} duplicated GTIDs within one dir ({relayed} legit relayed cross-dir)")
 
-    exec_a = gtid_set(sql("soak-src-a", "SELECT @@GLOBAL.GTID_EXECUTED"))
-    exec_b = gtid_set(sql("soak-src-b", "SELECT @@GLOBAL.GTID_EXECUTED"))
-    with open(os.path.join(WORK, "baseline/gtid.txt")) as fh:
-        baseline = gtid_set(fh.read())
+    exec_a = gtid_or_empty(sql("soak-src-a", "SELECT @@GLOBAL.GTID_EXECUTED"))
+    exec_b = gtid_or_empty(sql("soak-src-b", "SELECT @@GLOBAL.GTID_EXECUTED"))
+    try:
+        with open(os.path.join(WORK, "baseline/gtid.txt")) as fh:
+            baseline = gtid_set(fh.read())
+    except (OSError, ValueError):
+        baseline = defaultdict(Intervals)
+    check("baseline_gtids", any(baseline.values()),
+          "baseline GTIDs available" if any(baseline.values()) else "baseline GTIDs missing or invalid")
+    uuid_a = uuid_b = ""
+    try:
+        with open(os.path.join(WORK, "baseline/source-a-uuid.txt")) as fh:
+            uuid_a = fh.read().strip().lower()
+        with open(os.path.join(WORK, "baseline/source-b-uuid.txt")) as fh:
+            uuid_b = fh.read().strip().lower()
+        with open(os.path.join(WORK, "baseline/source-b-gtid.txt")) as fh:
+            initial_b_text = fh.read().strip()
+        uuid_pattern = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+        if (not re.fullmatch(uuid_pattern, uuid_a) or not re.fullmatch(uuid_pattern, uuid_b)
+                or uuid_a == uuid_b):
+            raise ValueError("invalid or duplicate source UUIDs")
+        initial_b = gtid_set(initial_b_text)
+        if initial_b_text and not any(initial_b.values()):
+            raise ValueError("invalid initial replica GTID set")
+    except (OSError, ValueError) as err:
+        check("initial_source_gtids", False, str(err))
+    else:
+        baseline[uuid_b] |= initial_b.get(uuid_b, Intervals())
+        check("initial_source_gtids", True, "source UUIDs and initial replica GTIDs recorded")
+    live_a = sql("soak-src-a", "SELECT @@GLOBAL.SERVER_UUID").strip().lower()
+    live_b = sql("soak-src-b", "SELECT @@GLOBAL.SERVER_UUID").strip().lower()
+    identity_ok = bool(uuid_a and uuid_b and uuid_a != uuid_b
+                       and live_a == uuid_a and live_b == uuid_b)
+    check("source_identity", identity_ok,
+          "source UUIDs match baseline" if identity_ok else "source UUIDs changed or are unreadable")
     committed = defaultdict(Intervals)
     for u in set(exec_a) | set(exec_b):
         committed[u] = exec_a.get(u, Intervals()) | exec_b.get(u, Intervals())
     # the final snapshot's GTID_EXECUTED was recorded during the run — merge it
     # so a cold/re-created source at verdict time cannot shrink `committed`.
     fin = os.path.join(WORK, "snapshots", "final", "gtid_executed.txt")
+    final_exec = {}
     if os.path.exists(fin):
         with open(fin) as fh:
-            for u, s in gtid_set(fh.read()).items():
-                committed[u] |= s
-    check("committed_gtids", sum(len(s) for s in committed.values()) > 0,
-          "empty executed set — sources unreachable?")
+            final_exec = gtid_or_empty(fh.read())
+        for u, s in final_exec.items():
+            committed[u] |= s
+    missing_sources = [name for name, values in
+                       (("src-a", exec_a), ("src-b", exec_b), ("final", final_exec))
+                       if not any(values.values())]
+    check("committed_gtids", not missing_sources,
+          f"missing, empty or invalid: {', '.join(missing_sources)}" if missing_sources
+          else "both sources and final snapshot are readable")
     expected = gtid_subtract(committed, baseline)
     explained = explained_missing(per_file, committed)
     missing = {}
@@ -329,11 +379,11 @@ def verify_gtid_chain():
         if cap:
             # a hole below captured-max is real loss: the source served the range
             # while the stream was live. Above max is snapshot-timing lag, not a
-            # gap. An entirely uncaptured uuid is left alone — a never-promoted
-            # replica's own-uuid txns are legitimately absent from the chain.
+            # gap. The replica's own pre-run transactions were removed from
+            # expected above; an entirely uncaptured new uuid is not excused.
             gap = (s - cap).through(cap.maximum())
         else:
-            continue
+            gap = s
         unexplained = gap - explained.get(u, Intervals())
         exp_n += len(gap) - len(unexplained)
         gap = unexplained
