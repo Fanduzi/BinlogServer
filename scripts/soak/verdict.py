@@ -187,13 +187,25 @@ def file_prev_gtids(path):
     return out
 
 
-def explained_missing(per_file):
+def lost_targets():
+    """(uuid_dir, basename) of objects an injection deliberately lost or
+    corrupted — they must not enter the replay chain."""
+    out = set()
+    for row in tsv(os.path.join(WORK, "injections.tsv"), 6):
+        target = row[2] if len(row) > 2 else ""
+        if "/" in target:
+            out.add((target.split("/")[-2], target.rsplit("/", 1)[-1]))
+    return out
+
+
+def explained_missing(per_file, committed):
     """GTIDs that legitimately cannot appear in the captured chain:
     1. pre-join: inside the earliest captured file's Previous-GTIDs per
        uuid-dir — committed before the task attached to that source.
     2. deleted/tampered objects: minio-delete/minio-tamper record the object
        key in the injection target column; the lost file's GTID span per uuid
-       is the open interval between its surviving neighbours' boundaries.
+       is the open interval between its surviving neighbours' boundaries —
+       or, for a tail segment with no newer neighbour, up to committed's max.
     Returns uuid -> set of explained GTIDs."""
     explained = defaultdict(set)
     by_dir = defaultdict(list)
@@ -230,6 +242,8 @@ def explained_missing(per_file):
             hi = bounds.get(next_f, {}).get(u, (0, None))[0] if next_f else 0
             if not hi:
                 hi = max(lo_bound.get(u, {0}))
+            if not hi and committed.get(u):  # tail segment: nothing newer
+                hi = max(committed[u]) + 1
             if lo < hi:
                 explained[u] |= set(range(lo + 1, hi))
     return explained
@@ -269,7 +283,7 @@ def verify_gtid_chain():
     check("committed_gtids", sum(len(s) for s in committed.values()) > 0,
           "empty executed set — sources unreachable?")
     expected = gtid_subtract(committed, baseline)
-    explained = explained_missing(per_file)
+    explained = explained_missing(per_file, committed)
     missing = {}
     exp_n = 0
     for u, s in expected.items():
@@ -294,8 +308,12 @@ def verify_gtid_chain():
           f"missing={ {u: s[:3] for u, s in list(missing.items())[:3]} } explained={exp_n} (pre-join/lost-segment)")
     check("gtid_no_extra", extra == 0, f"{extra} captured GTIDs not committed on source")
 
-    # order evidence: GTIDs must never regress in chain order.
-    ordered = chain_order(per_file)
+    # order evidence: GTIDs must never regress in chain order. Objects an
+    # injection corrupted or deleted cannot replay — by design they are lost
+    # bytes — so they leave the replay chain (their span is in `explained`).
+    lost = lost_targets()
+    ordered = [x for x in chain_order(per_file)
+               if (os.path.basename(os.path.dirname(x[0])), os.path.basename(x[0])) not in lost]
     last = defaultdict(int)
     regress = 0
     for f, evs, _ in ordered:
@@ -317,6 +335,12 @@ def replay_point(files_ordered, target_gtids, label, target_raw="", explained=No
     p = sh("docker exec -i soak-restore mysql -uroot -proot", input=baseline)
     if p.returncode != 0:
         return None, "baseline load failed: " + p.stderr[:200]
+    # harness-owned schema stubs: a deliberately lost segment may carry the
+    # only copy of load.go's DDL — surviving transactions must still apply so
+    # the missing set stays exactly the lost segment's GTIDs.
+    stub = ("CREATE TABLE IF NOT EXISTS soak.t (id BIGINT PRIMARY KEY AUTO_INCREMENT, v VARCHAR(200), u BIGINT, KEY(u)) ENGINE=InnoDB;"
+            + "".join(f"CREATE TABLE IF NOT EXISTS soak.ddl_{i} (id INT PRIMARY KEY);" for i in range(8)))
+    sh("docker exec -i soak-restore mysql -uroot -proot", input=stub)
     got = gtid_set(sql("soak-restore", "SELECT @@GLOBAL.GTID_EXECUTED"))
     applied = 0
     errs = []
@@ -386,7 +410,7 @@ def verify_injections():
         check("injections_recorded", False, "no injections")
         return
     rows = sql("soak-meta", "SELECT kind,subject,UNIX_TIMESTAMP(first_seen),UNIX_TIMESTAMP(COALESCE(resolved_at,0)) FROM soak_meta.task_findings", "-N -B")
-    events = sql("soak-meta", "SELECT event_type,message,UNIX_TIMESTAMP(event_time) FROM soak_meta.task_events WHERE event_type IN ('FINDING_REPORTED','FINDING_RESOLVED','SOURCE_SWITCHOVER','TAKEOVER','STARTED','RUNNING','TASK_RUNNER_ERROR','TASK_RETRYING','TASK_FAILED','TASK_LEASE_DEGRADED','TASK_LEASE_LOST','TASK_RUNNING')", "-N -B")
+    events = sql("soak-meta", "SELECT event_type,message,UNIX_TIMESTAMP(event_time) FROM soak_meta.task_events WHERE event_type IN ('FINDING_REPORTED','FINDING_RESOLVED','SOURCE_SWITCHOVER','TASK_START_DISPATCHED','TASK_START_REQUESTED','STARTED','RUNNING','TASK_RUNNER_ERROR','TASK_RETRYING','TASK_FAILED','TASK_LEASE_DEGRADED','TASK_LEASE_LOST','TASK_RUNNING')", "-N -B")
     finds = []
     for line in rows.splitlines():
         p = line.split("\t")

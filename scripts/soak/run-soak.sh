@@ -109,10 +109,10 @@ done
 log "task RUNNING owner=$(api "/api/tasks/$TASK_ID" | jq -r .owner_worker_id)"
 
 # ---------- phase 2: load + background samplers ----------
-log "phase2: load tps=$TPS conns=16 until +${DUR}s"
+log "phase2: load tps=$TPS conns=${SOAK_CONNS:-32} until +${DUR}s"
 END_TS=$(( $(ts) + DUR ))
 ( cd "$ROOT_DIR" && go run ./scripts/soak/load.go -dsn "root:root@tcp($SRC_DSN_HOST:$SRC_DSN_PORT)/soak" \
-    -tps "$TPS" -conns 16 -maxrows 100000 -ddl_every 45s -until "$END_TS" \
+    -tps "$TPS" -conns "${SOAK_CONNS:-32}" -maxrows 100000 -ddl_every 45s -until "$END_TS" \
     >"$SOAK_WORK/load.log" 2>&1 ) &
 LOAD_PID=$!
 

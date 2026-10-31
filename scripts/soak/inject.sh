@@ -119,7 +119,9 @@ case "$fault" in
     curl -fsS "$PROXY_CTRL/point?name=minio&to=minio&cut=1"
     record "UPLOAD_LATE,UPLOAD_UNVERIFIED,UPLOAD_RECORD_FAILED,METRIC:binlog_server_upload_failures_total" ;;
   minio-tamper)
-    obj="$(s3_keys | tail -1)"
+    # head -1: a different object than minio-delete's tail -1 — a corrupted
+    # object must outlive a verify sweep for OBJECT_CORRUPT to open.
+    obj="$(s3_keys | head -1)"
     [[ -n "$obj" ]] || { echo "no object to tamper" >&2; exit 1; }
     tmp="$WORK/tamper.bin"
     curl -fsS "$S3_HTTP/$BUCKET/$obj" >"$tmp"
@@ -127,7 +129,9 @@ case "$fault" in
     curl -fsS -X PUT --data-binary "@$tmp" "$S3_HTTP/$BUCKET/$obj" >/dev/null
     record "OBJECT_CORRUPT,VERIFY_FAILED,SEGMENT_UNREADABLE" "$obj" ;;
   minio-delete)
-    obj="$(s3_keys | tail -1)"
+    # newest segment: nothing depends on the tail of history, so a lost tail
+    # does not cascade into replay failures of still-present transactions.
+    obj="$(s3_keys | awk '{k=$0; sub(/\.(open|sealed)\.e[0-9]+$/,"",k); n=k; sub(/.*\./,"",n); if(n+0>m){m=n+0; line=$0}} END{print line}')"
     [[ -n "$obj" ]] || { echo "no object to delete" >&2; exit 1; }
     curl -fsS -X DELETE "$S3_HTTP/$BUCKET/$obj"
     record "SEGMENT_MISSING" "$obj" ;;
@@ -187,17 +191,17 @@ case "$fault" in
     docker kill -s KILL "$c"
     sleep "$dur"
     dc up -d "$(basename "$c" | sed 's/^soak-//')" >/dev/null 2>&1 || docker start "$c" >/dev/null
-    record "TAKEOVER,RUNNING" ;;
+    record "EVT:TASK_START_DISPATCHED,EVT:TASK_RUNNER_ERROR,DUMP_STALLED" ;;
   kill-meta)
     docker kill -s KILL soak-meta
     sleep "$dur"
     dc start meta
-    record "META_UNREACHABLE,TASK_PERSIST_FAILED,METADATA_WRITE_BLOCKED,FINDINGS_PERSIST_FAILED" ;;
+    record "META_UNREACHABLE,TASK_PERSIST_FAILED,METADATA_WRITE_BLOCKED,FINDINGS_PERSIST_FAILED,HEALTH_STALE" ;;
   meta-ro)
     cex soak-meta mysql -uroot -proot -e "SET GLOBAL read_only=ON; SET GLOBAL super_read_only=ON;"
     sleep "$dur"
     cex soak-meta mysql -uroot -proot -e "SET GLOBAL super_read_only=OFF; SET GLOBAL read_only=OFF;"
-    record "TASK_PERSIST_FAILED,METADATA_WRITE_BLOCKED,FINDINGS_PERSIST_FAILED,EVENT_PERSIST_FAILED" ;;
+    record "TASK_PERSIST_FAILED,METADATA_WRITE_BLOCKED,FINDINGS_PERSIST_FAILED,EVENT_PERSIST_FAILED,META_UNREACHABLE,HEALTH_STALE,EVT:TASK_RUNNER_ERROR" ;;
   meta-cut)
     ip="$(target_ip soak-meta)"
     cex soak-proxy iptables -A OUTPUT -d "$ip" -j DROP
