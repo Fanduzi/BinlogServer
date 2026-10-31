@@ -4,14 +4,18 @@
 # pos: independent H1 verifier — reads s3mock objects + worker disk + source/meta
 #      MySQL + mysqlbinlog, never BinlogServer's own window/coverage answers
 # note: if this file changes, update this header and scripts/soak/README.md.
+import hashlib
 import json
 import math
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from collections import Counter, defaultdict
+from urllib.parse import quote
+import xml.etree.ElementTree as ET
 
 from gtid_intervals import GtidEvents, Intervals
 
@@ -117,31 +121,70 @@ S3_HTTP = os.environ.get("SOAK_S3_HTTP", "http://127.0.0.1:" + os.environ.get("S
 
 def s3_keys():
     # s3mock ignores signatures; unsigned list-type=2 is fine for tooling.
-    r = sh("curl -fsS '%s/%s?list-type=2'" % (S3_HTTP, MINIO_BUCKET))
-    return re.findall(r"<Key>([^<]*)</Key>", r.stdout or "")
+    try:
+        r = subprocess.run(["curl", "-fsS", f"{S3_HTTP}/{MINIO_BUCKET}?list-type=2"],
+                           capture_output=True, text=True)
+        if r.returncode:
+            return None
+        root = ET.fromstring(r.stdout)
+        truncated = root.findtext("{*}IsTruncated")
+        if truncated is None or truncated.strip().lower() != "false":
+            return None
+        return [item.text for item in root.findall(".//{*}Key") if item.text]
+    except (OSError, ET.ParseError):
+        return None
 
 
 def collect_files():
-    dst = os.path.join(WORK, "binlog")
-    os.makedirs(dst, exist_ok=True)
+    bindir = os.path.join(WORK, "binlog")
+    os.makedirs(bindir, exist_ok=True)
+    dst = tempfile.mkdtemp(prefix="collection-", dir=bindir)
+    errors = []
+    s3paths = set()
+    failed = set()
     # objects: <prefix>/<cluster>/<uuid>/<file>
-    for key in s3_keys():
-        base = os.path.basename(key)
-        if not base or base.startswith("."):
+    keys = s3_keys()
+    if keys is None:
+        errors.append("cannot list objects")
+    for key in keys or []:
+        if (not re.fullmatch(r"[A-Za-z0-9._/-]+", key)
+                or any(part in ("", ".", "..") for part in key.split("/"))):
+            errors.append(f"unsafe object key: {key}")
             continue
-        rel = os.path.join(dst, key)
+        rel = os.path.join(dst, "objects", key)
         os.makedirs(os.path.dirname(rel), exist_ok=True)
-        with open(rel, "w") as fh:
-            sh("curl -fsS '%s/%s/%s'" % (S3_HTTP, MINIO_BUCKET, key), stdout=fh)
+        try:
+            with open(rel, "xb") as fh:
+                result = subprocess.run(
+                    ["curl", "-fsS", f"{S3_HTTP}/{MINIO_BUCKET}/{quote(key, safe='/')}"],
+                    stdout=fh, stderr=subprocess.PIPE,
+                )
+            if result.returncode:
+                errors.append(f"cannot download object: {key}")
+                failed.add(rel)
+            else:
+                s3paths.add(rel)
+        except OSError as err:
+            errors.append(f"cannot collect {key}: {err}")
+            failed.add(rel)
     # open file(s) still on the owner worker disk — docker cp also works on an
     # exited container; docker exec does not, and a killed worker is exactly
     # where the most interesting un-uploaded tail sits.
     for w in ("soak-w1", "soak-w2"):
-        wdst = os.path.join(dst, w)
+        wdst = os.path.join(dst, "workers", w)
         os.makedirs(wdst, exist_ok=True)
-        sh("docker cp %s:/data/. %s 2>/dev/null" % (w, wdst))
+        try:
+            result = subprocess.run(["docker", "cp", f"{w}:/data/.", wdst],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            if result.returncode:
+                errors.append(f"cannot copy {w} data")
+        except OSError as err:
+            errors.append(f"cannot copy {w} data: {err}")
     files = []
-    for root, _, names in os.walk(dst):
+    for root, directories, names in os.walk(dst):
+        for name in directories:
+            if os.path.islink(os.path.join(root, name)):
+                errors.append(f"symlink in binlog evidence: {os.path.join(root, name)}")
         for n in names:
             # segments are mysql-bin.NNNNNN (+ optional .sealed.eN/.open.eN),
             # optionally uuid-prefixed — never the literal string "binlog";
@@ -149,13 +192,44 @@ def collect_files():
             if not re.search(r"bin\.\d", n):
                 continue
             p = os.path.join(root, n)
-            if os.path.getsize(p) > 4:
-                files.append(p)
-    # the worker copy of an uploaded object is the same segment — replaying it
-    # twice only re-runs its transactions; drop it and keep un-uploaded tails.
-    s3bases = {os.path.basename(f) for f in files if "/soak-w" not in f}
-    return [f for f in files
-            if "/soak-w" not in f or os.path.basename(f) not in s3bases]
+            if os.path.islink(p):
+                errors.append(f"symlink in binlog evidence: {p}")
+                continue
+            if p in failed:
+                continue
+            try:
+                if os.path.getsize(p) > 4:
+                    files.append(p)
+            except OSError as err:
+                errors.append(f"cannot inspect evidence: {err}")
+    s3bases = defaultdict(list)
+    for f in files:
+        if f in s3paths:
+            s3bases[os.path.basename(f)].append(f)
+    digests = {}
+
+    def digest(path):
+        if path not in digests:
+            h = hashlib.sha256()
+            with open(path, "rb") as fh:
+                for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                    h.update(chunk)
+            digests[path] = h.digest()
+        return digests[path]
+
+    result = []
+    for f in files:
+        copies = s3bases.get(os.path.basename(f), []) if f not in s3paths else []
+        try:
+            if copies and any(digest(f) == digest(other) for other in copies):
+                continue
+            if copies:
+                errors.append(f"conflicting object and worker copies: {os.path.basename(f)}")
+        except OSError as err:
+            errors.append(f"cannot compare evidence: {err}")
+        result.append(f)
+    check("binlog_collection", not errors, "; ".join(errors[:6]) or f"collected in {dst}")
+    return result
 
 
 def cpath(host_path):
@@ -291,7 +365,7 @@ def verify_gtid_chain():
     # the task uploads every sealed file — an empty bucket at run end means the
     # S3 leg was dead the whole time and minio-* evidence was noise
     keys = s3_keys()
-    check("s3_objects_uploaded", len(keys) > 0, f"{len(keys)} objects")
+    check("s3_objects_uploaded", bool(keys), f"{len(keys or [])} objects" if keys is not None else "object list unavailable")
     if not files:
         # every downstream check is vacuous on an empty capture: missing is
         # excused above captured-max, lag iterates captured uuids only, replay

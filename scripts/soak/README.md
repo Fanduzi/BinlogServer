@@ -27,6 +27,7 @@
 | `test_schedule.py` | 模拟时间和健康状态，验证注入最小间隔及恢复门 |
 | `test_snapshot.py` | 模拟快照采集，验证重复标签和 worker 盘回退不会覆盖证据 |
 | `test_verdict_injections.py` | 离线判定回归：注入计划缺失、格式错误或故障次数不匹配时失败 |
+| `test_verdict_collection.py` | 离线采集回归：保留旧证据、拒绝不完整列表和不一致副本 |
 | `test_verdict_health.py` | 离线健康判定回归：未采样分钟与全豁免窗口不能假绿 |
 | `test_verdict_load.py` | 离线负载判定回归：吞吐、时长和轮转证据须覆盖运行窗口 |
 | `test_verdict_resources.py` | 离线资源判定回归：缺失、稀疏、无效或超限样本失败 |
@@ -126,6 +127,9 @@ SOAK_DISKFULL_ISOLATED=1 SOAK_VERDICT_PROFILE=smoke \
   判定时要求 baseline、两个未重建的源和最终快照的 GTID 可读且有效。
   只豁免 replica 自身在测试开始前已有的 GTID；新产生的 UUID 全部未采到
   时按缺口失败。旧证据缺少这些基线记录时不通过。
+- `binlog_collection`：每次采集写入新的唯一目录，不覆盖先前证据；
+  列表被截断、对象下载或 worker 复制失败、路径不安全或同名副本字节不同均失败。
+  对象列表分页尚未实现，超过单页时拒绝判定而非忽略后续对象。
 - `replay_checksums`：快照在源上 FTWRL 下同点取 `gtid_executed`+
   `CHECKSUM`；回放用 `mysqlbinlog --include-gtids=<快照集>` 精确到快照
   点（快照后提交的事务不会越界应用）；文件顺序按**末事件时间**排
