@@ -543,12 +543,6 @@ def verify_replays(ordered, explained):
 
 
 # ---------- injection -> finding cross-evidence (meta read directly) ----------
-# record-keeping findings legitimately stay open across later faults
-CUMULATIVE_KINDS = {"UPLOAD_UNVERIFIED", "UPLOAD_RECORD_FAILED", "SEGMENT_MISSING",
-                    "OBJECT_CORRUPT", "SEGMENT_UNREADABLE", "DISK_LIST_FAILED",
-                    "FINDINGS_PERSIST_FAILED", "TASK_PERSIST_FAILED"}
-
-
 def verify_injection_plan(inj):
     try:
         with open(os.path.join(WORK, "injection-plan.tsv")) as fh:
@@ -623,7 +617,7 @@ def verify_injections():
             continue
         if kinds[0] in ("SOURCE_SWITCHOVER", "TAKEOVER", "RUNNING"):
             hit = [e for e in evts if start - 30 <= e["ts"] <= end + GRACE_SEC and
-                   (e["type"] == "SOURCE_SWITCHOVER" or e["type"] == "TAKEOVER" or "RUNNING" in e["msg"])]
+                   (e["type"] == kinds[0] or (kinds[0] == "RUNNING" and e["type"] == "TASK_RUNNING"))]
             if not hit:
                 fails.append(f"{fault}#{seq}:no {kinds[0]} event")
             continue
@@ -631,6 +625,9 @@ def verify_injections():
         ekinds = [k[4:] for k in kinds if k.startswith("EVT:")]
         mkinds = [k[7:] for k in kinds if k.startswith("METRIC:")]
         opened = [f for f in finds if f["kind"] in fkinds and start - 60 <= f["first"] <= end + GRACE_SEC]
+        if fault in ("minio-tamper", "minio-delete"):
+            subject = os.path.basename(target) + "#object" if target else ""
+            opened = [f for f in opened if subject and f["subject"] == subject]
         if not opened and ekinds:
             hit = [e for e in evts if e["type"] in ekinds and start - 30 <= e["ts"] <= end + GRACE_SEC]
             if hit:
@@ -647,12 +644,10 @@ def verify_injections():
         if not opened:
             fails.append(f"{fault}#{seq}:expected one of {expect} opened")
             continue
-        # record-keeping kinds stay open while their underlying state is
-        # unresolved (unverified uploads, missing segments) — later faults can
-        # legitimately keep them open. Only transient-state kinds must close.
-        sticky = {f["kind"] for f in opened} - CUMULATIVE_KINDS
-        if sticky and all(f["resolved"] == 0 for f in opened if f["kind"] in sticky):
-            fails.append(f"{fault}#{seq}:finding still open ({','.join(sorted(sticky))})")
+        unresolved = {f["kind"] for f in opened
+                      if not f["first"] <= f["resolved"] <= end + GRACE_SEC or f["resolved"] == 0}
+        if unresolved:
+            fails.append(f"{fault}#{seq}:finding not resolved in time ({','.join(sorted(unresolved))})")
     check("injection_findings", not fails, f"{len(inj)} injections; " + ";".join(fails[:4]))
 
 

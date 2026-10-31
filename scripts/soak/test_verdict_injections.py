@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 
 class InjectionVerdictTest(unittest.TestCase):
-    def verdict(self, plan, recorded, profile="smoke"):
+    def verdict(self, plan, recorded, profile="smoke", findings="", events=""):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             if plan is not None:
@@ -26,7 +26,9 @@ class InjectionVerdictTest(unittest.TestCase):
             with patch.object(sys, "argv", ["verdict.py", str(root)]):
                 spec.loader.exec_module(module)
             module.PROFILE = profile
-            module.sql = lambda *args, **kwargs: ""
+            module.sql = lambda _container, query, *args: (
+                findings if "task_findings" in query else events if "task_events" in query else ""
+            )
             module.verify_injections()
             return {check["name"]: check for check in module.checks}
 
@@ -70,6 +72,30 @@ class InjectionVerdictTest(unittest.TestCase):
         checks = self.verdict("netem\t1\n", "1\tnetem\t\t1\t2\tSTABLE\n", profile="h1")
         self.assertFalse(checks["injection_plan"]["ok"])
         self.assertIn("clock", checks["injection_plan"]["detail"])
+
+    def test_running_event_does_not_prove_source_switchover(self):
+        plan = "switchover-good\t1\n"
+        record = "1\tswitchover-good\t\t1\t10\tSOURCE_SWITCHOVER\n"
+        bad = self.verdict(plan, record, events="TASK_RUNNING\tRUNNING\t5\n")
+        good = self.verdict(plan, record, events="SOURCE_SWITCHOVER\tchanged\t5\n")
+        self.assertFalse(bad["injection_findings"]["ok"])
+        self.assertTrue(good["injection_findings"]["ok"])
+
+    def test_fault_finding_must_resolve(self):
+        plan = "minio-tamper\t1\n"
+        record = "1\tminio-tamper\tobject\t1\t10\tOBJECT_CORRUPT\n"
+        opened = self.verdict(plan, record, findings="OBJECT_CORRUPT\tobject#object\t5\t0\n")
+        closed = self.verdict(plan, record, findings="OBJECT_CORRUPT\tobject#object\t5\t9\n")
+        self.assertFalse(opened["injection_findings"]["ok"])
+        self.assertTrue(closed["injection_findings"]["ok"])
+
+    def test_other_object_finding_does_not_prove_fault(self):
+        plan = "minio-tamper\t1\n"
+        record = "1\tminio-tamper\tprefix/object\t1\t10\tOBJECT_CORRUPT\n"
+        unrelated = self.verdict(plan, record, findings="OBJECT_CORRUPT\tother#object\t5\t9\n")
+        target = self.verdict(plan, record, findings="OBJECT_CORRUPT\tobject#object\t5\t9\n")
+        self.assertFalse(unrelated["injection_findings"]["ok"])
+        self.assertTrue(target["injection_findings"]["ok"])
 
     def test_h1_plan_requires_three_of_every_adr_fault(self):
         faults = ("netem", "netcut", "halfopen", "minio-down", "minio-503",
