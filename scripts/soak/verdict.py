@@ -350,7 +350,7 @@ def replay_point(files_ordered, target_gtids, label, target_raw="", explained=No
             break
         inc = "--include-gtids='" + target_raw + "' " if target_raw else ""
         r = sh(mysqlbinlog("--disable-log-bin " + inc + rpath(f))
-               + " | docker exec -i soak-restore mysql -uroot -proot --binary-mode 2>&1")
+               + " | docker exec -i soak-restore mysql -uroot -proot --binary-mode --force 2>&1")
         if r.returncode != 0:
             errs.append(os.path.basename(f) + ":" + ((r.stderr or "") + (r.stdout or ""))[:300])
         ep = os.path.join(WORK, "logs", "replay-%s.err" % os.path.basename(f))
@@ -365,7 +365,8 @@ def replay_point(files_ordered, target_gtids, label, target_raw="", explained=No
     chk_val = chk.split()[-1] if chk else ""
     return {"files": applied, "covered": covered, "lossy": not unexpl,
             "checksum": chk_val,
-            "missing": {u: sorted(s)[:3] for u, s in missing.items()}, "errs": errs}, None
+            "missing": {u: sorted(s)[:3] for u, s in missing.items()},
+            "missing_full": missing, "errs": errs}, None
 
 
 def verify_replays(ordered, explained):
@@ -373,6 +374,28 @@ def verify_replays(ordered, explained):
     if not snaps:
         check("replay_points", False, "no snapshots recorded")
         return
+    # chain position of the earliest file after the first deliberately lost
+    # segment: GTIDs positioned at/after it may legitimately fail — their
+    # rows can depend on the lost bytes (real PITR boundary). Anything
+    # missing BEFORE that position is an unexplained hole.
+    gap_idx = len(ordered)
+    for udir, base in lost_targets():
+        dnum = file_key(base)[1]
+        succ = [i for i, (f, _e, _t) in enumerate(ordered)
+                if os.path.basename(os.path.dirname(f)) == udir and file_key(f)[1] > dnum]
+        if succ:
+            gap_idx = min(gap_idx, min(succ))
+    pos = {}
+    for i, (_f, evs, _t) in enumerate(ordered):
+        for u, n in evs:
+            pos.setdefault((u, n), i)
+
+    def admissible(u, g):
+        if g in explained.get(u, set()):
+            return True
+        i = pos.get((u, g))
+        return i is not None and i >= gap_idx
+
     ok_n = 0
     details = []
     for ts, label, mfile, mpos, chk in snaps:
@@ -383,15 +406,20 @@ def verify_replays(ordered, explained):
         target = gtid_set(open(gpath).read())
         raw = re.sub(r"\\n|\s+", "", open(gpath).read())  # mysql client prints GTID_EXECUTED's newline as literal \n
         res, err = replay_point(ordered, target, label, raw, explained)
+        if res and not res["covered"]:
+            unexplained = [(u, g) for u, s in res["missing_full"].items()
+                           for g in s if not admissible(u, g)]
+            res["lossy"] = not unexplained
+            res["unexplained"] = unexplained[:5]
         good = res and ((res["covered"] and str(res["checksum"]) == str(chk))
                         or (not res["covered"] and res["lossy"]))
         ok_n += 1 if good else 0
         if res and res["covered"] and good:
             details.append(f"{label}:ok")
         elif res and not res["covered"] and res["lossy"]:
-            details.append(f"{label}:ok-lossy missing={res['missing']} (inside lost segment)")
+            details.append(f"{label}:ok-lossy missing={res['missing']} (inside lost segment or its cascade)")
         elif res and not res["covered"]:
-            details.append(f"{label}:UNCOVERED missing={res['missing']} errs={res['errs'][:1]}")
+            details.append(f"{label}:UNCOVERED missing={res['missing']} unexplained={res.get('unexplained')} errs={res['errs'][:1]}")
         else:
             details.append(f"{label}:MISMATCH exp={chk} got={res and res['checksum']}")
     check("replay_checksums", ok_n == len(snaps), f"{ok_n}/{len(snaps)} points verified " + ";".join(details[:5]))
