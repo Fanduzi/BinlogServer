@@ -30,6 +30,7 @@ case "$FAULT_SET" in
 esac
 [[ "$FAULT_ROUNDS" =~ ^[1-9][0-9]*$ ]] || { echo "invalid fault rounds: $FAULT_ROUNDS" >&2; exit 1; }
 [[ "$SNAP_N" =~ ^[1-9][0-9]*$ ]] || { echo "invalid snapshot count: $SNAP_N" >&2; exit 1; }
+[[ "$GAP" =~ ^[0-9]+$ ]] || { echo "invalid injection gap: $GAP" >&2; exit 1; }
 if [[ -e "$SOAK_WORK" ]]; then
   [[ -d "$SOAK_WORK" && -r "$SOAK_WORK" ]] || { echo "cannot read work directory: $SOAK_WORK" >&2; exit 1; }
   [[ -z "$(ls -A "$SOAK_WORK")" ]] || { echo "work directory is not empty: $SOAK_WORK" >&2; exit 1; }
@@ -284,7 +285,7 @@ if (( DUR >= 1800 )); then
   done
 fi
 
-next_fault_idx=0; round=0
+next_fault_idx=0; next_fault_at=0
 log "phase3: run for ${DUR}s; faults=${#FLIST[@]}x$FAULT_ROUNDS gap=${GAP}s snaps=$SNAP_N"
 sleep "${SOAK_WARMUP_SEC:-120}"
 
@@ -296,7 +297,13 @@ while (( $(ts) < END_TS )); do
     snapshot_times=("${snapshot_times[@]:1}")
     continue
   fi
-  if (( next_fault_idx < ${#FLIST[@]} * FAULT_ROUNDS )); then
+  if (( next_fault_idx < ${#FLIST[@]} * FAULT_ROUNDS && now >= next_fault_at )); then
+    st="$(api "/api/tasks/$TASK_ID" | jq -r '.state // "?"' 2>/dev/null || echo '?')"
+    h="$(curl -fsS "${AUTH[@]}" -o /dev/null -w '%{http_code}' --max-time 4 "$API/api/health" 2>/dev/null || echo 000)"
+    if [[ "$st" != "RUNNING" || "$h" != "200" ]]; then
+      sleep 10
+      continue
+    fi
     f="${FLIST[$(( next_fault_idx % ${#FLIST[@]} ))]}"
     log "inject $f (round $(( next_fault_idx / ${#FLIST[@]} + 1 )))"
     if bash "$ROOT_DIR/scripts/soak/inject.sh" "$f" "${SOAK_FAULT_DUR_SEC:-60}" >>"$SOAK_WORK/logs/inject.log" 2>&1; then
@@ -304,13 +311,7 @@ while (( $(ts) < END_TS )); do
     else
       log "inject $f failed (rc=$?)"
     fi
-    # recovery gate: wait for health to settle before the next injection.
-    deadline=$(( $(ts) + GAP ))
-    while (( $(ts) < deadline )); do
-      st="$(api "/api/tasks/$TASK_ID" | jq -r '.state // "?"' 2>/dev/null || echo '?')"
-      [[ "$st" == "RUNNING" ]] && break
-      sleep 10
-    done
+    next_fault_at=$(( $(ts) + GAP ))
     (( next_fault_idx++ )) || true
     continue
   fi

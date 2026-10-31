@@ -21,6 +21,7 @@
 | `test_inject_clock.py` | 模拟 Docker 检查：没有隔离时不执行系统时钟修改 |
 | `test_inject_network.py` | 模拟代理双向切换后网络故障目标，拒绝未知源 |
 | `test_inject_switchover.py` | 模拟 Docker/代理：双向切换、目标落后及读锁失效时拒绝切换 |
+| `test_schedule.py` | 模拟时间和健康状态，验证注入最小间隔及恢复门 |
 | `test_verdict_injections.py` | 离线判定回归：注入计划缺失、格式错误或故障次数不匹配时失败 |
 | `test_verdict_replays.py` | 离线回放回归：快照计划缺失、有损回放或无有效 GTID/checksum 时失败 |
 
@@ -42,7 +43,7 @@ SOAK_DISKFULL_ISOLATED=1 SOAK_DUR_SEC=1800 SOAK_TPS=50 SOAK_TPS_MIN=45 SOAK_MIN_
 
 关键 env：`SOAK_DUR_SEC`（86400）、`SOAK_TPS`（500）、`SOAK_ROTATE_SEC`
 （240，≤5min）、`SOAK_SNAPSHOTS`（10 随机点）、`SOAK_FAULT_ROUNDS`（3）、
-`SOAK_FAULT_DUR_SEC`（60）、`SOAK_INJECT_GAP_SEC`（360 恢复窗口）、
+`SOAK_FAULT_DUR_SEC`（60）、`SOAK_INJECT_GAP_SEC`（360，注入结束后的最小间隔）、
 `SOAK_WORK`（证据目录，默认 `tmp/soak`）、`SOAK_KEEP_UP=1`（跑完不拆栈）。
 为防止覆盖证据，`SOAK_WORK` 必须不存在或为空；不合法的故障集或轮数在启动前拒绝。
 启动前还会检查 Compose 项目、容器名和声明的卷，发现已有资源则拒绝复用，
@@ -53,6 +54,8 @@ SOAK_DISKFULL_ISOLATED=1 SOAK_DUR_SEC=1800 SOAK_TPS=50 SOAK_TPS_MIN=45 SOAK_MIN_
 等待自己启动的负载、采样和轮转任务，然后删除刚创建的临时二进制。
 默认拆栈不删除 Docker 卷；重跑需要单独准备干净的拓扑与数据卷，避免把
 旧数据当成本轮证据。
+下一次注入须等最小间隔结束且任务为 RUNNING、`/api/health` 返回 200；
+等待期间仍采样和安排快照。若长跑结束时仍未恢复，未执行的计划故障使判定失败。
 
 ## 依赖
 
