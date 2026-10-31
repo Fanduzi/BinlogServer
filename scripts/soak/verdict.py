@@ -111,7 +111,10 @@ def collect_files():
     files = []
     for root, _, names in os.walk(dst):
         for n in names:
-            if "binlog" not in n:
+            # segments are mysql-bin.NNNNNN (+ optional .sealed.eN/.open.eN),
+            # optionally uuid-prefixed — never the literal string "binlog";
+            # this also drops sidecars like .verify.json/.seal-sha256.
+            if not re.search(r"bin\.\d", n):
                 continue
             p = os.path.join(root, n)
             if os.path.getsize(p) > 4:
@@ -268,6 +271,15 @@ def verify_gtid_chain():
     # S3 leg was dead the whole time and minio-* evidence was noise
     keys = s3_keys()
     check("s3_objects_uploaded", len(keys) > 0, f"{len(keys)} objects")
+    if not files:
+        # every downstream check is vacuous on an empty capture: missing is
+        # excused above captured-max, lag iterates captured uuids only, replay
+        # has nothing to apply. Fail them explicitly instead of green-washing
+        # a collection outage (medium8: a name filter dropped every segment).
+        for name in ("gtid_no_overlap", "gtid_no_gap", "gtid_no_extra",
+                     "gtid_capture_lag", "gtid_monotone_files"):
+            check(name, False, "no collected evidence")
+        return [], {}
     per_file = []
     captured = defaultdict(set)
     dir_captured = defaultdict(lambda: defaultdict(set))

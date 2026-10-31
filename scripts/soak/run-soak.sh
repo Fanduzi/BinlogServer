@@ -152,8 +152,16 @@ SAMPLE_PID=$!
 # binlog rotation <= every 5 min per ADR.
 (
   while (( $(ts) < END_TS )); do
-    docker exec "soak-$(src_now)" mysql -uroot -proot -e "FLUSH BINARY LOGS;" \
-      && printf '%s\n' "$(ts)" >>"$SOAK_WORK/rotations.tsv"
+    # retry inside the period: a transient FLUSH failure (e.g. ERROR 1040 under
+    # connection pressure) must not fabricate a rotation gap — only a full
+    # period without a successful FLUSH counts against the checker.
+    ok=0
+    deadline=$(( $(ts) + ROTATE_SEC ))
+    while (( ok == 0 && $(ts) < deadline )); do
+      docker exec "soak-$(src_now)" mysql -uroot -proot \
+        -e "FLUSH BINARY LOGS;" >/dev/null 2>&1 && ok=1 || sleep 10
+    done
+    (( ok )) && printf '%s\n' "$(ts)" >>"$SOAK_WORK/rotations.tsv"
     sleep "$ROTATE_SEC"
   done
 ) &
