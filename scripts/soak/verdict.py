@@ -643,38 +643,56 @@ def verify_injections():
     check("injection_findings", not fails, f"{len(inj)} injections; " + ";".join(fails[:4]))
 
 
+# ---------- sampling evidence ----------
+def read_run_window():
+    with open(os.path.join(WORK, "run-window.tsv")) as fh:
+        window = [line.rstrip("\n").split("\t") for line in fh]
+    if len(window) != 1 or len(window[0]) != 2 or not all(x.isdigit() for x in window[0]):
+        raise ValueError("invalid run window")
+    start, end = map(int, window[0])
+    if start >= end:
+        raise ValueError("invalid run window")
+    return start, end
+
+
 # ---------- healthy-minute ratio outside injection windows ----------
 def verify_health():
-    rows = tsv(os.path.join(WORK, "health.tsv"), 4)
-    if not rows:
-        check("healthy_minutes", False, "no health samples")
+    try:
+        start, end = read_run_window()
+        with open(os.path.join(WORK, "health.tsv")) as fh:
+            rows = [line.rstrip("\n").split("\t") for line in fh]
+        if any(len(row) != 4 or not row[0].isdigit() for row in rows):
+            raise ValueError("malformed health sample")
+        inj = [(int(r[3]), int(r[4]) + GRACE_SEC) for r in tsv(os.path.join(WORK, "injections.tsv"), 6)]
+    except (OSError, ValueError) as err:
+        check("healthy_minutes", False, str(err))
         return
-    inj = [(int(r[3]), int(r[4]) + GRACE_SEC) for r in tsv(os.path.join(WORK, "injections.tsv"), 6)]
-    good = bad = 0
-    for minute, samples in __import__("itertools").groupby(rows, lambda r: int(r[0]) // 60):
+    per_minute = defaultdict(list)
+    for row in rows:
+        timestamp = int(row[0])
+        if start <= timestamp < end:
+            per_minute[timestamp // 60].append(row)
+    good = bad = missing = 0
+    for minute in range(start // 60, (end - 1) // 60 + 1):
         minute_start = minute * 60
-        if any(s - 60 < minute_start < e for s, e in inj):
+        if any(minute_start < fault_end and minute_start + 60 > fault_start
+               for fault_start, fault_end in inj):
             continue
-        ok = all(r[1] == "200" and r[3] == "RUNNING" and r[2] == "0" for r in samples)
+        samples = per_minute[minute]
+        if not samples:
+            missing += 1
+        ok = bool(samples) and all(r[1] == "200" and r[3] == "RUNNING" and r[2] == "0" for r in samples)
         good, bad = good + ok, bad + (not ok)
     total = good + bad
     ratio = good / total if total else 0
-    # eligible==0 is a skip, not a pass/fail: every sampled minute overlapped a
-    # fault window, so the ratio simply carries no evidence on a short smoke.
-    check("healthy_minutes", total == 0 or ratio >= HEALTHY_MIN,
-          f"{good}/{total} minutes healthy = {ratio:.4f} (need {HEALTHY_MIN})")
+    check("healthy_minutes", total > 0 and ratio >= HEALTHY_MIN,
+          f"{good}/{total} minutes healthy = {ratio:.4f} (need {HEALTHY_MIN}); {missing} unsampled")
 
 
 # ---------- resource bounds ----------
 def verify_resources():
     try:
-        with open(os.path.join(WORK, "run-window.tsv")) as fh:
-            window = [line.rstrip("\n").split("\t") for line in fh]
-        if len(window) != 1 or len(window[0]) != 2 or not all(x.isdigit() for x in window[0]):
-            raise ValueError("invalid run window")
-        start, end = map(int, window[0])
-        if start >= end:
-            raise ValueError("invalid run window")
+        start, end = read_run_window()
     except (OSError, ValueError) as err:
         check("resource_bounded", False, str(err))
         return

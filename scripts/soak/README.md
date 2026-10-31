@@ -25,6 +25,7 @@
 | `test_schedule.py` | 模拟时间和健康状态，验证注入最小间隔及恢复门 |
 | `test_snapshot.py` | 模拟快照采集，验证重复标签和 worker 盘回退不会覆盖证据 |
 | `test_verdict_injections.py` | 离线判定回归：注入计划缺失、格式错误或故障次数不匹配时失败 |
+| `test_verdict_health.py` | 离线健康判定回归：未采样分钟与全豁免窗口不能假绿 |
 | `test_verdict_resources.py` | 离线资源判定回归：缺失、稀疏、无效或超限样本失败 |
 | `test_verdict_replays.py` | 离线回放回归：快照计划缺失、有损回放或无有效 GTID/checksum 时失败 |
 
@@ -132,7 +133,8 @@ SOAK_DISKFULL_ISOLATED=1 SOAK_DUR_SEC=1800 SOAK_TPS=50 SOAK_TPS_MIN=45 SOAK_MIN_
 - `injection_findings`：每次注入在 [start-60, end+grace] 内有期望 finding
   开启且已关闭（或对应事件）；`STABLE` 类要求窗口内零新增。
 - `healthy_minutes`：注入窗口外的分钟粒度健康率 ≥99.9%（API 200 +
-  RUNNING + 无 open CRITICAL）。
+  RUNNING + 无 open CRITICAL）。按运行窗口逐分钟核对；未采样分钟计不健康，
+  所有分钟都被故障窗口豁免时失败。
 - `resource_bounded`：cp/w1/w2 的 goroutine、RSS 和 fd 逐项有效；
   根据 `run-window.tsv` 要求每节点至少 20 个样本、覆盖至少 80% 的十秒
   时段且首尾各在 30 秒内。任意峰值超 cap 或末分位显著增长则失败；
