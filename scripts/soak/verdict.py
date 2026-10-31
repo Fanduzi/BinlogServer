@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# input: a $SOAK_WORK bundle from run-soak.sh (tsv samples, injection plan, snapshots/, baseline/, load.log)
+# input: a $SOAK_WORK bundle from run-soak.sh (tsv samples, injection and snapshot plans, snapshots/, baseline/, load.log)
 # output: verdict.json + a human report on stdout; exit 1 on any failed check
 # pos: independent H1 verifier — reads s3mock objects + worker disk + source/meta
 #      MySQL + mysqlbinlog, never BinlogServer's own window/coverage answers
@@ -20,6 +20,7 @@ TPS_MIN = float(os.environ.get("SOAK_TPS_MIN", "475"))
 LAG_MAX = int(os.environ.get("SOAK_MAX_LAG", "0")) or max(2000, int(TPS_MIN * 60))
 ROTATE_MAX = int(os.environ.get("SOAK_ROTATE_MAX_SEC", "320"))
 MIN_ROT = int(os.environ.get("SOAK_MIN_ROTATIONS", "2"))
+MIN_SNAPSHOTS = int(os.environ.get("SOAK_MIN_SNAPSHOTS", "10"))
 # official mysql images ship no mysqlbinlog; Percona of the same series does
 # (same pattern as scripts/e2e/smoke-version-restore.sh)
 BINLOG_IMAGE = os.environ.get("SOAK_BINLOG_IMAGE", "percona/percona-server:8.0")
@@ -411,8 +412,41 @@ def replay_point(files_ordered, target_gtids, label, target_raw="", explained=No
             "missing_full": missing, "errs": errs}, None
 
 
+def verify_snapshot_plan(snaps):
+    try:
+        with open(os.path.join(WORK, "snapshot-plan.tsv")) as fh:
+            plan = fh.read().splitlines()
+    except OSError as err:
+        check("snapshot_plan", False, f"cannot read plan: {err}")
+        return False
+    count = len(plan) - 2
+    expected = [f"s{i}" for i in range(1, count + 1)] + ["latest", "final"]
+    if count < MIN_SNAPSHOTS or MIN_SNAPSHOTS < 1 or plan != expected:
+        check("snapshot_plan", False, f"invalid plan or fewer than {MIN_SNAPSHOTS} random snapshots")
+        return False
+    actual = Counter(row[1] for row in snaps)
+    differences = [f"{name}: {actual[name]}/{plan.count(name)}"
+                   for name in sorted(set(plan) | set(actual))
+                   if actual[name] != plan.count(name)]
+    check("snapshot_plan", not differences,
+          "; ".join(differences) if differences else f"{len(snaps)} planned snapshots recorded")
+    return not differences
+
+
 def verify_replays(ordered, explained):
-    snaps = tsv(os.path.join(WORK, "snapshots.tsv"), 5)
+    try:
+        with open(os.path.join(WORK, "snapshots.tsv")) as fh:
+            snaps = [line.rstrip("\n").split("\t") for line in fh]
+    except OSError:
+        snaps = []
+    if any(len(row) != 5 or not row[0].isdigit() or not row[2] or not row[3].isdigit()
+           for row in snaps):
+        check("snapshot_plan", False, "malformed snapshot record")
+        check("replay_points", False, "malformed snapshot record")
+        return
+    if not verify_snapshot_plan(snaps):
+        check("replay_checksums", False, "snapshot plan incomplete")
+        return
     if not snaps:
         check("replay_points", False, "no snapshots recorded")
         return
@@ -445,21 +479,32 @@ def verify_replays(ordered, explained):
         if not os.path.exists(gpath):
             details.append(f"{label}:no-gtid")
             continue
-        target = gtid_set(open(gpath).read())
-        raw = re.sub(r"\\n|\s+", "", open(gpath).read())  # mysql client prints GTID_EXECUTED's newline as literal \n
+        if not re.fullmatch(r"[0-9]+", chk):
+            details.append(f"{label}:invalid-checksum")
+            continue
+        with open(gpath) as fh:
+            gtid_text = fh.read()
+        try:
+            target = gtid_set(gtid_text)
+        except ValueError:
+            details.append(f"{label}:invalid-gtid")
+            continue
+        if not any(target.values()):
+            details.append(f"{label}:empty-gtid")
+            continue
+        raw = re.sub(r"\\n|\s+", "", gtid_text)  # mysql client prints GTID_EXECUTED's newline as literal \n
         res, err = replay_point(ordered, target, label, raw, explained)
         if res and not res["covered"]:
             unexplained = [(u, g) for u, s in res["missing_full"].items()
                            for g in s if not admissible(u, g)]
             res["lossy"] = not unexplained
             res["unexplained"] = unexplained[:5]
-        good = res and ((res["covered"] and str(res["checksum"]) == str(chk))
-                        or (not res["covered"] and res["lossy"]))
+        good = res and res["covered"] and str(res["checksum"]) == str(chk)
         ok_n += 1 if good else 0
         if res and res["covered"] and good:
             details.append(f"{label}:ok")
         elif res and not res["covered"] and res["lossy"]:
-            details.append(f"{label}:ok-lossy missing={res['missing']} (inside lost segment or its cascade)")
+            details.append(f"{label}:LOSSY missing={res['missing']} (inside lost segment or its cascade; checksum not verified)")
         elif res and not res["covered"]:
             details.append(f"{label}:UNCOVERED missing={res['missing']} unexplained={res.get('unexplained')} errs={res['errs'][:1]}")
         else:

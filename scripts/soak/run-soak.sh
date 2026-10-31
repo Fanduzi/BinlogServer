@@ -29,6 +29,7 @@ case "$FAULT_SET" in
   *) echo "unknown fault set: $FAULT_SET" >&2; exit 1 ;;
 esac
 [[ "$FAULT_ROUNDS" =~ ^[1-9][0-9]*$ ]] || { echo "invalid fault rounds: $FAULT_ROUNDS" >&2; exit 1; }
+[[ "$SNAP_N" =~ ^[1-9][0-9]*$ ]] || { echo "invalid snapshot count: $SNAP_N" >&2; exit 1; }
 if [[ -e "$SOAK_WORK" ]]; then
   [[ -d "$SOAK_WORK" && -r "$SOAK_WORK" ]] || { echo "cannot read work directory: $SOAK_WORK" >&2; exit 1; }
   [[ -z "$(ls -A "$SOAK_WORK")" ]] || { echo "work directory is not empty: $SOAK_WORK" >&2; exit 1; }
@@ -69,6 +70,7 @@ mkdir -p "$SOAK_WORK"/{snapshots,baseline,logs,restore}
 : >"$SOAK_WORK/metrics.tsv"; : >"$SOAK_WORK/health.tsv"; : >"$SOAK_WORK/injections.tsv"
 : >"$SOAK_WORK/rotations.tsv"; : >"$SOAK_WORK/snapshots.tsv"; : >"$SOAK_WORK/checksums.tsv"
 for f in "${FLIST[@]}"; do printf '%s\t%s\n' "$f" "$FAULT_ROUNDS"; done >"$SOAK_WORK/injection-plan.tsv"
+{ for ((i=1; i<=SNAP_N; i++)); do printf 's%s\n' "$i"; done; printf 'latest\nfinal\n'; } >"$SOAK_WORK/snapshot-plan.tsv"
 
 dc() { docker compose -f "$COMPOSE" "$@"; }
 S3_HTTP="${SOAK_S3_HTTP:-http://127.0.0.1:${SOAK_S3_PORT:-29001}}"

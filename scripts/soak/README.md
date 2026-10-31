@@ -16,6 +16,7 @@
 | `test_shutdown.py` | 不启动容器的退出回归：TERM 后编排器等待三个后台任务退出 |
 | `test_inject_diskfull.py` | 模拟 Docker 检查：未显式隔离、设备共享或无法验证时不填盘 |
 | `test_verdict_injections.py` | 离线判定回归：注入计划缺失、格式错误或故障次数不匹配时失败 |
+| `test_verdict_replays.py` | 离线回放回归：快照计划缺失、有损回放或无有效 GTID/checksum 时失败 |
 
 配套：`deploy/soak/`（compose 拓扑：src-a/src-b GTID 源、meta、s3mock
 对象存储、可重指 TCP 代理 soak-proxy、cp、w1、w2、独立 restore 实例）。
@@ -27,7 +28,7 @@
 SOAK_DISKFULL_ISOLATED=1 bash scripts/soak/run-soak.sh
 
 # 冒烟验证机制本身（30 分钟，不作为生产验收证据；同样要求隔离数据卷）
-SOAK_DISKFULL_ISOLATED=1 SOAK_DUR_SEC=1800 SOAK_TPS=50 SOAK_TPS_MIN=45 \
+SOAK_DISKFULL_ISOLATED=1 SOAK_DUR_SEC=1800 SOAK_TPS=50 SOAK_TPS_MIN=45 SOAK_MIN_SNAPSHOTS=2 \
   SOAK_FAULT_SET=smoke SOAK_FAULT_ROUNDS=1 SOAK_FAULT_DUR_SEC=10 \
   SOAK_INJECT_GAP_SEC=5 SOAK_SNAPSHOTS=2 SOAK_WARMUP_SEC=30 \
   SOAK_SETTLE_SEC=30 bash scripts/soak/run-soak.sh
@@ -88,8 +89,11 @@ SOAK_DISKFULL_ISOLATED=1 SOAK_DUR_SEC=1800 SOAK_TPS=50 SOAK_TPS_MIN=45 \
   点（快照后提交的事务不会越界应用）；文件顺序按**末事件时间**排
   （首事件序在切换后会错——新主自己的文件以旧 own-uuid 事务开头，
   会把含 CREATE 的先序文件排到后面，回放先撞 INSERT）。
-  覆盖不到的快照报 `UNCOVERED`（捕获没到快照点=任务死/落后），
-  与 checksum 不符的 `MISMATCH` 分开标注。
+  每个快照须有非空 GTID、有效 checksum、完整覆盖且 checksum 一致；
+  注入能解释的数据丢失标为 `LOSSY`，仍不算 checksum 通过。
+- `snapshot_plan`：逐项核对计划与实际快照（默认至少 10 个随机点，以及
+  `latest`、`final`）；冒烟可设 `SOAK_MIN_SNAPSHOTS` 降低最低随机点数，
+  但这不是 H1 生产验收。
 - `injection_plan`：逐项核对 `injection-plan.tsv` 的计划次数与实际成功记录；
   缺计划、计划错误或任何故障未打完时失败。历史证据没有计划时不能判定完整。
 - `injection_findings`：每次注入在 [start-60, end+grace] 内有期望 finding

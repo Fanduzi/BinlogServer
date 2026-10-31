@@ -185,6 +185,8 @@ chmod +x "$3"
                     self.assertLess(time.monotonic(), deadline, "plan did not appear")
                     time.sleep(0.05)
                 self.assertEqual(len(plan.read_text().splitlines()), 6)
+                snapshots = (tmp / "work" / "snapshot-plan.tsv").read_text().splitlines()
+                self.assertEqual(snapshots, [f"s{i}" for i in range(1, 11)] + ["latest", "final"])
                 other_env = env.copy()
                 other_env["SOAK_WORK"] = str(tmp / "other-work")
                 other_env["FAKE_LOAD_PID"] = str(tmp / "other-load.pid")
