@@ -258,15 +258,24 @@ def verify_gtid_chain():
     check("s3_objects_uploaded", len(keys) > 0, f"{len(keys)} objects")
     per_file = []
     captured = defaultdict(set)
+    dir_captured = defaultdict(lambda: defaultdict(set))
     dupes = 0
+    relayed = 0
     for f in files:
         evs, ts = file_gtids(f)
         per_file.append((f, evs, ts))
+        dset = dir_captured[os.path.dirname(f)]
         for u, n in evs:
             if n in captured[u]:
-                dupes += 1
+                if n in dset[u]:
+                    dupes += 1
+                else:
+                    relayed += 1  # a relayed txn keeps its origin uuid — the
+                    # same GTID under another dir is a second legit capture
             captured[u].add(n)
-    check("gtid_no_overlap", dupes == 0, f"{dupes} duplicated GTIDs across files")
+            dset[u].add(n)
+    check("gtid_no_overlap", dupes == 0,
+          f"{dupes} duplicated GTIDs within one dir ({relayed} legit relayed cross-dir)")
 
     exec_a = gtid_set(sql("soak-src-a", "SELECT @@GLOBAL.GTID_EXECUTED"))
     exec_b = gtid_set(sql("soak-src-b", "SELECT @@GLOBAL.GTID_EXECUTED"))

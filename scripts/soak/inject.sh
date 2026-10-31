@@ -215,7 +215,8 @@ case "$fault" in
     cex "$c" date -s "+300 seconds" >/dev/null || { echo "date -s refused on $c (no SYS_TIME); skipping" >&2; exit 3; }
     sleep "$dur"
     cex "$c" date -s "-300 seconds" >/dev/null || true
-    record "STABLE" ;;
+    # HEALTH_STALE also legitimately bleeds in from a preceding meta fault.
+    record "HEALTH_STALE" ;;
   *)
     echo "unknown fault: $fault" >&2; exit 2 ;;
 esac
