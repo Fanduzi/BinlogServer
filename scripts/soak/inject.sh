@@ -34,11 +34,13 @@ resync_replica() { # resync_replica <stale-side> <live-side>: replicate stale fr
   cex "soak-src-$stale" mysql -uroot -proot -e \
     "STOP REPLICA; CHANGE REPLICATION SOURCE TO SOURCE_HOST='src-$cur',SOURCE_USER='repl',SOURCE_PASSWORD='replpass',SOURCE_AUTO_POSITION=1,GET_SOURCE_PUBLIC_KEY=1; START REPLICA;" || true
 }
-unlock_a() { # end the FTWRL holder session on src-a (KILL needs a literal id)
-  local lid
-  lid="$(docker exec soak-src-a mysql -uroot -proot -Nse \
-    "SELECT ID FROM information_schema.PROCESSLIST WHERE INFO LIKE '%DO SLEEP%' LIMIT 1" 2>/dev/null | tr -d ' \r\n')"
-  [[ -n "$lid" ]] && docker exec soak-src-a mysql -uroot -proot -e "KILL $lid" 2>/dev/null || true
+unlock_source() { # end only the FTWRL session identified by this injection
+  local source="$1" lid="$2" query="$3" found
+  [[ "$lid" =~ ^[0-9]+$ ]] || return 0
+  found="$(docker exec "soak-src-$source" mysql -uroot -proot -Nse \
+    "SELECT ID FROM information_schema.PROCESSLIST WHERE ID = $lid AND INFO LIKE '%$query%' LIMIT 1" 2>/dev/null | tr -d ' \r\n')" || return 1
+  [[ "$found" == "$lid" ]] || return 0
+  docker exec "soak-src-$source" mysql -uroot -proot -e "KILL $lid" 2>/dev/null
 }
 
 fault="${1:?fault name}"; dur="${2:-60}"
@@ -190,26 +192,46 @@ case "$fault" in
   switchover-good)
     # A clean promotion must hand the task a new primary that covers everything
     # already captured — otherwise the server's stale-primary guard correctly
-    # fails the task. Freeze commits on A under FTWRL so the coverage check
-    # cannot be overtaken by in-flight transactions, wait until B has applied
-    # the frozen set, then cut.
-    docker exec -d soak-src-a mysql -uroot -proot -e "FLUSH TABLES WITH READ LOCK; DO SLEEP(120);"
-    sleep 1 # let the lock land
+    # fails the task. Freeze commits on the current source under FTWRL, wait
+    # until the other source has applied the frozen set, then cut.
+    cur="$(curl -fsS "$PROXY_CTRL/status" | jq -r '.source.to // empty')"
+    case "$cur" in a) next=b ;; b) next=a ;; *) echo "unknown current source: $cur" >&2; exit 1 ;; esac
+    lock_query="DO SLEEP(120 + 0 * $$)"
+    lid=""
+    trap 'unlock_source "$cur" "$lid" "$lock_query"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    docker exec -d "soak-src-$cur" mysql -uroot -proot -e "FLUSH TABLES WITH READ LOCK; $lock_query;"
+    for _ in $(seq 1 15); do
+      lid="$(docker exec "soak-src-$cur" mysql -uroot -proot -Nse \
+        "SELECT ID FROM information_schema.PROCESSLIST WHERE ID <> CONNECTION_ID() AND INFO LIKE '%$lock_query%' LIMIT 1" 2>/dev/null | tr -d ' \r\n')" || lid=""
+      [[ "$lid" =~ ^[0-9]+$ ]] && break
+      sleep 1
+    done
+    [[ "$lid" =~ ^[0-9]+$ ]] || { echo "source lock was not confirmed; refusing to cut" >&2; exit 1; }
+    covered=0
     for _ in $(seq 1 60); do
-      a_exec="$(docker exec soak-src-a mysql -uroot -proot -Nse "SELECT @@GLOBAL.GTID_EXECUTED" 2>/dev/null | tr -d ' \r\n')"
-      [[ -n "$a_exec" ]] || { sleep 1; continue; }
-      covered="$(docker exec soak-src-b mysql -uroot -proot -Nse "SELECT GTID_SUBSET('$a_exec', @@GLOBAL.GTID_EXECUTED)" 2>/dev/null | tr -d ' \r\n')"
+      current_exec="$(docker exec "soak-src-$cur" mysql -uroot -proot -Nse "SELECT @@GLOBAL.GTID_EXECUTED" 2>/dev/null | tr -d ' \r\n')"
+      [[ -n "$current_exec" ]] || { sleep 1; continue; }
+      covered="$(docker exec "soak-src-$next" mysql -uroot -proot -Nse "SELECT GTID_SUBSET('$current_exec', @@GLOBAL.GTID_EXECUTED)" 2>/dev/null | tr -d ' \r\n')"
       [[ "$covered" == "1" ]] && break
       sleep 1
     done
     if [[ "$covered" != "1" ]]; then
-      unlock_a
-      echo "src-b never caught up to src-a; refusing to cut" >&2
+      echo "src-$next never caught up to src-$cur; refusing to cut" >&2
       exit 1
     fi
-    docker exec soak-src-b mysql -uroot -proot -e "STOP REPLICA;" # promote: detach B from A before clients move
-    curl -fsS "$PROXY_CTRL/point?name=source&to=b&cut=1"
-    unlock_a
+    live_lid="$(docker exec "soak-src-$cur" mysql -uroot -proot -Nse \
+      "SELECT ID FROM information_schema.PROCESSLIST WHERE ID <> CONNECTION_ID() AND INFO LIKE '%$lock_query%' LIMIT 1" 2>/dev/null | tr -d ' \r\n')"
+    [[ "$live_lid" == "$lid" ]] || { lid=""; echo "source lock expired; refusing to cut" >&2; exit 1; }
+    docker exec "soak-src-$next" mysql -uroot -proot -e "STOP REPLICA;" # detach before clients move
+    live_lid="$(docker exec "soak-src-$cur" mysql -uroot -proot -Nse \
+      "SELECT ID FROM information_schema.PROCESSLIST WHERE ID <> CONNECTION_ID() AND INFO LIKE '%$lock_query%' LIMIT 1" 2>/dev/null | tr -d ' \r\n')"
+    [[ "$live_lid" == "$lid" ]] || { lid=""; echo "source lock expired during promotion; refusing to cut" >&2; exit 1; }
+    curl -fsS "$PROXY_CTRL/point?name=source&to=$next&cut=1"
+    unlock_source "$cur" "$lid" "$lock_query"
+    lid=""
+    trap - EXIT INT TERM
     sleep "$dur"
     record "SOURCE_SWITCHOVER" ;;
   switchover-stale)

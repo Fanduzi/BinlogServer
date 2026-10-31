@@ -17,6 +17,7 @@
 | `test_shutdown.py` | 不启动容器的退出回归：TERM 后编排器等待三个后台任务退出 |
 | `test_inject_diskfull.py` | 模拟 Docker 检查：未显式隔离、设备共享或无法验证时不填盘 |
 | `test_inject_clock.py` | 模拟 Docker 检查：没有隔离时不执行系统时钟修改 |
+| `test_inject_switchover.py` | 模拟 Docker/代理：双向切换、目标落后及读锁失效时拒绝切换 |
 | `test_verdict_injections.py` | 离线判定回归：注入计划缺失、格式错误或故障次数不匹配时失败 |
 | `test_verdict_replays.py` | 离线回放回归：快照计划缺失、有损回放或无有效 GTID/checksum 时失败 |
 
@@ -64,10 +65,11 @@ SOAK_DISKFULL_ISOLATED=1 SOAK_DUR_SEC=1800 SOAK_TPS=50 SOAK_TPS_MIN=45 SOAK_MIN_
   `METRIC:<name>`（cp `/metrics` 计数器在窗口内上涨，如
   `binlog_server_upload_failures_total`——短暂对象故障的持久证据，
   窗口恢复后 finding 层本可无痕）。verdict 直读 meta 库核对，不走 API。
-- `switchover-good` 是真实晋升流程：先对 src-a 加 FTWRL 冻结写、等
-  `GTID_SUBSET(A_exec, B_exec)` 成立、停 B 复制再切代理——否则 A 上
-  检查窗口内新提交的事务会让 B 变旧，产品的 stale-primary 防护正确地
-  拒绝跟随（这是防护存在的意义，harness 必须先把 B 追平）。
+- `switchover-good` 根据代理当前源选择另一侧晋升：对当前源加 FTWRL，
+  确认专属持锁会话、等对端覆盖当前 GTID、停对端复制并再次确认锁仍在后切代理。
+  释放只针对本次已识别的会话；如果无法确认持锁会话，注入失败，启动的
+  会话可能仍需等待自身超时，不能把失败记录为成功。锁检查与代理切换
+  不是原子操作，正式长跑前还需解决这一竞态并实测。
 - `switchover-stale`/`switchover-purged` 方向感知：读取代理当前源，
   把「另一侧」做成旧源切过去，期望防护拒绝，随后切回并 resync。
 - `diskfull` 必须先为每个 worker 的 `/data` 配置有容量上限的隔离文件系统，
