@@ -252,7 +252,7 @@ sql_a "CREATE USER IF NOT EXISTS 'repl'@'%' IDENTIFIED BY 'replpass'; GRANT REPL
 docker exec "$SOAK_CONTAINER_PREFIX-src-b" mysql -uroot -proot -e "CHANGE REPLICATION SOURCE TO SOURCE_HOST='src-a',SOURCE_USER='repl',SOURCE_PASSWORD='replpass',SOURCE_AUTO_POSITION=1,GET_SOURCE_PUBLIC_KEY=1; START REPLICA;"
 replica_ready=0
 for i in $(seq 1 60); do
-  if state="$(docker exec "$SOAK_CONTAINER_PREFIX-src-b" mysql -uroot -proot -N -B -e "SHOW REPLICA STATUS\G" 2>/dev/null)" &&
+  if state="$(docker exec "$SOAK_CONTAINER_PREFIX-src-b" mysql -uroot -proot -e "SHOW REPLICA STATUS\G" 2>/dev/null)" &&
     awk '
       $1 ~ /^(Replica|Slave)_IO_Running:$/ { io++; if (NF != 2 || $2 != "Yes") bad=1 }
       $1 ~ /^(Replica|Slave)_SQL_Running:$/ { sql++; if (NF != 2 || $2 != "Yes") bad=1 }

@@ -28,7 +28,10 @@ docker() {
     *"SHOW REPLICA STATUS"*)
       printf 'query\n' >> "$QUERY_LOG"
       [[ "$FAIL_QUERY" != 1 ]] || return 1
-      printf '%s\n' "$REPLICA_STATUS" ;;
+      case " $* " in
+        *" -N "*) printf 'Yes\nYes\n' ;;
+        *) printf '%s\n' "$REPLICA_STATUS" ;;
+      esac ;;
   esac
 }
 """ + script[start:end] + '\nprintf "startup continued\\n"\n'
