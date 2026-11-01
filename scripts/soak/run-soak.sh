@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # input: soak duration, load, fault set, evidence directory, prefix, ports and optional internal forwarder
 # output: a soak evidence bundle or read-only preflight; full H1 is blocked until clock isolation exists
-#         owned background jobs, including the injector and forwarder, stop on exit
+#         owned background jobs stop on exit; evidence loss interrupts the run
 # pos: orchestrator for ADR 0009 §6; load/inject/sample/rotate run concurrently, verdict.py scores at the end
 # note: if this file changes, update this header and scripts/soak/README.md.
 set -euo pipefail
@@ -178,7 +178,7 @@ mkdir -p "$SOAK_WORK"/{snapshots,baseline,logs,restore}
 jq -n --arg prefix "$SOAK_CONTAINER_PREFIX" --arg project "$project" \
   --arg s3 "${SOAK_S3_HTTP:-http://127.0.0.1:${SOAK_S3_PORT:-29001}}" \
   '{prefix: $prefix, project: $project, s3_http: $s3}' >"$SOAK_WORK/topology.json"
-: >"$SOAK_WORK/metrics.tsv"; : >"$SOAK_WORK/health.tsv"; : >"$SOAK_WORK/injections.tsv"
+: >"$SOAK_WORK/metrics.tsv"; : >"$SOAK_WORK/appmetrics.tsv"; : >"$SOAK_WORK/health.tsv"; : >"$SOAK_WORK/injections.tsv"
 : >"$SOAK_WORK/rotations.tsv"; : >"$SOAK_WORK/snapshots.tsv"; : >"$SOAK_WORK/checksums.tsv"
 for f in "${FLIST[@]}"; do printf '%s\t%s\n' "$f" "$FAULT_ROUNDS"; done >"$SOAK_WORK/injection-plan.tsv"
 { for ((i=1; i<=SNAP_N; i++)); do printf 's%s\n' "$i"; done; printf 'latest\nfinal\n'; } >"$SOAK_WORK/snapshot-plan.tsv"
@@ -198,16 +198,22 @@ log() { printf '[soak %s] %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$SOAK_WORK/lo
 TOKEN="${SOAK_API_TOKEN:-soak-token}"
 AUTH=(-H "Authorization: Bearer $TOKEN")
 api() { curl -fsS "${AUTH[@]}" "$API$1"; }
+pause_run() {
+  sleep "$1" &
+  PAUSE_PID=$!
+  wait "$PAUSE_PID"
+  PAUSE_PID=""
+}
 
 cleanup() {
   rc=$?
   trap - EXIT INT TERM
   for pid in $(jobs -pr); do
     case "$pid" in
-      "${LOAD_PID:-}"|"${SAMPLE_PID:-}"|"${ROT_PID:-}"|"${INJECT_PID:-}"|"${FORWARD_PID:-}") kill "$pid" 2>/dev/null || true ;;
+      "${LOAD_PID:-}"|"${SAMPLE_PID:-}"|"${ROT_PID:-}"|"${INJECT_PID:-}"|"${FORWARD_PID:-}"|"${EVIDENCE_WATCH_PID:-}"|"${PAUSE_PID:-}") kill "$pid" 2>/dev/null || true ;;
     esac
   done
-  for pid in "${LOAD_PID:-}" "${SAMPLE_PID:-}" "${ROT_PID:-}" "${INJECT_PID:-}" "${FORWARD_PID:-}"; do
+  for pid in "${LOAD_PID:-}" "${SAMPLE_PID:-}" "${ROT_PID:-}" "${INJECT_PID:-}" "${FORWARD_PID:-}" "${EVIDENCE_WATCH_PID:-}" "${PAUSE_PID:-}"; do
     [[ -z "$pid" ]] || wait "$pid" 2>/dev/null || true
   done
   [[ -z "${LOAD_BIN:-}" ]] || rm -f -- "$LOAD_BIN"
@@ -328,6 +334,7 @@ LOAD_BIN="$(mktemp "${TMPDIR:-/tmp}/binlog-soak-load.XXXXXX")"
 LOAD_START="$(ts)"
 END_TS=$(( LOAD_START + DUR ))
 printf '%s\t%s\n' "$LOAD_START" "$END_TS" >"$SOAK_WORK/run-window.tsv"
+EVIDENCE_MARKER="$(mktemp "$SOAK_WORK/.soak-evidence.XXXXXX")"
 "$LOAD_BIN" -dsn "root:root@tcp($SRC_DSN_HOST:$SRC_DSN_PORT)/soak" \
   -tps "$TPS" -conns "${SOAK_CONNS:-32}" -maxrows 100000 -ddl_every 45s -until "$END_TS" \
   >"$SOAK_WORK/load.log" 2>&1 &
@@ -383,6 +390,45 @@ SAMPLE_PID=$!
   done
 ) &
 ROT_PID=$!
+log "background load_pid=$LOAD_PID sampler_pid=$SAMPLE_PID rotation_pid=$ROT_PID"
+
+ORCHESTRATOR_PID=$$
+(
+  while (( $(ts) < END_TS )); do
+    for path in "$EVIDENCE_MARKER" "$SOAK_WORK/topology.json" "$SOAK_WORK/restore-container.id" \
+      "$SOAK_WORK/run-window.tsv" "$SOAK_WORK/injection-plan.tsv" "$SOAK_WORK/snapshot-plan.tsv" \
+      "$SOAK_WORK/baseline/baseline.sql" "$SOAK_WORK/baseline/gtid.txt" \
+      "$SOAK_WORK/baseline/source-a-uuid.txt" "$SOAK_WORK/baseline/source-b-uuid.txt" \
+      "$SOAK_WORK/baseline/source-b-gtid.txt" "$SOAK_WORK/metrics.tsv" "$SOAK_WORK/appmetrics.tsv" \
+      "$SOAK_WORK/health.tsv" "$SOAK_WORK/injections.tsv" "$SOAK_WORK/rotations.tsv" \
+      "$SOAK_WORK/snapshots.tsv" "$SOAK_WORK/load.log" "$SOAK_WORK/logs/orchestrator.log" \
+      "$ROOT_DIR/scripts/soak/run-soak.sh" "$ROOT_DIR/scripts/soak/inject.sh" \
+      "$ROOT_DIR/scripts/soak/verdict.py"; do
+      if [[ ! -f "$path" ]]; then
+        printf 'evidence or harness file missing during run: %s\n' "$path" >&2
+        kill -TERM "$LOAD_PID" 2>/dev/null || true
+        kill -TERM "$ORCHESTRATOR_PID" 2>/dev/null || true
+        exit 1
+      fi
+    done
+    if [[ ! -d "$SOAK_WORK/snapshots" ]]; then
+      printf 'evidence snapshots directory missing during run\n' >&2
+      kill -TERM "$LOAD_PID" 2>/dev/null || true
+      kill -TERM "$ORCHESTRATOR_PID" 2>/dev/null || true
+      exit 1
+    fi
+    for pid in "$LOAD_PID" "$SAMPLE_PID" "$ROT_PID"; do
+      if ! kill -0 "$pid" 2>/dev/null; then
+        printf 'evidence collection process exited during run: %s\n' "$pid" >&2
+        kill -TERM "$LOAD_PID" 2>/dev/null || true
+        kill -TERM "$ORCHESTRATOR_PID" 2>/dev/null || true
+        exit 1
+      fi
+    done
+    sleep 2
+  done
+) &
+EVIDENCE_WATCH_PID=$!
 
 # ---------- snapshot helper ----------
 snapshot() { # label
@@ -435,7 +481,7 @@ fi
 
 next_fault_idx=0; next_fault_at=0
 log "phase3: run for ${DUR}s; faults=${#FLIST[@]}x$FAULT_ROUNDS gap=${GAP}s snaps=$SNAP_N"
-sleep "${SOAK_WARMUP_SEC:-120}"
+pause_run "${SOAK_WARMUP_SEC:-120}"
 
 while (( $(ts) < END_TS )); do
   if [[ "$FORWARD_INTERNAL" == "1" ]] && ! kill -0 "$FORWARD_PID" 2>/dev/null; then
@@ -452,7 +498,7 @@ while (( $(ts) < END_TS )); do
     st="$(api "/api/tasks/$TASK_ID" | jq -r '.state // "?"' 2>/dev/null || echo '?')"
     h="$(curl -fsS "${AUTH[@]}" -o /dev/null -w '%{http_code}' --max-time 4 "$API/api/health" 2>/dev/null || echo 000)"
     if [[ "$st" != "RUNNING" || "$h" != "200" ]]; then
-      sleep 10
+      pause_run 10
       continue
     fi
     f="${FLIST[$(( next_fault_idx % ${#FLIST[@]} ))]}"
@@ -469,7 +515,7 @@ while (( $(ts) < END_TS )); do
     (( next_fault_idx++ )) || true
     continue
   fi
-  sleep 15
+  pause_run 15
 done
 snapshot "latest" || true
 

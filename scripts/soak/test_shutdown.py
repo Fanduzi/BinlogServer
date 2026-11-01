@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # input: run-soak.sh preflight, scoped endpoints, cleanup and signal traps
-# output: checks isolation, preflight, forwarder lifecycle and process cleanup
+# output: checks isolation, evidence loss, forwarder lifecycle and process cleanup
 # pos: isolated orchestrator safety test; does not start Docker or MySQL
 # note: if this file changes, update this header and scripts/soak/README.md.
 import json
@@ -324,9 +324,24 @@ dc() { printf '%s\\n' "$*" >> "$DC_LOG"; }
             self.assertFalse(any("--volumes" in cmd or "down -v" in cmd for cmd in commands))
 
     def test_running_orchestrator_reaps_load_on_term(self):
+        self.assert_orchestrator_reaps_load("term")
+
+    def test_missing_evidence_interrupts_running_injection(self):
+        for missing in ("directory", "metrics", "snapshot_plan", "baseline", "source", "sampler", "warmup"):
+            with self.subTest(missing=missing):
+                self.assert_orchestrator_reaps_load(missing)
+
+    def assert_orchestrator_reaps_load(self, trigger):
         script = Path(__file__).with_name("run-soak.sh")
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
+            if trigger == "source":
+                source = tmp / "repo" / "scripts" / "soak"
+                source.mkdir(parents=True)
+                (source / "run-soak.sh").write_text(script.read_text())
+                (source / "inject.sh").write_text("# fake injector\n")
+                (source / "verdict.py").write_text("# fake verifier\n")
+                script = source / "run-soak.sh"
             fakebin = tmp / "bin"
             fakebin.mkdir()
             commands = {
@@ -344,6 +359,7 @@ esac
                 "curl": """#!/bin/sh
 case "$*" in
   *"/api/health"*) printf 200 ;;
+  *"/metrics"*) printf 'go_goroutines 10\\nprocess_resident_memory_bytes 100\\nprocess_open_fds 5\\nbinlog_server_upload_failures_total 0\\nbinlog_server_source_switchovers_total 0\\n' ;;
   *) echo '{"id":"1","state":"RUNNING","owner_worker_id":"soak-w1"}' ;;
 esac
 """,
@@ -376,7 +392,7 @@ chmod +x "$3"
                 "SOAK_WORK": str(tmp / "work"),
                 "SOAK_KEEP_UP": "1",
                 "SOAK_DUR_SEC": "600",
-                "SOAK_WARMUP_SEC": "0",
+                "SOAK_WARMUP_SEC": "60" if trigger == "warmup" else "0",
                 "SOAK_FAULT_SET": "smoke",
                 "SOAK_FAULT_ROUNDS": "1",
                 "SOAK_DISKFULL_ISOLATED": "1",
@@ -415,13 +431,18 @@ chmod +x "$3"
                                  "11111111-1111-1111-1111-111111111111:1")
                 start, end = map(int, (tmp / "work" / "run-window.tsv").read_text().split())
                 self.assertEqual(end - start, 600)
-                while not (tmp / "inject.pid").exists():
-                    if proc.poll() is not None or time.monotonic() >= deadline:
-                        log.flush()
-                        log.seek(0)
-                        self.fail(f"injector did not start: {log.read()}")
-                    time.sleep(0.05)
-                inject_pid = int((tmp / "inject.pid").read_text())
+                if trigger != "warmup":
+                    while not (tmp / "inject.pid").exists():
+                        if proc.poll() is not None or time.monotonic() >= deadline:
+                            log.flush()
+                            log.seek(0)
+                            self.fail(f"injector did not start: {log.read()}")
+                        time.sleep(0.05)
+                    inject_pid = int((tmp / "inject.pid").read_text())
+                else:
+                    while "phase3:" not in (tmp / "work" / "logs" / "orchestrator.log").read_text():
+                        self.assertLess(time.monotonic(), deadline, "warmup did not start")
+                        time.sleep(0.05)
                 other_env = env.copy()
                 other_env["SOAK_WORK"] = str(tmp / "other-work")
                 other_env["FAKE_LOAD_PID"] = str(tmp / "other-load.pid")
@@ -443,12 +464,38 @@ chmod +x "$3"
                     except ProcessLookupError:
                         pass
                     other.communicate()
-                proc.send_signal(signal.SIGTERM)
-                self.assertEqual(proc.wait(timeout=10), 143)
+                if trigger == "term":
+                    proc.send_signal(signal.SIGTERM)
+                    self.assertEqual(proc.wait(timeout=10), 143)
+                else:
+                    if trigger == "sampler":
+                        output = (tmp / "work" / "logs" / "orchestrator.log").read_text()
+                        sample_line = next(line for line in output.splitlines() if "sampler_pid=" in line)
+                        sampler_pid = int(sample_line.split("sampler_pid=")[1].split()[0])
+                        os.kill(sampler_pid, signal.SIGTERM)
+                    else:
+                        paths = {
+                            "directory": tmp / "work",
+                            "warmup": tmp / "work",
+                            "metrics": tmp / "work" / "metrics.tsv",
+                            "snapshot_plan": tmp / "work" / "snapshot-plan.tsv",
+                            "baseline": tmp / "work" / "baseline" / "gtid.txt",
+                            "source": tmp / "repo",
+                        }
+                        path = paths[trigger]
+                        path.rename(path.with_name(path.name + ".removed"))
+                    try:
+                        self.assertNotEqual(proc.wait(timeout=8), 0)
+                    except subprocess.TimeoutExpired:
+                        self.fail(f"orchestrator continued after {trigger} disappeared")
+                    log.flush()
+                    log.seek(0)
+                    self.assertIn("evidence", log.read().lower())
                 with self.assertRaises(ProcessLookupError, msg="load survived orchestrator"):
                     os.kill(load_pid, 0)
-                with self.assertRaises(ProcessLookupError, msg="injector survived orchestrator"):
-                    os.kill(inject_pid, 0)
+                if inject_pid is not None:
+                    with self.assertRaises(ProcessLookupError, msg="injector survived orchestrator"):
+                        os.kill(inject_pid, 0)
             finally:
                 for pid in (load_pid, inject_pid):
                     if pid is None:

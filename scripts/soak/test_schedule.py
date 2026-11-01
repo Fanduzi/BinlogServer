@@ -25,6 +25,7 @@ ROOT_DIR=/unused TASK_ID=1 API=http://unused
 AUTH=()
 ts() { echo "$NOW"; }
 sleep() { NOW=$((NOW + $1)); }
+pause_run() { sleep "$1"; }
 api() { echo '{"state":"RUNNING"}'; }
 jq() { cat >/dev/null; echo RUNNING; }
 curl() { if (( NOW < UNHEALTHY_UNTIL )); then printf 503; else printf 200; fi; }
