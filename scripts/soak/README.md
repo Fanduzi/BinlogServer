@@ -135,6 +135,7 @@ SOAK_CONTAINER_PREFIX=isolated SOAK_WORK=/tmp/binlog-soak-isolated \
   即使缺失发生在捕获尾部、滞后量低于诊断阈值，也不能判定无缺口。
   判定器流式解析 mysqlbinlog，对连续 GTID 保存区间和保序事件段，而非每个
   GTID 一个 Python 集合项；碎片化序列仍消耗与实际输入相关的内存。
+  mysqlbinlog 容器禁用网络和镜像拉取，所需镜像必须预先存在本机。
   故障记录可解释缺口来源，但不能豁免缺失事务；已收集的段不会因曾遭故障
   而从回放链中跳过。
 - `gtid_files_parse`：每个采集段必须由 mysqlbinlog 成功解析；错误退出不能

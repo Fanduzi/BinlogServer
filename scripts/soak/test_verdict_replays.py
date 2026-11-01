@@ -96,7 +96,9 @@ class ReplayVerdictTest(unittest.TestCase):
             docker = root / "docker"
             docker.write_text("""#!/bin/sh
 case "$1" in
-  run) printf 'SELECT 1;\\n'; exit "$BINLOG_RC" ;;
+  run) case " $* " in *" --network=none "*) : ;; *) exit 10 ;; esac
+       case " $* " in *" --pull=never "*) : ;; *) exit 11 ;; esac
+       printf 'SELECT 1;\\n'; exit "$BINLOG_RC" ;;
   exec) case " $* " in *" --force "*) exit 9 ;; esac
         test "$3" = "$EXPECTED_RESTORE" || exit 8
         cat >/dev/null; exit "$MYSQL_RC" ;;

@@ -249,7 +249,7 @@ def rpath(host_path):
 
 
 def mysqlbinlog(args):
-    return ("docker run --rm -v '%s:/replay:ro' --entrypoint mysqlbinlog %s %s"
+    return ("docker run --rm --pull=never --network=none -v '%s:/replay:ro' --entrypoint mysqlbinlog %s %s"
             % (BINDIR, BINLOG_IMAGE, args))
 
 
@@ -277,7 +277,7 @@ def file_gtids(path):
     timestamp for cross-uuid chain ordering."""
     out = GtidEvents()
     ts = ""
-    args = ["docker", "run", "--rm", "-v", f"{BINDIR}:/replay:ro",
+    args = ["docker", "run", "--rm", "--pull=never", "--network=none", "-v", f"{BINDIR}:/replay:ro",
             "--entrypoint", "mysqlbinlog", BINLOG_IMAGE, "--verbose", rpath(path)]
     try:
         with tempfile.TemporaryFile() as stderr:
@@ -509,7 +509,7 @@ def verify_gtid_chain():
 
 # ---------- replay into restore instance, cumulative over snapshot points ----------
 def replay_segment(path, target_raw):
-    decoder = ["docker", "run", "--rm", "-v", f"{BINDIR}:/replay:ro",
+    decoder = ["docker", "run", "--rm", "--pull=never", "--network=none", "-v", f"{BINDIR}:/replay:ro",
                "--entrypoint", "mysqlbinlog", BINLOG_IMAGE, "--disable-log-bin"]
     if target_raw:
         decoder.append("--include-gtids=" + target_raw)

@@ -64,8 +64,10 @@ class GTIDVerdictTest(unittest.TestCase):
                   f"#240101 12:34:56\nSET GTID_NEXT='{UUID}:1';\n"
                   f"SET GTID_NEXT='{UUID}:2';\nSET GTID_NEXT='{UUID}:2';\n")
         module.sh = lambda *args, **kwargs: SimpleNamespace(stdout=output, returncode=0)
-        with patch.object(module.subprocess, "Popen", return_value=FakeBinlogProcess(output)):
+        with patch.object(module.subprocess, "Popen", return_value=FakeBinlogProcess(output)) as popen:
             events, timestamp = module.file_gtids("/unused/binlog/bin.1")
+        self.assertIn("--network=none", popen.call_args.args[0])
+        self.assertIn("--pull=never", popen.call_args.args[0])
         self.assertEqual(events.runs, [(UUID, 1, 2), (UUID, 2, 2)])
         self.assertEqual(timestamp, "240101123456")
         previous = module.file_prev_gtids("/unused/binlog/bin.1")
