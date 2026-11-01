@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# input: a $SOAK_WORK bundle from run-soak.sh (run window, tsv samples, injection and snapshot plans, snapshots/, baseline/, load.log)
+# input: a $SOAK_WORK bundle, recorded topology and restore ID, matching prefix and endpoint env
 # output: verdict.json (or a unique rerun verdict) + human report; exit 1 on failed checks
 # pos: independent H1 verifier — reads s3mock objects + worker disk + source/meta
 #      MySQL + mysqlbinlog, never BinlogServer's own window/coverage answers
@@ -20,6 +20,9 @@ import xml.etree.ElementTree as ET
 from gtid_intervals import GtidEvents, Intervals
 
 WORK = sys.argv[1]
+PREFIX = os.environ.get("SOAK_CONTAINER_PREFIX", "soak")
+if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,39}", PREFIX):
+    raise SystemExit("invalid SOAK_CONTAINER_PREFIX")
 MINIO_BUCKET = "binlog-soak"
 PROFILE = os.environ.get("SOAK_VERDICT_PROFILE", "h1")
 H1_REQUIRED_FAULTS = frozenset({
@@ -170,7 +173,7 @@ def collect_files():
     # open file(s) still on the owner worker disk — docker cp also works on an
     # exited container; docker exec does not, and a killed worker is exactly
     # where the most interesting un-uploaded tail sits.
-    for w in ("soak-w1", "soak-w2"):
+    for w in (f"{PREFIX}-w1", f"{PREFIX}-w2"):
         wdst = os.path.join(dst, "workers", w)
         os.makedirs(wdst, exist_ok=True)
         try:
@@ -417,8 +420,8 @@ def verify_gtid_chain():
     check("gtid_no_overlap", dupes == 0,
           f"{dupes} duplicated GTIDs within one dir ({relayed} legit relayed cross-dir)")
 
-    exec_a = gtid_or_empty(sql("soak-src-a", "SELECT @@GLOBAL.GTID_EXECUTED"))
-    exec_b = gtid_or_empty(sql("soak-src-b", "SELECT @@GLOBAL.GTID_EXECUTED"))
+    exec_a = gtid_or_empty(sql(f"{PREFIX}-src-a", "SELECT @@GLOBAL.GTID_EXECUTED"))
+    exec_b = gtid_or_empty(sql(f"{PREFIX}-src-b", "SELECT @@GLOBAL.GTID_EXECUTED"))
     try:
         with open(os.path.join(WORK, "baseline/gtid.txt")) as fh:
             baseline = gtid_set(fh.read())
@@ -446,8 +449,8 @@ def verify_gtid_chain():
     else:
         baseline[uuid_b] |= initial_b.get(uuid_b, Intervals())
         check("initial_source_gtids", True, "source UUIDs and initial replica GTIDs recorded")
-    live_a = sql("soak-src-a", "SELECT @@GLOBAL.SERVER_UUID").strip().lower()
-    live_b = sql("soak-src-b", "SELECT @@GLOBAL.SERVER_UUID").strip().lower()
+    live_a = sql(f"{PREFIX}-src-a", "SELECT @@GLOBAL.SERVER_UUID").strip().lower()
+    live_b = sql(f"{PREFIX}-src-b", "SELECT @@GLOBAL.SERVER_UUID").strip().lower()
     identity_ok = bool(uuid_a and uuid_b and uuid_a != uuid_b
                        and live_a == uuid_a and live_b == uuid_b)
     check("source_identity", identity_ok,
@@ -511,7 +514,7 @@ def replay_segment(path, target_raw):
     if target_raw:
         decoder.append("--include-gtids=" + target_raw)
     decoder.append(rpath(path))
-    restore = ["docker", "exec", "-i", "soak-restore", "mysql", "-uroot", "-proot", "--binary-mode"]
+    restore = ["docker", "exec", "-i", f"{PREFIX}-restore", "mysql", "-uroot", "-proot", "--binary-mode"]
     try:
         with tempfile.TemporaryFile() as decoder_error, tempfile.TemporaryFile() as restore_output:
             with subprocess.Popen(decoder, stdout=subprocess.PIPE, stderr=decoder_error) as source:
@@ -537,14 +540,14 @@ def replay_segment(path, target_raw):
 def replay_point(files_ordered, target_gtids, label, target_raw="", explained=None):
     """Replay files until restore's executed covers target_gtids; returns checksum.
     target_raw is the snapshot GTID set string for mysqlbinlog --include-gtids."""
-    if sql("soak-restore", "DROP DATABASE IF EXISTS soak; CREATE DATABASE soak;", failure=None) is None:
+    if sql(f"{PREFIX}-restore", "DROP DATABASE IF EXISTS soak; CREATE DATABASE soak;", failure=None) is None:
         return None, "restore database reset failed"
-    reset = sh("docker exec soak-restore mysql -uroot -proot -e 'RESET MASTER;'")
+    reset = sh(f"docker exec {PREFIX}-restore mysql -uroot -proot -e 'RESET MASTER;'")
     if reset.returncode:
         return None, "restore GTID reset failed"
     with open(os.path.join(WORK, "baseline/baseline.sql")) as fh:
         baseline = fh.read()
-    p = sh("docker exec -i soak-restore mysql -uroot -proot", input=baseline)
+    p = sh(f"docker exec -i {PREFIX}-restore mysql -uroot -proot", input=baseline)
     if p.returncode != 0:
         return None, "baseline load failed: " + p.stderr[:200]
     # harness-owned schema stubs: a deliberately lost segment may carry the
@@ -552,9 +555,9 @@ def replay_point(files_ordered, target_gtids, label, target_raw="", explained=No
     # the missing set stays exactly the lost segment's GTIDs.
     stub = ("CREATE TABLE IF NOT EXISTS soak.t (id BIGINT PRIMARY KEY AUTO_INCREMENT, v VARCHAR(200), u BIGINT, KEY(u)) ENGINE=InnoDB;"
             + "".join(f"CREATE TABLE IF NOT EXISTS soak.ddl_{i} (id INT PRIMARY KEY);" for i in range(8)))
-    if sh("docker exec -i soak-restore mysql -uroot -proot", input=stub).returncode:
+    if sh(f"docker exec -i {PREFIX}-restore mysql -uroot -proot", input=stub).returncode:
         return None, "restore schema setup failed"
-    initial_gtids = sql("soak-restore", "SELECT @@GLOBAL.GTID_EXECUTED", failure=None)
+    initial_gtids = sql(f"{PREFIX}-restore", "SELECT @@GLOBAL.GTID_EXECUTED", failure=None)
     if initial_gtids is None:
         return None, "restore GTID query failed"
     got = gtid_set(initial_gtids)
@@ -574,7 +577,7 @@ def replay_point(files_ordered, target_gtids, label, target_raw="", explained=No
         with open(ep, "x") as fh:
             fh.write(detail)
         applied += 1
-        current_gtids = sql("soak-restore", "SELECT @@GLOBAL.GTID_EXECUTED", failure=None)
+        current_gtids = sql(f"{PREFIX}-restore", "SELECT @@GLOBAL.GTID_EXECUTED", failure=None)
         if current_gtids is None:
             return None, "restore GTID query failed"
         got = gtid_set(current_gtids)
@@ -582,7 +585,7 @@ def replay_point(files_ordered, target_gtids, label, target_raw="", explained=No
     covered = not any(missing.values())
     unexpl = {u: s - (explained or {}).get(u, Intervals()) for u, s in missing.items()}
     unexpl = {u: s for u, s in unexpl.items() if s}
-    chk = sql("soak-restore", "CHECKSUM TABLE soak.t")
+    chk = sql(f"{PREFIX}-restore", "CHECKSUM TABLE soak.t")
     chk_val = chk.split()[-1] if chk else ""
     return {"files": applied, "covered": covered, "lossy": not unexpl,
             "checksum": chk_val,
@@ -729,8 +732,8 @@ def verify_injections():
     except (OSError, ValueError, AttributeError) as err:
         check("injection_findings", False, f"missing task identity: {err}")
         return
-    rows = sql("soak-meta", "SELECT task_id,kind,subject,UNIX_TIMESTAMP(first_seen),COALESCE(UNIX_TIMESTAMP(resolved_at),0) FROM soak_meta.task_findings", "-N -B", failure=None)
-    events = sql("soak-meta", "SELECT task_id,event_type,message,UNIX_TIMESTAMP(event_time) FROM soak_meta.task_events WHERE event_type IN ('FINDING_REPORTED','FINDING_RESOLVED','SOURCE_SWITCHOVER','TASK_START_DISPATCHED','TASK_START_REQUESTED','STARTED','RUNNING','TASK_RUNNER_ERROR','TASK_RETRYING','TASK_FAILED','TASK_LEASE_DEGRADED','TASK_LEASE_LOST','TASK_RUNNING')", "-N -B", failure=None)
+    rows = sql(f"{PREFIX}-meta", "SELECT task_id,kind,subject,UNIX_TIMESTAMP(first_seen),COALESCE(UNIX_TIMESTAMP(resolved_at),0) FROM soak_meta.task_findings", "-N -B", failure=None)
+    events = sql(f"{PREFIX}-meta", "SELECT task_id,event_type,message,UNIX_TIMESTAMP(event_time) FROM soak_meta.task_events WHERE event_type IN ('FINDING_REPORTED','FINDING_RESOLVED','SOURCE_SWITCHOVER','TASK_START_DISPATCHED','TASK_START_REQUESTED','STARTED','RUNNING','TASK_RUNNER_ERROR','TASK_RETRYING','TASK_FAILED','TASK_LEASE_DEGRADED','TASK_LEASE_LOST','TASK_RUNNING')", "-N -B", failure=None)
     if rows is None or events is None:
         check("injection_findings", False, "cannot read metadata findings or events")
         return
@@ -964,17 +967,41 @@ def verify_acceptance_scope():
           "source latency and retention-bounded disk usage are not independently verified")
 
 
+def verify_topology():
+    try:
+        with open(os.path.join(WORK, "topology.json")) as fh:
+            topology = json.load(fh)
+        expected = {"prefix": PREFIX, "project": os.environ.get("COMPOSE_PROJECT_NAME", f"binlog-{PREFIX}"),
+                    "s3_http": S3_HTTP}
+        if topology != expected:
+            raise ValueError("topology does not match the recorded run")
+        with open(os.path.join(WORK, "restore-container.id")) as fh:
+            restore_id = fh.read().strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", restore_id):
+            raise ValueError("invalid recorded restore container ID")
+        result = subprocess.run(["docker", "inspect", "-f", "{{.Id}}", f"{PREFIX}-restore"],
+                                capture_output=True, text=True)
+        if result.returncode or result.stdout.strip().lower() != restore_id:
+            raise ValueError("restore container does not match recorded run")
+    except (OSError, ValueError, TypeError) as err:
+        check("topology_identity", False, str(err))
+        return False
+    check("topology_identity", True, "recorded topology and restore container match")
+    return True
+
+
 def main():
     check("profile", PROFILE in ("h1", "smoke"), f"profile={PROFILE}")
-    base = os.path.join(WORK, "baseline/gtid.txt")
-    check("baseline_present", os.path.exists(base) and os.path.getsize(base) > 10, "")
-    ordered, explained = verify_gtid_chain()
-    verify_replays(ordered, explained)
-    verify_injections()
-    verify_health()
-    verify_resources()
-    verify_load_rotate()
-    verify_acceptance_scope()
+    if verify_topology():
+        base = os.path.join(WORK, "baseline/gtid.txt")
+        check("baseline_present", os.path.exists(base) and os.path.getsize(base) > 10, "")
+        ordered, explained = verify_gtid_chain()
+        verify_replays(ordered, explained)
+        verify_injections()
+        verify_health()
+        verify_resources()
+        verify_load_rotate()
+        verify_acceptance_scope()
     passed = all(c["ok"] for c in checks)
     verdict = {"generated_at": int(time.time()), "profile": PROFILE,
                "h1_eligible": PROFILE == "h1" and passed, "checks": checks, "ok": passed}

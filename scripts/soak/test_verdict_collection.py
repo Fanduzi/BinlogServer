@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-# input: verdict.py, archived objects and simulated worker disk copies
-# output: checks collection preserves prior evidence and fails on incomplete copies
+# input: verdict.py, archived objects and simulated scoped worker disk copies
+# output: checks collection targets the right workers, preserves evidence and fails on incomplete copies
 # pos: offline regression for independent binlog evidence collection
 # note: if this file changes, update this header and scripts/soak/README.md.
 import importlib.util
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -94,6 +95,21 @@ class CollectionVerdictTest(unittest.TestCase):
                     result = subprocess.CompletedProcess(["curl"], 0, stdout=text)
                     with patch.object(module.subprocess, "run", return_value=result):
                         self.assertEqual(module.s3_keys(), expected)
+
+    def test_collection_uses_the_named_workers(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.dict(os.environ, {"SOAK_CONTAINER_PREFIX": "isolated"}):
+            root = Path(directory)
+            module = self.module(root)
+            module.s3_keys = lambda: []
+            calls = []
+            def run(args, **kwargs):
+                calls.append(args)
+                return subprocess.CompletedProcess(args, 0)
+            with patch.object(module.subprocess, "run", side_effect=run):
+                module.collect_files()
+            self.assertEqual([args[2] for args in calls if args[:2] == ["docker", "cp"]],
+                             ["isolated-w1:/data/.", "isolated-w2:/data/."])
 
 
 if __name__ == "__main__":

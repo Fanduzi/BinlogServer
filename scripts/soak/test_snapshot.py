@@ -46,6 +46,7 @@ test "$(cat "$SOAK_WORK/snapshots/s1/locked.txt")" = sentinel
 """
             env = os.environ.copy()
             env["SOAK_WORK"] = str(root)
+            env["SOAK_CONTAINER_PREFIX"] = "soak"
             result = subprocess.run(["bash", "-c", shell], env=env, capture_output=True, text=True, timeout=5)
             self.assertEqual(result.returncode, 0, result.stderr)
             copies = list((root / "snapshots" / "s1").glob("wfiles.*/worker.bin"))

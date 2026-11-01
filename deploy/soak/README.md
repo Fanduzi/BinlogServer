@@ -26,6 +26,9 @@
 - worker 健康口 8081/8082（宿主 18081/18082）暴露 `/metrics`
   （go_goroutines/process_*），是 H1 资源证据源。
 - worker 不授予 `SYS_TIME`；单 worker 时钟故障尚无隔离原语，full 档被阻止。
+- `SOAK_CONTAINER_PREFIX` 为每个容器及 worker ID 指定独立前缀，默认 `soak`；
+  非默认前缀使用 `binlog-<前缀>` Compose 项目。宿主端口只绑定 `127.0.0.1`，
+  每个隔离项目须配置独立端口和独立数据卷，不能复用旧实例。
 - API 走 `Authorization: Bearer`（compose 内 `soak-token`）；healthz 公开。
 
 ## 依赖

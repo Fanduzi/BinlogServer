@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-# input: verdict.py and synthetic injection plans and recorded fault windows
-# output: checks that missing or malformed planned injections fail the verdict
-# pos: offline regression for the soak injection completeness gate
+# input: verdict.py, topology identity, injection plans and recorded fault windows
+# output: checks invalid topology or missing and malformed injections fail the verdict
+# pos: offline regression for the soak scope and injection completeness gates
 # note: if this file changes, update this header and scripts/soak/README.md.
 import importlib.util
 import json
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -179,7 +180,8 @@ class InjectionVerdictTest(unittest.TestCase):
             with patch.multiple(module, verify_gtid_chain=lambda: ([], {}),
                                 verify_replays=lambda *args: None,
                                 verify_injections=lambda: None, verify_health=lambda: None,
-                                verify_resources=lambda: None, verify_load_rotate=lambda: None):
+                                verify_resources=lambda: None, verify_load_rotate=lambda: None,
+                                verify_topology=lambda: True):
                 with self.assertRaises(SystemExit) as result:
                     module.main()
             self.assertEqual(result.exception.code, 0)
@@ -191,13 +193,64 @@ class InjectionVerdictTest(unittest.TestCase):
             with patch.multiple(module, verify_gtid_chain=lambda: ([], {}),
                                 verify_replays=lambda *args: None,
                                 verify_injections=lambda: None, verify_health=lambda: None,
-                                verify_resources=lambda: None, verify_load_rotate=lambda: None):
+                                verify_resources=lambda: None, verify_load_rotate=lambda: None,
+                                verify_topology=lambda: True):
                 with self.assertRaises(SystemExit):
                     module.main()
             self.assertEqual((root / "verdict.json").read_bytes(), original)
             reruns = list(root.glob("verdict-*.json"))
             self.assertEqual(len(reruns), 1)
             self.assertFalse(json.loads(reruns[0].read_text())["h1_eligible"])
+
+    def test_verdict_refuses_mismatched_restore_before_replay(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "topology.json").write_text(json.dumps({
+                "prefix": "soak", "project": "binlog-soak",
+                "s3_http": "http://127.0.0.1:29001",
+            }))
+            (root / "restore-container.id").write_text("a" * 64 + "\n")
+            spec = importlib.util.spec_from_file_location(
+                "soak_verdict", Path(__file__).with_name("verdict.py")
+            )
+            module = importlib.util.module_from_spec(spec)
+            with patch.object(sys, "argv", ["verdict.py", str(root)]):
+                spec.loader.exec_module(module)
+            result = SimpleNamespace(returncode=0, stdout="b" * 64 + "\n", stderr="")
+            with patch.object(module.subprocess, "run", return_value=result), \
+                    patch.object(module, "verify_replays", side_effect=AssertionError("unsafe replay")):
+                with self.assertRaises(SystemExit) as exited:
+                    module.main()
+            self.assertNotEqual(exited.exception.code, 0)
+            report = json.loads((root / "verdict.json").read_text())
+            self.assertFalse(report["ok"])
+            self.assertFalse(next(c for c in report["checks"] if c["name"] == "topology_identity")["ok"])
+
+    def test_recorded_topology_and_restore_identity_must_match(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            topology = {"prefix": "soak", "project": "binlog-soak",
+                        "s3_http": "http://127.0.0.1:29001"}
+            (root / "topology.json").write_text(json.dumps(topology))
+            (root / "restore-container.id").write_text("a" * 64 + "\n")
+            spec = importlib.util.spec_from_file_location(
+                "soak_verdict", Path(__file__).with_name("verdict.py")
+            )
+            module = importlib.util.module_from_spec(spec)
+            with patch.object(sys, "argv", ["verdict.py", str(root)]):
+                spec.loader.exec_module(module)
+            good = SimpleNamespace(returncode=0, stdout="a" * 64 + "\n", stderr="")
+            with patch.object(module.subprocess, "run", return_value=good) as inspect:
+                self.assertTrue(module.verify_topology())
+                inspect.assert_called_once_with(
+                    ["docker", "inspect", "-f", "{{.Id}}", "soak-restore"],
+                    capture_output=True, text=True,
+                )
+            topology["project"] = "other-project"
+            (root / "topology.json").write_text(json.dumps(topology))
+            with patch.object(module.subprocess, "run") as inspect:
+                self.assertFalse(module.verify_topology())
+                inspect.assert_not_called()
 
 
 if __name__ == "__main__":

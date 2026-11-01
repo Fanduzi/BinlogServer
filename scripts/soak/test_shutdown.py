@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-# input: run-soak.sh cleanup and signal traps
-# output: regression checks for orphaned load, sampler, rotator and injector jobs on exit
-# pos: isolated orchestrator shutdown test; does not start Docker or MySQL
+# input: run-soak.sh preflight, scoped endpoints, cleanup and signal traps
+# output: regression checks for isolation, preflight and process cleanup
+# pos: isolated orchestrator safety test; does not start Docker or MySQL
 # note: if this file changes, update this header and scripts/soak/README.md.
+import json
 import os
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import tempfile
 import time
@@ -13,6 +15,160 @@ import unittest
 
 
 class ShutdownTest(unittest.TestCase):
+    def test_isolated_compose_config_must_match_names_and_ports(self):
+        keys = ("SOAK_SRC_A_PORT", "SOAK_SRC_B_PORT", "SOAK_S3_PORT", "SOAK_PROXY_CTRL_PORT",
+                "SOAK_PROXY_SRC_PORT", "SOAK_API_PORT", "SOAK_W1_HEALTH_PORT", "SOAK_W2_HEALTH_PORT")
+        sockets = [socket.socket() for _ in keys]
+        try:
+            for sock in sockets:
+                sock.bind(("127.0.0.1", 0))
+            ports = dict(zip(keys, (str(sock.getsockname()[1]) for sock in sockets)))
+        finally:
+            for sock in sockets:
+                sock.close()
+        names = ("src-a", "src-b", "meta", "s3mock", "http503", "proxy", "cp", "w1", "w2", "restore")
+        services = {name: {"container_name": "isolated-" + name} for name in names}
+        for worker in ("w1", "w2"):
+            services[worker]["environment"] = {"BINLOG_SERVER_CLUSTER_WORKER_ID": "isolated-" + worker}
+        for name, target, key in (
+            ("src-a", 3306, keys[0]), ("src-b", 3306, keys[1]), ("s3mock", 9090, keys[2]),
+            ("proxy", 9999, keys[3]), ("proxy", 23306, keys[4]), ("cp", 8080, keys[5]),
+            ("w1", 8081, keys[6]), ("w2", 8081, keys[7]),
+        ):
+            services[name].setdefault("ports", []).append(
+                {"target": target, "published": ports[key], "host_ip": "127.0.0.1", "protocol": "tcp"}
+            )
+        config = {"name": "binlog-isolated", "volumes": {}, "services": services}
+        script = Path(__file__).with_name("run-soak.sh")
+        for mode in ("valid", "foreign_name", "wrong_port", "public_port"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                fakebin = root / "bin"
+                fakebin.mkdir()
+                docker = fakebin / "docker"
+                docker.write_text("""#!/bin/sh
+case "$*" in
+  *"config --format json") printf '%s\\n' "$FAKE_CONFIG" ;;
+  "volume ls --format {{.Name}}"|"ps -a --format {{.Names}}"|"ps -aq --filter "*)
+    exit 0 ;;
+  *) echo "$*" >> "$FAKE_MUTATIONS"; exit 55 ;;
+esac
+""")
+                docker.chmod(0o755)
+                current = json.loads(json.dumps(config))
+                if mode == "foreign_name":
+                    current["services"]["w1"]["container_name"] = "soak-w1"
+                elif mode == "wrong_port":
+                    current["services"]["cp"]["ports"][0]["published"] = "18080"
+                elif mode == "public_port":
+                    current["services"]["cp"]["ports"][0]["host_ip"] = "0.0.0.0"
+                env = os.environ.copy()
+                env.update(ports)
+                env.update({
+                    "PATH": str(fakebin) + os.pathsep + env["PATH"],
+                    "FAKE_CONFIG": json.dumps(current), "FAKE_MUTATIONS": str(root / "mutations"),
+                    "SOAK_WORK": str(root / "work"), "SOAK_CONTAINER_PREFIX": "isolated",
+                    "SOAK_FAULT_SET": "smoke", "SOAK_DISKFULL_ISOLATED": "1",
+                    "SOAK_PREFLIGHT_ONLY": "1",
+                })
+                result = subprocess.run(["bash", str(script)], env=env,
+                                        capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode == 0, mode == "valid", result.stderr)
+                self.assertFalse((root / "mutations").exists())
+                self.assertFalse((root / "work").exists())
+
+    def test_preflight_only_does_not_start_or_create_evidence(self):
+        script = Path(__file__).with_name("run-soak.sh")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fakebin = root / "bin"
+            fakebin.mkdir()
+            docker = fakebin / "docker"
+            docker.write_text("""#!/bin/sh
+case "$*" in
+  *"config --format json") printf '{"name":"test-%s","volumes":{},"services":{}}\\n' "$FAKE_ID" ;;
+  "volume ls --format {{.Name}}"|"ps -a --format {{.Names}}"|"ps -aq --filter "*)
+    exit 0 ;;
+  *) echo "$*" >> "$FAKE_MUTATIONS"; exit 55 ;;
+esac
+""")
+            docker.chmod(0o755)
+            env = os.environ.copy()
+            env.update({
+                "PATH": str(fakebin) + os.pathsep + env["PATH"],
+                "FAKE_ID": root.name.lower(), "FAKE_MUTATIONS": str(root / "mutations"),
+                "SOAK_WORK": str(root / "work"), "SOAK_PREFLIGHT_ONLY": "1",
+                "SOAK_FAULT_SET": "smoke", "SOAK_DISKFULL_ISOLATED": "1",
+            })
+            result = subprocess.run(["bash", str(script)], env=env,
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("disk isolation not yet verified", result.stdout)
+            self.assertFalse((root / "mutations").exists())
+            self.assertFalse((root / "work").exists())
+
+    def test_isolated_project_rejects_an_occupied_port(self):
+        script = Path(__file__).with_name("run-soak.sh")
+        with tempfile.TemporaryDirectory() as directory, socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            port = listener.getsockname()[1]
+            others = [str(i) for i in range(34000, 34008) if i != port][:7]
+            root = Path(directory)
+            env = os.environ.copy()
+            env.update({
+                "SOAK_CONTAINER_PREFIX": "isolated", "SOAK_WORK": str(root / "work"),
+                "SOAK_FAULT_SET": "smoke", "SOAK_DISKFULL_ISOLATED": "1",
+                "SOAK_SRC_A_PORT": str(port), "SOAK_SRC_B_PORT": others[0],
+                "SOAK_S3_PORT": others[1], "SOAK_PROXY_CTRL_PORT": others[2],
+                "SOAK_PROXY_SRC_PORT": others[3], "SOAK_API_PORT": others[4],
+                "SOAK_W1_HEALTH_PORT": others[5], "SOAK_W2_HEALTH_PORT": others[6],
+            })
+            result = subprocess.run(["bash", str(script)], env=env,
+                                    capture_output=True, text=True, timeout=5)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(f"port {port} is unavailable", result.stderr)
+            self.assertFalse((root / "work").exists())
+
+    def test_isolated_project_rejects_foreign_endpoints_before_docker(self):
+        script = Path(__file__).with_name("run-soak.sh")
+        ports = {
+            "SOAK_SRC_A_PORT": "34306", "SOAK_SRC_B_PORT": "34307",
+            "SOAK_S3_PORT": "30001", "SOAK_PROXY_CTRL_PORT": "30999",
+            "SOAK_PROXY_SRC_PORT": "34316", "SOAK_API_PORT": "19080",
+            "SOAK_W1_HEALTH_PORT": "19081", "SOAK_W2_HEALTH_PORT": "19082",
+        }
+        for change in ({"SOAK_API_PORT": ""}, {"SOAK_API_PORT": "34306"},
+                       {"COMPOSE_PROJECT_NAME": "binlog-soak"},
+                       {"SOAK_API": "http://127.0.0.1:18080"},
+                       {"SOAK_PROXY_CTRL": "http://127.0.0.1:29999"},
+                       {"SOAK_S3_HTTP": "http://127.0.0.1:29001"},
+                       {"SOAK_SRC_DSN_HOST": "external.example"},
+                       {"SOAK_W1_METRICS": "http://127.0.0.1:18081"}):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                fakebin = root / "bin"
+                fakebin.mkdir()
+                docker = fakebin / "docker"
+                docker.write_text('#!/bin/sh\necho called > "$FAKE_DOCKER_MARKER"\nexit 99\n')
+                docker.chmod(0o755)
+                env = os.environ.copy()
+                env.update(ports)
+                env.update({
+                    "PATH": str(fakebin) + os.pathsep + env["PATH"],
+                    "FAKE_DOCKER_MARKER": str(root / "called"),
+                    "SOAK_WORK": str(root / "work"),
+                    "SOAK_CONTAINER_PREFIX": "isolated",
+                    "SOAK_FAULT_SET": "smoke",
+                    "SOAK_DISKFULL_ISOLATED": "1",
+                })
+                env.update(change)
+                result = subprocess.run(["bash", str(script)], env=env,
+                                        capture_output=True, text=True, timeout=5)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse((root / "called").exists())
+                self.assertFalse((root / "work").exists())
+
     def test_existing_compose_resources_are_not_touched(self):
         script = Path(__file__).with_name("run-soak.sh")
         for mode in ("volume", "container", "project", "unavailable"):
@@ -157,6 +313,7 @@ case "$*" in
   *"config --format json") printf '{"name":"%s","volumes":{},"services":{}}\\n' "$FAKE_PROJECT" ;;
   *mysqldump*) echo "GTID_PURGED='test-uuid:1';" ;;
   *"SHOW REPLICA STATUS"*) echo "Slave_IO_Running: Yes" ;;
+  *"inspect -f"*"soak-restore"*) printf '%064d\\n' 1 ;;
   *"soak-src-a"*"SELECT @@GLOBAL.SERVER_UUID"*) echo "11111111-1111-1111-1111-111111111111" ;;
   *"soak-src-b"*"SELECT @@GLOBAL.SERVER_UUID"*) echo "22222222-2222-2222-2222-222222222222" ;;
   *"SELECT @@GLOBAL.GTID_EXECUTED"*) echo "11111111-1111-1111-1111-111111111111:1" ;;

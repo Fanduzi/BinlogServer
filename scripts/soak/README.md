@@ -48,6 +48,14 @@ SOAK_DISKFULL_ISOLATED=1 SOAK_VERDICT_PROFILE=smoke \
   SOAK_FAULT_SET=smoke SOAK_FAULT_ROUNDS=1 SOAK_FAULT_DUR_SEC=10 \
   SOAK_INJECT_GAP_SEC=5 SOAK_SNAPSHOTS=2 SOAK_WARMUP_SEC=30 \
   SOAK_SETTLE_SEC=30 bash scripts/soak/run-soak.sh
+
+# 与旧栈并存的只读预检；端口须事先按本机情况选择
+SOAK_CONTAINER_PREFIX=isolated SOAK_WORK=/tmp/binlog-soak-isolated \
+  SOAK_SRC_A_PORT=34306 SOAK_SRC_B_PORT=34307 SOAK_S3_PORT=30001 \
+  SOAK_PROXY_CTRL_PORT=30999 SOAK_PROXY_SRC_PORT=34316 SOAK_API_PORT=19080 \
+  SOAK_W1_HEALTH_PORT=19081 SOAK_W2_HEALTH_PORT=19082 \
+  SOAK_FAULT_SET=smoke SOAK_DISKFULL_ISOLATED=1 SOAK_PREFLIGHT_ONLY=1 \
+  bash scripts/soak/run-soak.sh
 ```
 
 关键 env：`SOAK_DUR_SEC`（86400）、`SOAK_MIN_DUR_SEC`（86400）、
@@ -57,6 +65,14 @@ SOAK_DISKFULL_ISOLATED=1 SOAK_VERDICT_PROFILE=smoke \
 `SOAK_OBJECT_WAIT_SEC`（1800，等待对象 finding 的上限）、
 `SOAK_VERDICT_PROFILE`（默认 `h1`，冒烟须显式设为 `smoke`）、
 `SOAK_WORK`（证据目录，默认 `tmp/soak`）、`SOAK_KEEP_UP=1`（跑完不拆栈）。
+`SOAK_CONTAINER_PREFIX` 默认为 `soak`；使用其他前缀时，Compose 项目固定
+为 `binlog-<前缀>`，须显式设置互不相同且未被占用的 `SOAK_SRC_A_PORT`、
+`SOAK_SRC_B_PORT`、`SOAK_S3_PORT`、`SOAK_PROXY_CTRL_PORT`、
+`SOAK_PROXY_SRC_PORT`、`SOAK_API_PORT`、`SOAK_W1_HEALTH_PORT` 和
+`SOAK_W2_HEALTH_PORT`。控制 API、代理、对象存储、负载和 worker 指标
+只能连接这些本机端口；配置不一致时在启动前拒绝。
+`SOAK_PREFLIGHT_ONLY=1` 只检查已有资源、端口和 Compose 配置，不启动拓扑；
+它不验证磁盘隔离，检查通过也不代表可以进行满盘注入。
 为防止覆盖证据，`SOAK_WORK` 必须不存在或为空；不合法的故障集或轮数在启动前拒绝。
 启动前还会检查 Compose 项目、容器名和声明的卷，发现已有资源则拒绝复用，
 不停止容器或删除数据；Docker 状态无法读取时同样拒绝启动。
@@ -131,6 +147,9 @@ SOAK_DISKFULL_ISOLATED=1 SOAK_VERDICT_PROFILE=smoke \
 - `binlog_collection`：每次采集写入新的唯一目录，不覆盖先前证据；
   列表被截断、对象下载或 worker 复制失败、路径不安全或同名副本字节不同均失败。
   对象列表分页尚未实现，超过单页时拒绝判定而非忽略后续对象。
+- `topology_identity`：启动时记录前缀、Compose 项目、对象端点和专用
+  restore 容器 ID；判定前必须与当前配置及容器 ID 一致，否则不执行回放。
+  历史证据缺少这些记录时拒绝判定。重新判定须沿用本次的前缀、项目和端口。
 - `replay_checksums`：快照在源上 FTWRL 下同点取 `gtid_executed`+
   `CHECKSUM`；回放用 `mysqlbinlog --include-gtids=<快照集>` 精确到快照
   点（快照后提交的事务不会越界应用）；文件顺序按**末事件时间**排

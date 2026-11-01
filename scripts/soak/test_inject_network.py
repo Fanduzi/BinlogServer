@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# input: source network faults and simulated Docker/proxy commands
-# output: checks faults target the currently active source in either direction
-# pos: offline regression for repeated network fault rounds
+# input: source network and worker faults with simulated Docker/proxy commands
+# output: checks faults target the current source and correct isolated project
+# pos: offline regression for repeated faults and project scoping
 # note: if this file changes, update this header and scripts/soak/README.md.
 import os
 from pathlib import Path
@@ -11,7 +11,7 @@ import unittest
 
 
 class NetworkInjectionTest(unittest.TestCase):
-    def inject(self, fault, current):
+    def inject(self, fault, current, prefix="soak", proxy_ctrl=None, project=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             fakebin = root / "bin"
@@ -20,8 +20,8 @@ class NetworkInjectionTest(unittest.TestCase):
             docker.write_text("""#!/bin/sh
 echo "$*" >> "$FAKE_DOCKER_LOG"
 case "$*" in
-  *"inspect"*"soak-src-a"*) echo "10.0.0.1" ;;
-  *"inspect"*"soak-src-b"*) echo "10.0.0.2" ;;
+  *"inspect"*"src-a"*) echo "10.0.0.1" ;;
+  *"inspect"*"src-b"*) echo "10.0.0.2" ;;
   *inspect*) exit 1 ;;
 esac
 """)
@@ -36,9 +36,17 @@ printf '{"source":{"to":"%s"}}\\n' "$FAKE_CURRENT"
                 "PATH": str(fakebin) + os.pathsep + env["PATH"],
                 "FAKE_DOCKER_LOG": str(root / "docker.log"),
                 "FAKE_CURRENT": current,
+                "SOAK_CONTAINER_PREFIX": prefix,
+                "SOAK_API_PORT": "19080",
+                "SOAK_PROXY_CTRL_PORT": "30999",
+                "SOAK_S3_PORT": "30001",
                 "SOAK_WORK": str(root),
                 "SOAK_INJECTIONS": str(root / "injections.tsv"),
             })
+            if proxy_ctrl is not None:
+                env["SOAK_PROXY_CTRL"] = proxy_ctrl
+            if project is not None:
+                env["COMPOSE_PROJECT_NAME"] = project
             result = subprocess.run(
                 ["bash", str(Path(__file__).with_name("inject.sh")), fault, "0"],
                 env=env, capture_output=True, text=True, timeout=5,
@@ -64,6 +72,59 @@ printf '{"source":{"to":"%s"}}\\n' "$FAKE_CURRENT"
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("iptables -A", docker)
         self.assertEqual(records, "")
+
+    def test_fault_targets_only_its_own_named_containers(self):
+        result, docker, _ = self.inject("netcut", "b", prefix="isolated")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("isolated-src-b", docker)
+        self.assertIn("isolated-proxy", docker)
+        self.assertNotIn("soak-src-b", docker)
+        self.assertNotIn("soak-proxy", docker)
+
+    def test_foreign_proxy_is_rejected_before_injection(self):
+        result, docker, records = self.inject(
+            "netcut", "b", prefix="isolated", proxy_ctrl="http://127.0.0.1:29999"
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(docker, "")
+        self.assertEqual(records, "")
+
+    def test_foreign_compose_project_is_rejected_before_injection(self):
+        result, docker, records = self.inject(
+            "netcut", "b", prefix="isolated", project="binlog-soak"
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(docker, "")
+        self.assertEqual(records, "")
+
+    def test_killed_worker_restarts_in_its_own_compose_project(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fakebin = root / "bin"
+            fakebin.mkdir()
+            docker = fakebin / "docker"
+            docker.write_text('#!/bin/sh\nprintf "%s: %s\\n" "$COMPOSE_PROJECT_NAME" "$*" >> "$FAKE_LOG"\n')
+            docker.chmod(0o755)
+            curl = fakebin / "curl"
+            curl.write_text('#!/bin/sh\necho \'{"owner_worker_id":"isolated-w2"}\'\n')
+            curl.chmod(0o755)
+            env = os.environ.copy()
+            env.update({
+                "PATH": str(fakebin) + os.pathsep + env["PATH"],
+                "SOAK_CONTAINER_PREFIX": "isolated", "SOAK_API_PORT": "19080",
+                "SOAK_PROXY_CTRL_PORT": "30999", "SOAK_S3_PORT": "30001",
+                "SOAK_TASK_ID": "1", "SOAK_WORK": str(root), "FAKE_LOG": str(root / "docker.log"),
+            })
+            result = subprocess.run(
+                ["bash", str(Path(__file__).with_name("inject.sh")), "kill-worker", "0"],
+                env=env, capture_output=True, text=True, timeout=5,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            log = (root / "docker.log").read_text()
+            self.assertIn("binlog-isolated: kill -s KILL isolated-w2", log)
+            self.assertIn("binlog-isolated: compose", log)
+            self.assertIn("up -d w2", log)
+            self.assertNotIn("soak-w2", log)
 
 
 if __name__ == "__main__":

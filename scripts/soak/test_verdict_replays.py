@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# input: verdict.py with synthetic snapshot plans, GTID snapshots and replay outcomes
-# output: checks that missing snapshots, lossy replays and invalid checksums fail closed
+# input: verdict.py with scoped Docker commands, synthetic snapshots, GTIDs and replay outcomes
+# output: checks project-scoped replay and fail-closed snapshot and checksum verdicts
 # pos: offline regression for soak replay evidence, without Docker or MySQL
 # note: if this file changes, update this header and scripts/soak/README.md.
 import importlib.util
@@ -98,6 +98,7 @@ class ReplayVerdictTest(unittest.TestCase):
 case "$1" in
   run) printf 'SELECT 1;\\n'; exit "$BINLOG_RC" ;;
   exec) case " $* " in *" --force "*) exit 9 ;; esac
+        test "$3" = "$EXPECTED_RESTORE" || exit 8
         cat >/dev/null; exit "$MYSQL_RC" ;;
   *) exit 99 ;;
 esac
@@ -107,12 +108,14 @@ esac
                 "soak_verdict", Path(__file__).with_name("verdict.py")
             )
             module = importlib.util.module_from_spec(spec)
-            with patch.object(sys, "argv", ["verdict.py", str(root)]):
+            with patch.object(sys, "argv", ["verdict.py", str(root)]), \
+                    patch.dict(os.environ, {"SOAK_CONTAINER_PREFIX": "isolated"}):
                 spec.loader.exec_module(module)
             for binlog_rc, mysql_rc, expected in ((0, 0, True), (1, 0, False), (0, 1, False)):
                 with self.subTest(binlog_rc=binlog_rc, mysql_rc=mysql_rc):
                     env = {"PATH": str(root) + os.pathsep + os.environ["PATH"],
-                           "BINLOG_RC": str(binlog_rc), "MYSQL_RC": str(mysql_rc)}
+                           "BINLOG_RC": str(binlog_rc), "MYSQL_RC": str(mysql_rc),
+                           "EXPECTED_RESTORE": "isolated-restore"}
                     with patch.dict(os.environ, env):
                         ok, _ = module.replay_segment(str(root / "binlog" / "bin.1"), GTID)
                     self.assertEqual(ok, expected)

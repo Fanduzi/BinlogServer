@@ -8,7 +8,7 @@ name: binlog-soak
 services:
   src-a:
     image: mysql:8.0
-    container_name: soak-src-a
+    container_name: ${SOAK_CONTAINER_PREFIX:-soak}-src-a
     environment:
       MYSQL_ROOT_PASSWORD: root
       TZ: UTC
@@ -17,7 +17,7 @@ services:
       - ./src-a.cnf:/etc/mysql/conf.d/soak.cnf:ro
       - src-a-data:/var/lib/mysql
     ports:
-      - "${SOAK_SRC_A_PORT:-33306}:3306"
+      - "127.0.0.1:${SOAK_SRC_A_PORT:-33306}:3306"
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-proot"]
       interval: 5s
@@ -26,7 +26,7 @@ services:
 
   src-b:
     image: mysql:8.0
-    container_name: soak-src-b
+    container_name: ${SOAK_CONTAINER_PREFIX:-soak}-src-b
     environment:
       MYSQL_ROOT_PASSWORD: root
       TZ: UTC
@@ -35,7 +35,7 @@ services:
       - ./src-b.cnf:/etc/mysql/conf.d/soak.cnf:ro
       - src-b-data:/var/lib/mysql
     ports:
-      - "${SOAK_SRC_B_PORT:-33307}:3306"
+      - "127.0.0.1:${SOAK_SRC_B_PORT:-33307}:3306"
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-proot"]
       interval: 5s
@@ -44,7 +44,7 @@ services:
 
   meta:
     image: mysql:8.0
-    container_name: soak-meta
+    container_name: ${SOAK_CONTAINER_PREFIX:-soak}-meta
     environment:
       MYSQL_ROOT_PASSWORD: root
       MYSQL_DATABASE: soak_meta
@@ -64,7 +64,7 @@ services:
   # tooling, so no mc/aws-cli helper image is needed.
   s3mock:
     image: adobe/s3mock:latest
-    container_name: soak-s3mock
+    container_name: ${SOAK_CONTAINER_PREFIX:-soak}-s3mock
     # the CNB app runs as a non-root user that cannot write the root-owned
     # volume — it is a test mock, run it as root
     user: "0"
@@ -78,7 +78,7 @@ services:
     volumes:
       - s3mock-data:/s3mock
     ports:
-      - "${SOAK_S3_PORT:-29001}:9090"
+      - "127.0.0.1:${SOAK_S3_PORT:-29001}:9090"
     healthcheck:
       test: ["CMD", "bash", "-c", "echo > /dev/tcp/127.0.0.1/9090"]
       interval: 5s
@@ -87,21 +87,21 @@ services:
 
   http503:
     image: python:3.12-slim
-    container_name: soak-http503
+    container_name: ${SOAK_CONTAINER_PREFIX:-soak}-http503
     command: python3 -c "from http.server import *; s=HTTPServer(('',9000),type('H',(BaseHTTPRequestHandler,),{'do_GET':lambda s:s.send_error(503),'do_PUT':lambda s:s.send_error(503),'do_POST':lambda s:s.send_error(503),'do_HEAD':lambda s:s.send_error(503),'do_DELETE':lambda s:s.send_error(503),'log_message':lambda *a:None})); s.serve_forever()"
 
   proxy:
     build:
       context: .
       dockerfile: proxy.Dockerfile
-    container_name: soak-proxy
+    container_name: ${SOAK_CONTAINER_PREFIX:-soak}-proxy
     cap_add:
       - NET_ADMIN
     environment:
       PROXY_BIND: 0.0.0.0
     ports:
-      - "${SOAK_PROXY_CTRL_PORT:-29999}:9999"
-      - "${SOAK_PROXY_SRC_PORT:-33316}:23306"
+      - "127.0.0.1:${SOAK_PROXY_CTRL_PORT:-29999}:9999"
+      - "127.0.0.1:${SOAK_PROXY_SRC_PORT:-33316}:23306"
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9999/status"]
       interval: 3s
@@ -114,7 +114,7 @@ services:
       dockerfile: deploy/soak/Dockerfile
       args:
         GO_IMAGE: "${SOAK_GO_IMAGE:-golang:1.26-bookworm}"
-    container_name: soak-cp
+    container_name: ${SOAK_CONTAINER_PREFIX:-soak}-cp
     restart: unless-stopped
     depends_on:
       meta:
@@ -142,7 +142,7 @@ services:
       - cp-data:/data
       - ./config.yaml:/etc/binlog-server/config.yaml:ro
     ports:
-      - "${SOAK_API_PORT:-18080}:8080"
+      - "127.0.0.1:${SOAK_API_PORT:-18080}:8080"
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
       interval: 5s
@@ -155,7 +155,7 @@ services:
       dockerfile: deploy/soak/Dockerfile
       args:
         GO_IMAGE: "${SOAK_GO_IMAGE:-golang:1.26-bookworm}"
-    container_name: soak-w1
+    container_name: ${SOAK_CONTAINER_PREFIX:-soak}-w1
     restart: unless-stopped
     depends_on:
       cp:
@@ -165,7 +165,7 @@ services:
     environment:
       BINLOG_SERVER_MODE: cluster
       BINLOG_SERVER_CLUSTER_ROLE: worker
-      BINLOG_SERVER_CLUSTER_WORKER_ID: soak-w1
+      BINLOG_SERVER_CLUSTER_WORKER_ID: ${SOAK_CONTAINER_PREFIX:-soak}-w1
       BINLOG_SERVER_CLUSTER_WORKER_HEALTH_LISTEN_ADDR: "0.0.0.0:8081"
       BINLOG_SERVER_LISTEN_ADDR: "0.0.0.0:8080"
       BINLOG_SERVER_API_AUTH_ENABLED: "true"
@@ -192,7 +192,7 @@ services:
       - w1-data:/data
       - ./config.yaml:/etc/binlog-server/config.yaml:ro
     ports:
-      - "${SOAK_W1_HEALTH_PORT:-18081}:8081"
+      - "127.0.0.1:${SOAK_W1_HEALTH_PORT:-18081}:8081"
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8081/healthz"]
       interval: 3s
@@ -205,7 +205,7 @@ services:
       dockerfile: deploy/soak/Dockerfile
       args:
         GO_IMAGE: "${SOAK_GO_IMAGE:-golang:1.26-bookworm}"
-    container_name: soak-w2
+    container_name: ${SOAK_CONTAINER_PREFIX:-soak}-w2
     restart: unless-stopped
     depends_on:
       cp:
@@ -215,7 +215,7 @@ services:
     environment:
       BINLOG_SERVER_MODE: cluster
       BINLOG_SERVER_CLUSTER_ROLE: worker
-      BINLOG_SERVER_CLUSTER_WORKER_ID: soak-w2
+      BINLOG_SERVER_CLUSTER_WORKER_ID: ${SOAK_CONTAINER_PREFIX:-soak}-w2
       BINLOG_SERVER_CLUSTER_WORKER_HEALTH_LISTEN_ADDR: "0.0.0.0:8081"
       BINLOG_SERVER_LISTEN_ADDR: "0.0.0.0:8080"
       BINLOG_SERVER_API_AUTH_ENABLED: "true"
@@ -242,7 +242,7 @@ services:
       - w2-data:/data
       - ./config.yaml:/etc/binlog-server/config.yaml:ro
     ports:
-      - "${SOAK_W2_HEALTH_PORT:-18082}:8081"
+      - "127.0.0.1:${SOAK_W2_HEALTH_PORT:-18082}:8081"
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8081/healthz"]
       interval: 3s
@@ -251,7 +251,7 @@ services:
 
   restore:
     image: mysql:8.0
-    container_name: soak-restore
+    container_name: ${SOAK_CONTAINER_PREFIX:-soak}-restore
     environment:
       MYSQL_ROOT_PASSWORD: root
       TZ: UTC

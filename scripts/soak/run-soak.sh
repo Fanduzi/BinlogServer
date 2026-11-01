@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# input: SOAK_DUR_SEC (default 86400), SOAK_TPS (500), SOAK_FAULT_SET (full|smoke), SOAK_WORK, compose env
-# output: a soak evidence bundle including the run window, or non-zero exit; full H1 run is blocked until clock isolation exists
+# input: soak duration, load, fault set, evidence directory, container prefix, ports and compose env
+# output: a soak evidence bundle or read-only preflight; full H1 is blocked until clock isolation exists
 #         owned background jobs, including the current injector, stop on exit
 # pos: orchestrator for ADR 0009 §6; load/inject/sample/rotate run concurrently, verdict.py scores at the end
 # note: if this file changes, update this header and scripts/soak/README.md.
@@ -9,7 +9,48 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 COMPOSE="${COMPOSE_FILE:-$ROOT_DIR/deploy/soak/docker-compose.yml}"
 export SOAK_WORK="${SOAK_WORK:-$ROOT_DIR/tmp/soak}"
-API="${SOAK_API:-http://127.0.0.1:18080}"
+export SOAK_CONTAINER_PREFIX="${SOAK_CONTAINER_PREFIX:-soak}"
+[[ "$SOAK_CONTAINER_PREFIX" =~ ^[a-z0-9][a-z0-9_-]*$ && ${#SOAK_CONTAINER_PREFIX} -le 40 ]] || {
+  echo "invalid SOAK_CONTAINER_PREFIX" >&2; exit 1
+}
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-binlog-$SOAK_CONTAINER_PREFIX}"
+export SOAK_API="${SOAK_API:-http://127.0.0.1:${SOAK_API_PORT:-18080}}"
+export SOAK_PROXY_CTRL="${SOAK_PROXY_CTRL:-http://127.0.0.1:${SOAK_PROXY_CTRL_PORT:-29999}}"
+API="$SOAK_API"
+if [[ "$SOAK_CONTAINER_PREFIX" != "soak" ]]; then
+  [[ "$COMPOSE_PROJECT_NAME" == "binlog-$SOAK_CONTAINER_PREFIX" ]] || {
+    echo "isolated project must be named binlog-$SOAK_CONTAINER_PREFIX" >&2; exit 1
+  }
+  ports=":"
+  for key in SOAK_SRC_A_PORT SOAK_SRC_B_PORT SOAK_S3_PORT SOAK_PROXY_CTRL_PORT \
+    SOAK_PROXY_SRC_PORT SOAK_API_PORT SOAK_W1_HEALTH_PORT SOAK_W2_HEALTH_PORT; do
+    port="${!key:-}"
+    [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) && [[ "$ports" != *":$port:"* ]] || {
+      echo "isolated project requires an explicit, distinct valid $key" >&2; exit 1
+    }
+    ports+="$port:"
+  done
+  [[ "$SOAK_API" == "http://127.0.0.1:$SOAK_API_PORT" &&
+     "$SOAK_PROXY_CTRL" == "http://127.0.0.1:$SOAK_PROXY_CTRL_PORT" &&
+     "${SOAK_S3_HTTP:-http://127.0.0.1:$SOAK_S3_PORT}" == "http://127.0.0.1:$SOAK_S3_PORT" &&
+     "${SOAK_SRC_DSN_HOST:-127.0.0.1}" == "127.0.0.1" &&
+     "${SOAK_W1_METRICS:-http://127.0.0.1:$SOAK_W1_HEALTH_PORT}" == "http://127.0.0.1:$SOAK_W1_HEALTH_PORT" &&
+     "${SOAK_W2_METRICS:-http://127.0.0.1:$SOAK_W2_HEALTH_PORT}" == "http://127.0.0.1:$SOAK_W2_HEALTH_PORT" ]] || {
+    echo "isolated project endpoints must use their configured localhost ports" >&2; exit 1
+  }
+  python3 - "$SOAK_SRC_A_PORT" "$SOAK_SRC_B_PORT" "$SOAK_S3_PORT" "$SOAK_PROXY_CTRL_PORT" \
+    "$SOAK_PROXY_SRC_PORT" "$SOAK_API_PORT" "$SOAK_W1_HEALTH_PORT" "$SOAK_W2_HEALTH_PORT" <<'PY'
+import socket
+import sys
+
+for port in map(int, sys.argv[1:]):
+    try:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", port))
+    except OSError as err:
+        sys.exit(f"isolated project port {port} is unavailable: {err}")
+PY
+fi
 SRC_DSN_HOST="${SOAK_SRC_DSN_HOST:-127.0.0.1}"; SRC_DSN_PORT="${SOAK_PROXY_SRC_PORT:-33316}"
 TASK_ID="soak-task-1"
 DUR="${SOAK_DUR_SEC:-86400}"
@@ -46,6 +87,31 @@ fi
 
 compose_config="$(docker compose -f "$COMPOSE" config --format json)" || { echo "cannot read compose config" >&2; exit 1; }
 project="$(jq -er '.name | select(type == "string" and length > 0)' <<<"$compose_config")" || { echo "invalid compose project" >&2; exit 1; }
+if [[ "$SOAK_CONTAINER_PREFIX" != "soak" ]]; then
+  jq -e --arg prefix "$SOAK_CONTAINER_PREFIX" '
+    .services as $services |
+    (["src-a", "src-b", "meta", "s3mock", "http503", "proxy", "cp", "w1", "w2", "restore"] |
+      all(.[]; $services[.].container_name == ($prefix + "-" + .))) and
+    ($services.w1.environment.BINLOG_SERVER_CLUSTER_WORKER_ID == ($prefix + "-w1")) and
+    ($services.w2.environment.BINLOG_SERVER_CLUSTER_WORKER_ID == ($prefix + "-w2"))
+  ' <<<"$compose_config" >/dev/null || {
+    echo "compose services do not match SOAK_CONTAINER_PREFIX" >&2; exit 1
+  }
+  jq -e --arg a "$SOAK_SRC_A_PORT" --arg b "$SOAK_SRC_B_PORT" --arg s3 "$SOAK_S3_PORT" \
+    --arg ctrl "$SOAK_PROXY_CTRL_PORT" --arg src "$SOAK_PROXY_SRC_PORT" --arg api "$SOAK_API_PORT" \
+    --arg w1 "$SOAK_W1_HEALTH_PORT" --arg w2 "$SOAK_W2_HEALTH_PORT" '
+    .services as $s |
+    def bound($name; $target; $port):
+      [$s[$name].ports[]? | select(.target == $target and .published == $port and
+                                  .host_ip == "127.0.0.1" and .protocol == "tcp")] | length == 1;
+    bound("src-a"; 3306; $a) and bound("src-b"; 3306; $b) and bound("s3mock"; 9090; $s3) and
+    bound("proxy"; 9999; $ctrl) and bound("proxy"; 23306; $src) and bound("cp"; 8080; $api) and
+    bound("w1"; 8081; $w1) and bound("w2"; 8081; $w2) and
+    ([$s[].ports[]? | select(.host_ip != "127.0.0.1")] | length == 0)
+  ' <<<"$compose_config" >/dev/null || {
+    echo "compose published ports do not match isolated localhost endpoints" >&2; exit 1
+  }
+fi
 [[ "$project" =~ ^[a-z0-9][a-z0-9_-]*$ && -d /tmp && -w /tmp ]] || { echo "invalid project or lock directory" >&2; exit 1; }
 RUN_LOCK="/tmp/binlogserver-soak-${project}.lock"
 if ! mkdir "$RUN_LOCK" 2>/dev/null; then
@@ -71,7 +137,15 @@ while IFS= read -r name; do
   fi
 done <<<"$declared_containers"
 
+if [[ "${SOAK_PREFLIGHT_ONLY:-0}" == "1" ]]; then
+  echo "preflight passed: project=$project prefix=$SOAK_CONTAINER_PREFIX; disk isolation not yet verified"
+  exit 0
+fi
+
 mkdir -p "$SOAK_WORK"/{snapshots,baseline,logs,restore}
+jq -n --arg prefix "$SOAK_CONTAINER_PREFIX" --arg project "$project" \
+  --arg s3 "${SOAK_S3_HTTP:-http://127.0.0.1:${SOAK_S3_PORT:-29001}}" \
+  '{prefix: $prefix, project: $project, s3_http: $s3}' >"$SOAK_WORK/topology.json"
 : >"$SOAK_WORK/metrics.tsv"; : >"$SOAK_WORK/health.tsv"; : >"$SOAK_WORK/injections.tsv"
 : >"$SOAK_WORK/rotations.tsv"; : >"$SOAK_WORK/snapshots.tsv"; : >"$SOAK_WORK/checksums.tsv"
 for f in "${FLIST[@]}"; do printf '%s\t%s\n' "$f" "$FAULT_ROUNDS"; done >"$SOAK_WORK/injection-plan.tsv"
@@ -82,11 +156,11 @@ S3_HTTP="${SOAK_S3_HTTP:-http://127.0.0.1:${SOAK_S3_PORT:-29001}}"
 s3_keys() { # s3mock ignores signatures; unsigned list-type=2 is fine for tooling
   curl -fsS "$S3_HTTP/binlog-soak?list-type=2" | grep -o '<Key>[^<]*' | sed 's/<Key>//'
 }
-sql_a() { docker exec soak-src-a mysql -uroot -proot -N -B -e "$1"; }
+sql_a() { docker exec "$SOAK_CONTAINER_PREFIX-src-a" mysql -uroot -proot -N -B -e "$1"; }
 src_now() { # the MySQL container the source link currently points at
-  curl -fsS "${SOAK_PROXY_CTRL:-http://127.0.0.1:29999}/status" | jq -r '.source.to' | sed 's/^a$/src-a/;s/^b$/src-b/'
+  curl -fsS "$SOAK_PROXY_CTRL/status" | jq -r '.source.to' | sed 's/^a$/src-a/;s/^b$/src-b/'
 }
-sql_meta() { docker exec soak-meta mysql -uroot -proot -N -B -e "$1"; }
+sql_meta() { docker exec "$SOAK_CONTAINER_PREFIX-meta" mysql -uroot -proot -N -B -e "$1"; }
 ts() { date +%s; }
 log() { printf '[soak %s] %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$SOAK_WORK/logs/orchestrator.log"; }
 TOKEN="${SOAK_API_TOKEN:-soak-token}"
@@ -123,14 +197,14 @@ log "phase0: compose up (infra)"
 dc up -d --build --wait src-a src-b meta s3mock proxy http503 restore
 curl -fsS -X PUT "$S3_HTTP/binlog-soak" >/dev/null 2>&1 || true # create if absent; s3mock ignores auth
 curl -fsS "$S3_HTTP/binlog-soak?list-type=2" >/dev/null || { log "s3mock bucket probe failed"; exit 1; }
-curl -fsS "${SOAK_PROXY_CTRL:-http://127.0.0.1:29999}/status" | tee "$SOAK_WORK/proxy-status.json"
+curl -fsS "$SOAK_PROXY_CTRL/status" | tee "$SOAK_WORK/proxy-status.json"
 
 # ---------- phase 1: replication + task ----------
 log "phase1: source schema, src-b replica, meta migrate, baseline dump"
 sql_a "CREATE USER IF NOT EXISTS 'repl'@'%' IDENTIFIED BY 'replpass'; GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO 'repl'@'%'; CREATE DATABASE IF NOT EXISTS soak;"
-docker exec soak-src-b mysql -uroot -proot -e "CHANGE REPLICATION SOURCE TO SOURCE_HOST='src-a',SOURCE_USER='repl',SOURCE_PASSWORD='replpass',SOURCE_AUTO_POSITION=1,GET_SOURCE_PUBLIC_KEY=1; START REPLICA;"
+docker exec "$SOAK_CONTAINER_PREFIX-src-b" mysql -uroot -proot -e "CHANGE REPLICATION SOURCE TO SOURCE_HOST='src-a',SOURCE_USER='repl',SOURCE_PASSWORD='replpass',SOURCE_AUTO_POSITION=1,GET_SOURCE_PUBLIC_KEY=1; START REPLICA;"
 for i in $(seq 1 60); do
-  state="$(docker exec soak-src-b mysql -uroot -proot -N -B -e "SHOW REPLICA STATUS\G" 2>/dev/null | grep -c "Slave_IO_Running: Yes" || true)"
+  state="$(docker exec "$SOAK_CONTAINER_PREFIX-src-b" mysql -uroot -proot -N -B -e "SHOW REPLICA STATUS\G" 2>/dev/null | grep -c "Slave_IO_Running: Yes" || true)"
   [[ "$state" == "1" ]] && break; sleep 2
 done
 
@@ -141,16 +215,19 @@ curl -fsS -X PUT "${SOAK_S3_HTTP:-http://127.0.0.1:${SOAK_S3_PORT:-29001}}/binlo
 dc run --rm -T --entrypoint migrate -v "$ROOT_DIR/migrations:/migrations:ro" cp up --path /migrations --dsn "root:root@tcp(meta:3306)/soak_meta?parseTime=true" >>"$SOAK_WORK/logs/migrate.log" 2>&1
 log "phase1b: servers up"
 dc up -d --wait cp w1 w2
+restore_id="$(docker inspect -f '{{.Id}}' "$SOAK_CONTAINER_PREFIX-restore")"
+[[ "$restore_id" =~ ^[[:xdigit:]]{64}$ ]] || { log "invalid restore container identity"; exit 1; }
+printf '%s\n' "$restore_id" >"$SOAK_WORK/restore-container.id"
 
 # baseline PITR point: --set-gtid-purged embeds the consistent start GTID in
 # the dump itself; the verdict restores from this exact point.
-docker exec soak-src-a mysqldump -uroot -proot --single-transaction --source-data=2 \
+docker exec "$SOAK_CONTAINER_PREFIX-src-a" mysqldump -uroot -proot --single-transaction --source-data=2 \
   --set-gtid-purged=ON --databases soak >"$SOAK_WORK/baseline/baseline.sql"
 BASE_GTID="$(grep -oE "GTID_PURGED=[^;]+" "$SOAK_WORK/baseline/baseline.sql" | head -1 | sed "s/.*'\(.*\)'.*/\1/;s/GTID_PURGED=//;s/'//g")"
 [[ -n "$BASE_GTID" ]] || { log "no baseline GTID in dump"; exit 1; }
 printf '%s\n' "$BASE_GTID" >"$SOAK_WORK/baseline/gtid.txt"
 for source in a b; do
-  uuid="$(docker exec "soak-src-$source" mysql -uroot -proot -Nse "SELECT @@GLOBAL.SERVER_UUID" | tr -d ' \r\n' | tr '[:upper:]' '[:lower:]')"
+  uuid="$(docker exec "$SOAK_CONTAINER_PREFIX-src-$source" mysql -uroot -proot -Nse "SELECT @@GLOBAL.SERVER_UUID" | tr -d ' \r\n' | tr '[:upper:]' '[:lower:]')"
   [[ "$uuid" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]] || {
     log "invalid source-$source UUID"; exit 1
   }
@@ -159,7 +236,7 @@ done
 [[ "$(cat "$SOAK_WORK/baseline/source-a-uuid.txt")" != "$(cat "$SOAK_WORK/baseline/source-b-uuid.txt")" ]] || {
   log "source UUIDs are not distinct"; exit 1
 }
-docker exec soak-src-b mysql -uroot -proot -Nse "SELECT @@GLOBAL.GTID_EXECUTED" \
+docker exec "$SOAK_CONTAINER_PREFIX-src-b" mysql -uroot -proot -Nse "SELECT @@GLOBAL.GTID_EXECUTED" \
   >"$SOAK_WORK/baseline/source-b-gtid.txt"
 
 # GTID start at the baseline point: the task captures every transaction the
@@ -203,7 +280,7 @@ LOAD_PID=$!
 (
   while (( $(ts) < END_TS )); do
     now="$(ts)"
-    for node in "cp:$API/metrics" "w1:${SOAK_W1_METRICS:-http://127.0.0.1:18081}/metrics" "w2:${SOAK_W2_METRICS:-http://127.0.0.1:18082}/metrics"; do
+    for node in "cp:$API/metrics" "w1:${SOAK_W1_METRICS:-http://127.0.0.1:${SOAK_W1_HEALTH_PORT:-18081}}/metrics" "w2:${SOAK_W2_METRICS:-http://127.0.0.1:${SOAK_W2_HEALTH_PORT:-18082}}/metrics"; do
       name="${node%%:*}"; url="${node#*:}"
       m="$(curl -fsS "${AUTH[@]}" --max-time 4 "$url" 2>/dev/null || true)"
       [[ -z "$m" ]] && continue
@@ -219,7 +296,7 @@ LOAD_PID=$!
         printf '%s\tbinlog_server_source_switchovers\t%s\n' "$now" "${sw:-0}" >>"$SOAK_WORK/appmetrics.tsv"
       fi
     done
-    for w in soak-w1 soak-w2; do
+    for w in "$SOAK_CONTAINER_PREFIX-w1" "$SOAK_CONTAINER_PREFIX-w2"; do
       du="$(docker exec "$w" sh -c 'du -sb /data 2>/dev/null | cut -f1' 2>/dev/null || echo 0)"
       printf '%s\tdisk\t%s\t%s\n' "$now" "$w" "$du" >>"$SOAK_WORK/metrics.tsv"
     done
@@ -241,7 +318,7 @@ SAMPLE_PID=$!
     ok=0
     deadline=$(( $(ts) + ROTATE_SEC ))
     while (( ok == 0 && $(ts) < deadline )); do
-      docker exec "soak-$(src_now)" mysql -uroot -proot \
+      docker exec "$SOAK_CONTAINER_PREFIX-$(src_now)" mysql -uroot -proot \
         -e "FLUSH BINARY LOGS;" >/dev/null 2>&1 && ok=1 || sleep 10
     done
     (( ok )) && printf '%s\n' "$(ts)" >>"$SOAK_WORK/rotations.tsv"
@@ -256,7 +333,7 @@ snapshot() { # label
   local out="$SOAK_WORK/snapshots/$n"
   mkdir "$out" || { log "snapshot $n already exists or cannot be created"; return 1; }
   local sc; sc="$(src_now)"
-  docker exec "soak-$sc" mysql -uroot -proot -N -B -e "
+  docker exec "$SOAK_CONTAINER_PREFIX-$sc" mysql -uroot -proot -N -B -e "
     FLUSH TABLES WITH READ LOCK;
     SELECT @@GLOBAL.GTID_EXECUTED;
     SHOW MASTER STATUS;
@@ -273,6 +350,7 @@ snapshot() { # label
   s3_keys >"$out/objects.txt" 2>/dev/null || true
   local owner wfiles
   owner="$(basename "$(api "/api/tasks/$TASK_ID" | jq -r .owner_worker_id)")"
+  case "$owner" in "$SOAK_CONTAINER_PREFIX-w1"|"$SOAK_CONTAINER_PREFIX-w2") ;; *) log "invalid snapshot owner $owner"; return 1 ;; esac
   { docker exec "$owner" sh -c 'ls -lR /data' 2>/dev/null \
     || { wfiles="$(mktemp -d "$out/wfiles.XXXXXX")" && docker cp "$owner:/data/." "$wfiles" 2>/dev/null && ls -lR "$wfiles"; }; } >"$out/worker-files.txt" 2>/dev/null || true
   log "snapshot $n at $master_file:$master_pos checksum=$chk"
@@ -329,7 +407,7 @@ snapshot "latest" || true
 log "phase4: settle"
 wait "$LOAD_PID" || true
 tail -3 "$SOAK_WORK/load.log" | tee -a "$SOAK_WORK/logs/orchestrator.log"
-docker exec "soak-$(src_now)" mysql -uroot -proot -e "FLUSH BINARY LOGS;"
+docker exec "$SOAK_CONTAINER_PREFIX-$(src_now)" mysql -uroot -proot -e "FLUSH BINARY LOGS;"
 sleep "${SOAK_SETTLE_SEC:-90}"
 snapshot "final" || true
 kill "$SAMPLE_PID" "$ROT_PID" 2>/dev/null || true

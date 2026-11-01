@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# input: inject <fault> <duration_s> against the soak compose topology; API for owner lookup; explicit diskfull isolation opt-in
+# input: inject <fault> <duration_s>, scoped container prefix and endpoints, owner API and disk isolation opt-in
 # output: the fault applied then reverted and one injections.tsv row; object faults require a matching finding and clock fails closed
 # pos: fault-injection layer for scripts/soak/run-soak.sh; every injector logs the finding kinds the verdict should see
 # note: if this file changes, update this header and scripts/soak/README.md.
@@ -7,13 +7,30 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 COMPOSE="${COMPOSE_FILE:-$ROOT_DIR/deploy/soak/docker-compose.yml}"
-API="${SOAK_API:-http://127.0.0.1:18080}"
+API="${SOAK_API:-http://127.0.0.1:${SOAK_API_PORT:-18080}}"
+PREFIX="${SOAK_CONTAINER_PREFIX:-soak}"
+[[ "$PREFIX" =~ ^[a-z0-9][a-z0-9_-]*$ && ${#PREFIX} -le 40 ]] || {
+  echo "invalid SOAK_CONTAINER_PREFIX" >&2; exit 2
+}
+export SOAK_CONTAINER_PREFIX="$PREFIX"
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-binlog-$PREFIX}"
 TOKEN="${SOAK_API_TOKEN:-soak-token}"
 AUTH=(-H "Authorization: Bearer $TOKEN")
 TASK_ID="${SOAK_TASK_ID:-}"
 WORK="${SOAK_WORK:-$ROOT_DIR/tmp/soak}"
-PROXY_CTRL="${SOAK_PROXY_CTRL:-http://127.0.0.1:29999}"
+PROXY_CTRL="${SOAK_PROXY_CTRL:-http://127.0.0.1:${SOAK_PROXY_CTRL_PORT:-29999}}"
 INJECTIONS="${SOAK_INJECTIONS:-$WORK/injections.tsv}"
+if [[ "$PREFIX" != "soak" ]]; then
+  [[ "$COMPOSE_PROJECT_NAME" == "binlog-$PREFIX" &&
+     "${SOAK_API_PORT:-}" =~ ^[1-9][0-9]{0,4}$ &&
+     "${SOAK_PROXY_CTRL_PORT:-}" =~ ^[1-9][0-9]{0,4}$ &&
+     "${SOAK_S3_PORT:-}" =~ ^[1-9][0-9]{0,4}$ &&
+     "$API" == "http://127.0.0.1:$SOAK_API_PORT" &&
+     "$PROXY_CTRL" == "http://127.0.0.1:$SOAK_PROXY_CTRL_PORT" &&
+     "${SOAK_S3_HTTP:-http://127.0.0.1:$SOAK_S3_PORT}" == "http://127.0.0.1:$SOAK_S3_PORT" ]] || {
+    echo "isolated injector endpoints must use their configured localhost ports" >&2; exit 2
+  }
+fi
 
 dc() { docker compose -f "$COMPOSE" "$@"; }
 cex() { docker exec "$@"; }
@@ -31,23 +48,23 @@ src_now() {
   esac
 }
 force_seal() { # rotate the live source so a seal+upload attempt lands inside the window
-  cex "soak-$(src_now)" mysql -uroot -proot -e "FLUSH BINARY LOGS;" || true
+  cex "$PREFIX-$(src_now)" mysql -uroot -proot -e "FLUSH BINARY LOGS;" || true
 }
 resync_replica() { # resync_replica <stale-side> <live-side>: replicate stale from live
   local stale="$1" cur="$2"
   # the live side needs a replication account too; create idempotently
-  cex "soak-src-$cur" mysql -uroot -proot -e \
+  cex "$PREFIX-src-$cur" mysql -uroot -proot -e \
     "CREATE USER IF NOT EXISTS 'repl'@'%' IDENTIFIED BY 'replpass'; GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO 'repl'@'%';" || true
-  cex "soak-src-$stale" mysql -uroot -proot -e \
+  cex "$PREFIX-src-$stale" mysql -uroot -proot -e \
     "STOP REPLICA; CHANGE REPLICATION SOURCE TO SOURCE_HOST='src-$cur',SOURCE_USER='repl',SOURCE_PASSWORD='replpass',SOURCE_AUTO_POSITION=1,GET_SOURCE_PUBLIC_KEY=1; START REPLICA;" || true
 }
 unlock_source() { # end only the FTWRL session identified by this injection
   local source="$1" lid="$2" query="$3" found
   [[ "$lid" =~ ^[0-9]+$ ]] || return 0
-  found="$(docker exec "soak-src-$source" mysql -uroot -proot -Nse \
+  found="$(docker exec "$PREFIX-src-$source" mysql -uroot -proot -Nse \
     "SELECT ID FROM information_schema.PROCESSLIST WHERE ID = $lid AND INFO LIKE '%$query%' LIMIT 1" 2>/dev/null | tr -d ' \r\n')" || return 1
   [[ "$found" == "$lid" ]] || return 0
-  docker exec "soak-src-$source" mysql -uroot -proot -e "KILL $lid" 2>/dev/null
+  docker exec "$PREFIX-src-$source" mysql -uroot -proot -e "KILL $lid" 2>/dev/null
 }
 
 fault="${1:?fault name}"; dur="${2:-60}"
@@ -57,8 +74,7 @@ owner_container() {
   local owner
   owner="$(curl -fsS "${AUTH[@]}" "$API/api/tasks/$TASK_ID" | jq -r '.owner_worker_id // empty')"
   case "$owner" in
-    soak-w1) echo soak-w1 ;;
-    soak-w2) echo soak-w2 ;;
+    "$PREFIX-w1"|"$PREFIX-w2") echo "$owner" ;;
     *) echo "no task owner ($owner) for $TASK_ID" >&2; return 1 ;;
   esac
 }
@@ -75,9 +91,9 @@ diskfull_isolated() {
   [[ "$owner_dev" =~ ^[0-9]+$ ]] || {
     echo "invalid diskfull owner filesystem identity" >&2; return 1
   }
-  for target in soak-w1:/data soak-w2:/data soak-cp:/data \
-    soak-src-a:/var/lib/mysql soak-src-b:/var/lib/mysql \
-    soak-meta:/var/lib/mysql soak-restore:/var/lib/mysql soak-s3mock:/s3mock; do
+  for target in "$PREFIX-w1:/data" "$PREFIX-w2:/data" "$PREFIX-cp:/data" \
+    "$PREFIX-src-a:/var/lib/mysql" "$PREFIX-src-b:/var/lib/mysql" \
+    "$PREFIX-meta:/var/lib/mysql" "$PREFIX-restore:/var/lib/mysql" "$PREFIX-s3mock:/s3mock"; do
     container="${target%%:*}"; path="${target#*:}"
     [[ "$container" == "$owner" ]] && continue
     device="$(cex "$container" stat -c '%d' "$path")" || {
@@ -182,33 +198,33 @@ START_TS="$(date +%s)"
 # A mid-inject failure must not leak a partial fault into the next window:
 # reset the proxy's netem/iptables state before reporting the error.
 restore_proxy() {
-  docker exec soak-proxy sh -c 'tc qdisc del dev eth0 root 2>/dev/null; iptables -F 2>/dev/null' || true
+  docker exec "$PREFIX-proxy" sh -c 'tc qdisc del dev eth0 root 2>/dev/null; iptables -F 2>/dev/null' || true
 }
 trap 'rc=$?; restore_proxy; echo "[inject] $fault failed mid-way (rc=$rc)" >&2; exit $rc' ERR
 
 case "$fault" in
   netem) # 30% loss + 2s delay on the proxy->src leg
     current_src="$(src_now)"
-    ip="$(target_ip "soak-$current_src")"
-    cex soak-proxy sh -c "tc qdisc add dev eth0 root handle 1: prio; tc qdisc add dev eth0 parent 1:3 handle 30: netem delay 2000ms loss 30%; tc filter add dev eth0 protocol ip parent 1:0 u32 match ip dst $ip flowid 1:3"
+    ip="$(target_ip "$PREFIX-$current_src")"
+    cex "$PREFIX-proxy" sh -c "tc qdisc add dev eth0 root handle 1: prio; tc qdisc add dev eth0 parent 1:3 handle 30: netem delay 2000ms loss 30%; tc filter add dev eth0 protocol ip parent 1:0 u32 match ip dst $ip flowid 1:3"
     sleep "$dur"
-    cex soak-proxy sh -c "tc qdisc del dev eth0 root" || true
+    cex "$PREFIX-proxy" sh -c "tc qdisc del dev eth0 root" || true
     record "DUMP_STALLED,SOURCE_UNREACHABLE,EVT:TASK_RUNNER_ERROR" "$current_src" ;;
   netcut) # both directions to the source dropped
     current_src="$(src_now)"
-    ip="$(target_ip "soak-$current_src")"
-    cex soak-proxy iptables -A OUTPUT -d "$ip" -j DROP
-    cex soak-proxy iptables -A INPUT -s "$ip" -j DROP
+    ip="$(target_ip "$PREFIX-$current_src")"
+    cex "$PREFIX-proxy" iptables -A OUTPUT -d "$ip" -j DROP
+    cex "$PREFIX-proxy" iptables -A INPUT -s "$ip" -j DROP
     sleep "$dur"
-    cex soak-proxy iptables -D OUTPUT -d "$ip" -j DROP || true
-    cex soak-proxy iptables -D INPUT -s "$ip" -j DROP || true
+    cex "$PREFIX-proxy" iptables -D OUTPUT -d "$ip" -j DROP || true
+    cex "$PREFIX-proxy" iptables -D INPUT -s "$ip" -j DROP || true
     record "SOURCE_UNREACHABLE,DUMP_STALLED,EVT:TASK_RUNNER_ERROR" "$current_src" ;;
   halfopen) # proxy->src only: requests enter a blackhole, client stalls
     current_src="$(src_now)"
-    ip="$(target_ip "soak-$current_src")"
-    cex soak-proxy iptables -A OUTPUT -d "$ip" -j DROP
+    ip="$(target_ip "$PREFIX-$current_src")"
+    cex "$PREFIX-proxy" iptables -A OUTPUT -d "$ip" -j DROP
     sleep "$dur"
-    cex soak-proxy iptables -D OUTPUT -d "$ip" -j DROP || true
+    cex "$PREFIX-proxy" iptables -D OUTPUT -d "$ip" -j DROP || true
     record "DUMP_STALLED,EVT:TASK_RUNNER_ERROR" "$current_src" ;;
   diskfull)
     c="$(owner_container)"
@@ -293,9 +309,9 @@ case "$fault" in
     trap 'unlock_source "$cur" "$lid" "$lock_query"' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    docker exec -d "soak-src-$cur" mysql -uroot -proot -e "FLUSH TABLES WITH READ LOCK; $lock_query;"
+    docker exec -d "$PREFIX-src-$cur" mysql -uroot -proot -e "FLUSH TABLES WITH READ LOCK; $lock_query;"
     for _ in $(seq 1 15); do
-      lid="$(docker exec "soak-src-$cur" mysql -uroot -proot -Nse \
+      lid="$(docker exec "$PREFIX-src-$cur" mysql -uroot -proot -Nse \
         "SELECT ID FROM information_schema.PROCESSLIST WHERE ID <> CONNECTION_ID() AND INFO LIKE '%$lock_query%' LIMIT 1" 2>/dev/null | tr -d ' \r\n')" || lid=""
       [[ "$lid" =~ ^[0-9]+$ ]] && break
       sleep 1
@@ -303,9 +319,9 @@ case "$fault" in
     [[ "$lid" =~ ^[0-9]+$ ]] || { echo "source lock was not confirmed; refusing to cut" >&2; exit 1; }
     covered=0
     for _ in $(seq 1 60); do
-      current_exec="$(docker exec "soak-src-$cur" mysql -uroot -proot -Nse "SELECT @@GLOBAL.GTID_EXECUTED" 2>/dev/null | tr -d ' \r\n')"
+      current_exec="$(docker exec "$PREFIX-src-$cur" mysql -uroot -proot -Nse "SELECT @@GLOBAL.GTID_EXECUTED" 2>/dev/null | tr -d ' \r\n')"
       [[ -n "$current_exec" ]] || { sleep 1; continue; }
-      covered="$(docker exec "soak-src-$next" mysql -uroot -proot -Nse "SELECT GTID_SUBSET('$current_exec', @@GLOBAL.GTID_EXECUTED)" 2>/dev/null | tr -d ' \r\n')"
+      covered="$(docker exec "$PREFIX-src-$next" mysql -uroot -proot -Nse "SELECT GTID_SUBSET('$current_exec', @@GLOBAL.GTID_EXECUTED)" 2>/dev/null | tr -d ' \r\n')"
       [[ "$covered" == "1" ]] && break
       sleep 1
     done
@@ -313,11 +329,11 @@ case "$fault" in
       echo "src-$next never caught up to src-$cur; refusing to cut" >&2
       exit 1
     fi
-    live_lid="$(docker exec "soak-src-$cur" mysql -uroot -proot -Nse \
+    live_lid="$(docker exec "$PREFIX-src-$cur" mysql -uroot -proot -Nse \
       "SELECT ID FROM information_schema.PROCESSLIST WHERE ID <> CONNECTION_ID() AND INFO LIKE '%$lock_query%' LIMIT 1" 2>/dev/null | tr -d ' \r\n')"
     [[ "$live_lid" == "$lid" ]] || { lid=""; echo "source lock expired; refusing to cut" >&2; exit 1; }
-    docker exec "soak-src-$next" mysql -uroot -proot -e "STOP REPLICA;" # detach before clients move
-    live_lid="$(docker exec "soak-src-$cur" mysql -uroot -proot -Nse \
+    docker exec "$PREFIX-src-$next" mysql -uroot -proot -e "STOP REPLICA;" # detach before clients move
+    live_lid="$(docker exec "$PREFIX-src-$cur" mysql -uroot -proot -Nse \
       "SELECT ID FROM information_schema.PROCESSLIST WHERE ID <> CONNECTION_ID() AND INFO LIKE '%$lock_query%' LIMIT 1" 2>/dev/null | tr -d ' \r\n')"
     [[ "$live_lid" == "$lid" ]] || { lid=""; echo "source lock expired during promotion; refusing to cut" >&2; exit 1; }
     curl -fsS "$PROXY_CTRL/point?name=source&to=$next&cut=1"
@@ -331,9 +347,9 @@ case "$fault" in
     # latest commits, so the server's stale-primary guard should refuse it.
     cur="$(curl -fsS "$PROXY_CTRL/status" | jq -r '.source.to')"
     stale="b"; [[ "$cur" == "b" ]] && stale="a"
-    cex "soak-src-$stale" mysql -uroot -proot -e "STOP REPLICA;" || true
+    cex "$PREFIX-src-$stale" mysql -uroot -proot -e "STOP REPLICA;" || true
     sleep 3
-    cex "soak-src-$cur" mysql -uroot -proot -e "INSERT INTO soak.t(v,u) VALUES ('stale-switch-marker',1),('stale-switch-marker',2);"
+    cex "$PREFIX-src-$cur" mysql -uroot -proot -e "INSERT INTO soak.t(v,u) VALUES ('stale-switch-marker',1),('stale-switch-marker',2);"
     curl -fsS "$PROXY_CTRL/point?name=source&to=$stale&cut=1"
     sleep "$dur"
     curl -fsS "$PROXY_CTRL/point?name=source&to=$cur&cut=1" || true
@@ -345,7 +361,7 @@ case "$fault" in
   switchover-purged)
     cur="$(curl -fsS "$PROXY_CTRL/status" | jq -r '.source.to')"
     purged="b"; [[ "$cur" == "b" ]] && purged="a"
-    cex "soak-src-$purged" mysql -uroot -proot -e "STOP REPLICA IO_THREAD; FLUSH BINARY LOGS; PURGE BINARY LOGS BEFORE DATE_ADD(NOW(), INTERVAL 1 HOUR);" || true
+    cex "$PREFIX-src-$purged" mysql -uroot -proot -e "STOP REPLICA IO_THREAD; FLUSH BINARY LOGS; PURGE BINARY LOGS BEFORE DATE_ADD(NOW(), INTERVAL 1 HOUR);" || true
     curl -fsS "$PROXY_CTRL/point?name=source&to=$purged&cut=1"
     sleep "$dur"
     curl -fsS "$PROXY_CTRL/point?name=source&to=$cur&cut=1" || true
@@ -356,25 +372,25 @@ case "$fault" in
     c="$(owner_container)"
     docker kill -s KILL "$c"
     sleep "$dur"
-    dc up -d "$(basename "$c" | sed 's/^soak-//')" >/dev/null 2>&1 || docker start "$c" >/dev/null
+    dc up -d "${c#"$PREFIX"-}" >/dev/null 2>&1 || docker start "$c" >/dev/null
     record "EVT:TASK_START_DISPATCHED,EVT:TASK_RUNNER_ERROR,DUMP_STALLED" ;;
   kill-meta)
-    docker kill -s KILL soak-meta
+    docker kill -s KILL "$PREFIX-meta"
     sleep "$dur"
     dc start meta
     record "META_UNREACHABLE,TASK_PERSIST_FAILED,METADATA_WRITE_BLOCKED,FINDINGS_PERSIST_FAILED,HEALTH_STALE" ;;
   meta-ro)
-    cex soak-meta mysql -uroot -proot -e "SET GLOBAL read_only=ON; SET GLOBAL super_read_only=ON;"
+    cex "$PREFIX-meta" mysql -uroot -proot -e "SET GLOBAL read_only=ON; SET GLOBAL super_read_only=ON;"
     sleep "$dur"
-    cex soak-meta mysql -uroot -proot -e "SET GLOBAL super_read_only=OFF; SET GLOBAL read_only=OFF;"
+    cex "$PREFIX-meta" mysql -uroot -proot -e "SET GLOBAL super_read_only=OFF; SET GLOBAL read_only=OFF;"
     record "TASK_PERSIST_FAILED,METADATA_WRITE_BLOCKED,FINDINGS_PERSIST_FAILED,EVENT_PERSIST_FAILED,META_UNREACHABLE,HEALTH_STALE,EVT:TASK_RUNNER_ERROR" ;;
   meta-cut)
-    ip="$(target_ip soak-meta)"
-    cex soak-proxy iptables -A OUTPUT -d "$ip" -j DROP
-    cex soak-proxy iptables -A INPUT -s "$ip" -j DROP
+    ip="$(target_ip "$PREFIX-meta")"
+    cex "$PREFIX-proxy" iptables -A OUTPUT -d "$ip" -j DROP
+    cex "$PREFIX-proxy" iptables -A INPUT -s "$ip" -j DROP
     sleep "$dur"
-    cex soak-proxy iptables -D OUTPUT -d "$ip" -j DROP || true
-    cex soak-proxy iptables -D INPUT -s "$ip" -j DROP || true
+    cex "$PREFIX-proxy" iptables -D OUTPUT -d "$ip" -j DROP || true
+    cex "$PREFIX-proxy" iptables -D INPUT -s "$ip" -j DROP || true
     record "META_UNREACHABLE,TASK_PERSIST_FAILED,HEALTH_STORE_UNAVAILABLE" ;;
   clock)
     echo "clock injection unavailable: no verified isolated worker clock" >&2
