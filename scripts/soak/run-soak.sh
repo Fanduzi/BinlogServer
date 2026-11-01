@@ -208,12 +208,15 @@ pause_run() {
 cleanup() {
   rc=$?
   trap - EXIT INT TERM
+  if [[ -n "${VERDICT_PID:-}" ]]; then
+    kill -TERM -- "-$VERDICT_PID" 2>/dev/null || true
+  fi
   for pid in $(jobs -pr); do
     case "$pid" in
-      "${LOAD_PID:-}"|"${SAMPLE_PID:-}"|"${ROT_PID:-}"|"${INJECT_PID:-}"|"${FORWARD_PID:-}"|"${EVIDENCE_WATCH_PID:-}"|"${PAUSE_PID:-}") kill "$pid" 2>/dev/null || true ;;
+      "${LOAD_PID:-}"|"${SAMPLE_PID:-}"|"${ROT_PID:-}"|"${INJECT_PID:-}"|"${FORWARD_PID:-}"|"${EVIDENCE_WATCH_PID:-}"|"${PAUSE_PID:-}"|"${VERDICT_PID:-}") kill "$pid" 2>/dev/null || true ;;
     esac
   done
-  for pid in "${LOAD_PID:-}" "${SAMPLE_PID:-}" "${ROT_PID:-}" "${INJECT_PID:-}" "${FORWARD_PID:-}" "${EVIDENCE_WATCH_PID:-}" "${PAUSE_PID:-}"; do
+  for pid in "${LOAD_PID:-}" "${SAMPLE_PID:-}" "${ROT_PID:-}" "${INJECT_PID:-}" "${FORWARD_PID:-}" "${EVIDENCE_WATCH_PID:-}" "${PAUSE_PID:-}" "${VERDICT_PID:-}"; do
     [[ -z "$pid" ]] || wait "$pid" 2>/dev/null || true
   done
   [[ -z "${LOAD_BIN:-}" ]] || rm -f -- "$LOAD_BIN"
@@ -529,7 +532,12 @@ snapshot "final" || true
 kill "$SAMPLE_PID" "$ROT_PID" 2>/dev/null || true
 
 log "phase5: verdict"
-python3 "$ROOT_DIR/scripts/soak/verdict.py" "$SOAK_WORK" | tee "$SOAK_WORK/report.md"
-rc="${PIPESTATUS[0]}"
+# Isolate replay descendants so an interrupt can stop the whole verifier.
+python3 -c 'import os, sys; os.setsid(); os.execv(sys.executable, [sys.executable, "-u", *sys.argv[1:]])' \
+  "$ROOT_DIR/scripts/soak/verdict.py" "$SOAK_WORK" >"$SOAK_WORK/report.md" &
+VERDICT_PID=$!
+if wait "$VERDICT_PID"; then rc=0; else rc=$?; fi
+VERDICT_PID=""
+cat "$SOAK_WORK/report.md"
 log "done rc=$rc work=$SOAK_WORK"
 exit "$rc"

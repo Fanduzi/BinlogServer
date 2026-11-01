@@ -556,6 +556,114 @@ wait "$INJECT_PID"
             proc.stdout.close()
             proc.stderr.close()
 
+    def test_term_during_verdict_stops_replay_process_group(self):
+        script = Path(__file__).with_name("run-soak.sh").read_text()
+        cleanup = script[script.index("cleanup() {"):script.index("# ---------- phase 0:")]
+        verdict = script[script.index('log "phase5: verdict"'):]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            work = root / "work"
+            work.mkdir()
+            soak = root / "scripts" / "soak"
+            soak.mkdir(parents=True)
+            (soak / "verdict.py").write_text("""\
+import os
+import subprocess
+import sys
+import time
+open(os.environ["PROBE_VERDICT_PID"], "w").write(str(os.getpid()))
+subprocess.Popen([sys.executable, "-c", '''import os, time
+open(os.environ["PROBE_CHILD_PID"], "w").write(str(os.getpid()))
+time.sleep(60)'''])
+time.sleep(60)
+""")
+            shell = """
+set -euo pipefail
+KEEP_UP=1
+log() { :; }
+dc() { return 1; }
+""" + cleanup + verdict
+            env = os.environ.copy()
+            env.update({
+                "ROOT_DIR": str(root), "SOAK_WORK": str(work),
+                "PROBE_VERDICT_PID": str(root / "verdict.pid"),
+                "PROBE_CHILD_PID": str(root / "child.pid"),
+            })
+            proc = subprocess.Popen(
+                ["bash", "-c", shell], env=env, stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE, text=True, start_new_session=True,
+            )
+            pids = []
+            try:
+                deadline = time.monotonic() + 5
+                markers = (root / "verdict.pid", root / "child.pid")
+                while not all(path.exists() and path.stat().st_size for path in markers):
+                    self.assertIsNone(proc.poll(), "verdict exited before replay started")
+                    self.assertLess(time.monotonic(), deadline, "replay did not start")
+                    time.sleep(0.05)
+                pids = [int(path.read_text()) for path in markers]
+                proc.send_signal(signal.SIGTERM)
+                try:
+                    self.assertEqual(proc.wait(timeout=5), 143)
+                except subprocess.TimeoutExpired:
+                    self.fail("orchestrator did not interrupt replay on TERM")
+                deadline = time.monotonic() + 3
+                for pid in pids:
+                    while True:
+                        status = subprocess.run(
+                            ["ps", "-p", str(pid), "-o", "stat="],
+                            capture_output=True, text=True,
+                        ).stdout.strip()
+                        if not status or status.startswith("Z"):
+                            break
+                        self.assertLess(time.monotonic(), deadline, f"replay PID {pid} survived")
+                        time.sleep(0.05)
+            finally:
+                for pid in pids:
+                    try:
+                        if os.getpgid(pid) == pid:
+                            os.killpg(pid, signal.SIGKILL)
+                        else:
+                            os.kill(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait()
+                proc.stderr.close()
+
+    def test_verdict_exit_status_and_report_are_preserved(self):
+        script = Path(__file__).with_name("run-soak.sh").read_text()
+        cleanup = script[script.index("cleanup() {"):script.index("# ---------- phase 0:")]
+        verdict = script[script.index('log "phase5: verdict"'):]
+        for exit_code in (0, 7):
+            with self.subTest(exit_code=exit_code), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                work = root / "work"
+                work.mkdir()
+                soak = root / "scripts" / "soak"
+                soak.mkdir(parents=True)
+                (soak / "verdict.py").write_text(
+                    f'print("replay report")\nraise SystemExit({exit_code})\n'
+                )
+                shell = """
+set -euo pipefail
+KEEP_UP=1
+log() { :; }
+dc() { return 1; }
+""" + cleanup + verdict
+                env = os.environ.copy()
+                env.update({"ROOT_DIR": str(root), "SOAK_WORK": str(work)})
+                result = subprocess.run(
+                    ["bash", "-c", shell], env=env, text=True,
+                    capture_output=True, timeout=5,
+                )
+                self.assertEqual(result.returncode, exit_code, result.stderr)
+                self.assertEqual(result.stdout, "replay report\n")
+                self.assertEqual((work / "report.md").read_text(), result.stdout)
+
     def test_internal_forwarder_is_reaped_when_orchestrator_exits(self):
         script = Path(__file__).with_name("run-soak.sh").read_text()
         cleanup = script[script.index("cleanup() {"):script.index("# ---------- phase 0:")]
