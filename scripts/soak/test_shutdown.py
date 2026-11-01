@@ -312,7 +312,7 @@ dc() { printf '%s\\n' "$*" >> "$DC_LOG"; }
 case "$*" in
   *"config --format json") printf '{"name":"%s","volumes":{},"services":{}}\\n' "$FAKE_PROJECT" ;;
   *mysqldump*) echo "GTID_PURGED='test-uuid:1';" ;;
-  *"SHOW REPLICA STATUS"*) echo "Slave_IO_Running: Yes" ;;
+  *"SHOW REPLICA STATUS"*) printf 'Replica_IO_Running: Yes\\nReplica_SQL_Running: Yes\\n' ;;
   *"inspect -f"*"soak-restore"*) printf '%064d\\n' 1 ;;
   *"soak-src-a"*"SELECT @@GLOBAL.SERVER_UUID"*) echo "11111111-1111-1111-1111-111111111111" ;;
   *"soak-src-b"*"SELECT @@GLOBAL.SERVER_UUID"*) echo "22222222-2222-2222-2222-222222222222" ;;

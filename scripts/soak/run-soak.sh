@@ -203,10 +203,20 @@ curl -fsS "$SOAK_PROXY_CTRL/status" | tee "$SOAK_WORK/proxy-status.json"
 log "phase1: source schema, src-b replica, meta migrate, baseline dump"
 sql_a "CREATE USER IF NOT EXISTS 'repl'@'%' IDENTIFIED BY 'replpass'; GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO 'repl'@'%'; CREATE DATABASE IF NOT EXISTS soak;"
 docker exec "$SOAK_CONTAINER_PREFIX-src-b" mysql -uroot -proot -e "CHANGE REPLICATION SOURCE TO SOURCE_HOST='src-a',SOURCE_USER='repl',SOURCE_PASSWORD='replpass',SOURCE_AUTO_POSITION=1,GET_SOURCE_PUBLIC_KEY=1; START REPLICA;"
+replica_ready=0
 for i in $(seq 1 60); do
-  state="$(docker exec "$SOAK_CONTAINER_PREFIX-src-b" mysql -uroot -proot -N -B -e "SHOW REPLICA STATUS\G" 2>/dev/null | grep -c "Slave_IO_Running: Yes" || true)"
-  [[ "$state" == "1" ]] && break; sleep 2
+  if state="$(docker exec "$SOAK_CONTAINER_PREFIX-src-b" mysql -uroot -proot -N -B -e "SHOW REPLICA STATUS\G" 2>/dev/null)" &&
+    awk '
+      $1 ~ /^(Replica|Slave)_IO_Running:$/ { io++; if (NF != 2 || $2 != "Yes") bad=1 }
+      $1 ~ /^(Replica|Slave)_SQL_Running:$/ { sql++; if (NF != 2 || $2 != "Yes") bad=1 }
+      END { exit !(io == 1 && sql == 1 && !bad) }
+    ' <<<"$state"; then
+    replica_ready=1
+    break
+  fi
+  sleep 2
 done
+(( replica_ready )) || { log "source-b replica IO/SQL threads did not become ready"; exit 1; }
 
 sql_meta "CREATE DATABASE IF NOT EXISTS soak_meta;"
 # s3mock has no auto-create: without the bucket every upload fails with

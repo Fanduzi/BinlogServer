@@ -19,6 +19,7 @@
 | `gtid_intervals.py` | 判定器的 GTID 区间集合和保序事件段，避免把连续序号逐个保留在内存中 |
 | `test_gtid_intervals.py` / `test_verdict_gtids.py` | 区间集合、事件顺序及 GTID 判项的离线等价与规模回归 |
 | `test_shutdown.py` | 不启动容器的退出回归：TERM 后编排器回收负载、采样、轮转和注入任务 |
+| `test_replica_start.py` | 启动回归：兼容新旧 MySQL 复制状态，IO 或 SQL 线程未就绪时拒绝继续 |
 | `test_inject_diskfull.py` | 模拟 Docker 检查：未显式隔离、设备共享或无法验证时不填盘 |
 | `test_inject_clock.py` | 模拟 Docker 检查：没有隔离时不执行系统时钟修改 |
 | `test_inject_network.py` | 模拟代理双向切换后网络故障目标，拒绝未知源 |
@@ -76,6 +77,8 @@ SOAK_CONTAINER_PREFIX=isolated SOAK_WORK=/tmp/binlog-soak-isolated \
 为防止覆盖证据，`SOAK_WORK` 必须不存在或为空；不合法的故障集或轮数在启动前拒绝。
 启动前还会检查 Compose 项目、容器名和声明的卷，发现已有资源则拒绝复用，
 不停止容器或删除数据；Docker 状态无法读取时同样拒绝启动。
+拓扑启动后必须在限时内观察到 source B 的复制 IO 和 SQL 线程均为 `Yes`；
+新旧 MySQL 状态字段均可识别，缺失、歧义或不可读取时停止而不是继续。
 同机同项目用 `/tmp/binlogserver-soak-<project>.lock` 防止并发启动；
 异常强杀可能遗留锁，需先确认没有运行中的编排器再手工处理。此锁不跨宿主机。
 负载先编译为临时二进制并直接启动；退出或收到 INT/TERM 时，编排器停止并
