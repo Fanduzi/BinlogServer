@@ -401,15 +401,25 @@ snapshot() { # label
   master_file="$(awk 'NR==2{print $1}' "$out/locked.txt")"
   master_pos="$(awk 'NR==2{print $2}' "$out/locked.txt")"
   chk="$(awk 'NR==3{print $NF}' "$out/locked.txt")"
-  printf '%s\t%s\t%s\t%s\t%s\n' "$(ts)" "$n" "$master_file" "$master_pos" "$chk" >>"$SOAK_WORK/snapshots.tsv"
+  local snapshot_ts; snapshot_ts="$(ts)"
   printf '%s\n' "$gset" >"$out/gtid_executed.txt"
-  api "/api/tasks/$TASK_ID/checkpoint" >"$out/checkpoint.json" 2>/dev/null || true
-  s3_keys >"$out/objects.txt" 2>/dev/null || true
+  api "/api/tasks/$TASK_ID/checkpoint" >"$out/checkpoint.json" 2>/dev/null || {
+    log "snapshot $n checkpoint unavailable"; return 1
+  }
+  s3_keys >"$out/objects.txt" 2>/dev/null || {
+    log "snapshot $n object listing unavailable"; return 1
+  }
   local owner wfiles
-  owner="$(basename "$(api "/api/tasks/$TASK_ID" | jq -r .owner_worker_id)")"
+  owner="$(api "/api/tasks/$TASK_ID" | jq -er '.owner_worker_id | strings')" || {
+    log "snapshot $n owner unavailable"; return 1
+  }
   case "$owner" in "$SOAK_CONTAINER_PREFIX-w1"|"$SOAK_CONTAINER_PREFIX-w2") ;; *) log "invalid snapshot owner $owner"; return 1 ;; esac
-  { docker exec "$owner" sh -c 'ls -lR /data' 2>/dev/null \
-    || { wfiles="$(mktemp -d "$out/wfiles.XXXXXX")" && docker cp "$owner:/data/." "$wfiles" 2>/dev/null && ls -lR "$wfiles"; }; } >"$out/worker-files.txt" 2>/dev/null || true
+  if ! { docker exec "$owner" sh -c 'ls -lR /data' 2>/dev/null \
+    || { wfiles="$(mktemp -d "$out/wfiles.XXXXXX")" && docker cp "$owner:/data/." "$wfiles" 2>/dev/null && ls -lR "$wfiles"; }; } >"$out/worker-files.txt" 2>/dev/null; then
+    log "snapshot $n worker files unavailable"; return 1
+  fi
+  printf '%s\n' "$owner" >"$out/owner.txt"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$snapshot_ts" "$n" "$master_file" "$master_pos" "$chk" >>"$SOAK_WORK/snapshots.tsv"
   log "snapshot $n at $master_file:$master_pos checksum=$chk"
 }
 

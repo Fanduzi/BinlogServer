@@ -28,13 +28,13 @@
 | `test_inject_object.py` | 模拟对象篡改/删除后的 finding、恢复、异常和中断 |
 | `test_inject_switchover.py` | 模拟 Docker/代理：双向切换、目标落后及读锁失效时拒绝切换 |
 | `test_schedule.py` | 模拟时间和健康状态，验证注入最小间隔及恢复门 |
-| `test_snapshot.py` | 模拟快照采集，验证重复标签和 worker 盘回退不会覆盖证据 |
+| `test_snapshot.py` | 模拟快照采集，验证采集失败不记成功，重复标签和 worker 盘回退不会覆盖证据 |
 | `test_verdict_injections.py` | 离线判定回归：注入计划缺失、格式错误或故障次数不匹配时失败 |
 | `test_verdict_collection.py` | 离线采集回归：保留旧证据、拒绝不完整列表和不一致副本 |
 | `test_verdict_health.py` | 离线健康判定回归：未采样分钟与全豁免窗口不能假绿 |
 | `test_verdict_load.py` | 离线负载判定回归：吞吐、时长和轮转证据须覆盖运行窗口 |
 | `test_verdict_resources.py` | 离线资源判定回归：缺失、稀疏、无效或超限样本失败 |
-| `test_verdict_replays.py` | 离线回放回归：快照计划缺失、有损回放或无有效 GTID/checksum 时失败 |
+| `test_verdict_replays.py` | 离线回放回归：快照证据不完整、有损回放或无有效 GTID/checksum 时失败 |
 
 配套：`deploy/soak/`（compose 拓扑：src-a/src-b GTID 源、meta、s3mock
 对象存储、可重指 TCP 代理 soak-proxy、cp、w1、w2、独立 restore 实例）。
@@ -94,6 +94,8 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
 下一次注入须等最小间隔结束且任务为 RUNNING、`/api/health` 返回 200；
 等待期间仍采样和安排快照。若长跑结束时仍未恢复，未执行的计划故障使判定失败。
 快照标签必须是新目录；worker 已退出时复制到新建的唯一目录，不递归删除旧证据。
+快照只有在 checkpoint、对象列表和目标 worker 文件清单采集成功后才写入
+`snapshots.tsv`，并在目录中保存 `owner.txt`；失败时保留已采集文件但不记成功。
 
 ## 依赖
 
@@ -171,7 +173,9 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
   `soak-restore` 的数据库和 GTID，禁止指向任何需保留数据的实例。
 - `snapshot_plan`：逐项核对计划与实际快照（默认至少 10 个随机点，以及
   `latest`、`final`）；冒烟可设 `SOAK_MIN_SNAPSHOTS` 降低最低随机点数，
-  但这不是 H1 生产验收。
+  但这不是 H1 生产验收。每个快照还须有匹配本次前缀的 worker 身份、
+  非空源库和 worker 文件清单、有效 checkpoint JSON 与对象列表文件；
+  历史证据缺少 `owner.txt` 时拒绝判定。
 - `injection_plan`：逐项核对 `injection-plan.tsv` 的计划次数与实际成功记录；
   缺计划、计划错误或任何故障未打完时失败。H1 另要求完整故障类各至少三次；
   历史证据没有计划时不能判定完整。

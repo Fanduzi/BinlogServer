@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # input: verdict.py with scoped Docker commands, synthetic snapshots, GTIDs and replay outcomes
-# output: checks project-scoped replay and fail-closed snapshot and checksum verdicts
+# output: checks project-scoped replay and fail-closed snapshot evidence and checksum verdicts
 # pos: offline regression for soak replay evidence, without Docker or MySQL
 # note: if this file changes, update this header and scripts/soak/README.md.
 import importlib.util
@@ -17,7 +17,7 @@ GTID = "11111111-1111-1111-1111-111111111111:1-2"
 
 
 class ReplayVerdictTest(unittest.TestCase):
-    def verdict(self, plan, records, outcome, gtid=GTID, minimum=1):
+    def verdict(self, plan, records, outcome, gtid=GTID, minimum=1, evidence=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             if plan is not None:
@@ -29,11 +29,23 @@ class ReplayVerdictTest(unittest.TestCase):
                     folder = root / "snapshots" / parts[1]
                     folder.mkdir(parents=True, exist_ok=True)
                     (folder / "gtid_executed.txt").write_text(gtid)
+                    files = {
+                        "owner.txt": "soak-w1\n",
+                        "locked.txt": "locked snapshot\n",
+                        "checkpoint.json": '{"file":"bin.1"}\n',
+                        "objects.txt": "",
+                        "worker-files.txt": "/data:\n",
+                    }
+                    for name, text in files.items():
+                        value = (evidence or {}).get((parts[1], name), text)
+                        if value is not None:
+                            (folder / name).write_text(value)
             spec = importlib.util.spec_from_file_location(
                 "soak_verdict", Path(__file__).with_name("verdict.py")
             )
             module = importlib.util.module_from_spec(spec)
-            with patch.object(sys, "argv", ["verdict.py", str(root)]):
+            with patch.object(sys, "argv", ["verdict.py", str(root)]), \
+                    patch.dict(os.environ, {"SOAK_CONTAINER_PREFIX": "soak"}):
                 spec.loader.exec_module(module)
             module.MIN_SNAPSHOTS = minimum
             module.replay_point = lambda *args, **kwargs: (dict(outcome), None)
@@ -81,6 +93,22 @@ class ReplayVerdictTest(unittest.TestCase):
         )
         self.assertTrue(checks["snapshot_plan"]["ok"])
         self.assertTrue(checks["replay_checksums"]["ok"])
+
+    def test_incomplete_snapshot_evidence_cannot_pass_even_with_matching_replay(self):
+        records = "1\ts1\tbin.1\t4\t123\n2\tlatest\tbin.1\t5\t123\n3\tfinal\tbin.1\t6\t123\n"
+        for name, value in (
+            ("owner.txt", None), ("owner.txt", "null\n"), ("owner.txt", "other-w1\n"),
+            ("locked.txt", None), ("locked.txt", ""), ("checkpoint.json", None),
+            ("checkpoint.json", "{bad json"), ("objects.txt", None),
+            ("worker-files.txt", None), ("worker-files.txt", ""),
+        ):
+            with self.subTest(name=name, value=value):
+                checks = self.verdict(
+                    "s1\nlatest\nfinal\n", records, {"covered": True, "checksum": "123"},
+                    evidence={("final", name): value},
+                )
+                self.assertFalse(checks["snapshot_plan"]["ok"])
+                self.assertFalse(checks["replay_checksums"]["ok"])
 
     def test_covered_matching_checksum_with_replay_errors_fails(self):
         checks = self.verdict(

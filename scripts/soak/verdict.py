@@ -609,6 +609,25 @@ def verify_snapshot_plan(snaps):
     differences = [f"{name}: {actual[name]}/{plan.count(name)}"
                    for name in sorted(set(plan) | set(actual))
                    if actual[name] != plan.count(name)]
+    if not differences:
+        for name in plan:
+            path = os.path.join(WORK, "snapshots", name)
+            try:
+                with open(os.path.join(path, "owner.txt")) as fh:
+                    owner = fh.read().strip()
+                if owner not in (f"{PREFIX}-w1", f"{PREFIX}-w2"):
+                    raise ValueError("invalid worker owner")
+                for filename in ("locked.txt", "worker-files.txt"):
+                    if os.path.getsize(os.path.join(path, filename)) == 0:
+                        raise ValueError(f"empty {filename}")
+                with open(os.path.join(path, "checkpoint.json")) as fh:
+                    checkpoint = json.load(fh)
+                if not isinstance(checkpoint, dict) or not checkpoint:
+                    raise ValueError("invalid checkpoint")
+                if not os.path.isfile(os.path.join(path, "objects.txt")):
+                    raise ValueError("missing objects.txt")
+            except (OSError, ValueError) as err:
+                differences.append(f"{name}: incomplete evidence ({err})")
     check("snapshot_plan", not differences,
           "; ".join(differences) if differences else f"{len(snaps)} planned snapshots recorded")
     return not differences
