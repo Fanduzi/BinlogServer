@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# input: soak duration, load, fault set, evidence directory, container prefix, ports and compose env
+# input: soak duration, load, fault set, evidence directory, prefix, ports and optional internal forwarder
 # output: a soak evidence bundle or read-only preflight; full H1 is blocked until clock isolation exists
-#         owned background jobs, including the current injector, stop on exit
+#         owned background jobs, including the injector and forwarder, stop on exit
 # pos: orchestrator for ADR 0009 §6; load/inject/sample/rotate run concurrently, verdict.py scores at the end
 # note: if this file changes, update this header and scripts/soak/README.md.
 set -euo pipefail
@@ -12,6 +12,13 @@ export SOAK_WORK="${SOAK_WORK:-$ROOT_DIR/tmp/soak}"
 export SOAK_CONTAINER_PREFIX="${SOAK_CONTAINER_PREFIX:-soak}"
 [[ "$SOAK_CONTAINER_PREFIX" =~ ^[a-z0-9][a-z0-9_-]*$ && ${#SOAK_CONTAINER_PREFIX} -le 40 ]] || {
   echo "invalid SOAK_CONTAINER_PREFIX" >&2; exit 1
+}
+FORWARD_INTERNAL="${SOAK_INTERNAL_FORWARD:-0}"
+[[ "$FORWARD_INTERNAL" == "0" || "$FORWARD_INTERNAL" == "1" ]] || {
+  echo "invalid SOAK_INTERNAL_FORWARD" >&2; exit 1
+}
+[[ "$FORWARD_INTERNAL" != "1" || "$SOAK_CONTAINER_PREFIX" != "soak" ]] || {
+  echo "internal forwarding requires an isolated container prefix" >&2; exit 1
 }
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-binlog-$SOAK_CONTAINER_PREFIX}"
 export SOAK_API="${SOAK_API:-http://127.0.0.1:${SOAK_API_PORT:-18080}}"
@@ -69,6 +76,11 @@ case "$FAULT_SET" in
   smoke) FLIST=("${FAULTS_SMOKE[@]}") ;;
   *) echo "unknown fault set: $FAULT_SET" >&2; exit 1 ;;
 esac
+if [[ "$FORWARD_INTERNAL" == "1" ]]; then
+  [[ "$FAULT_SET" == "smoke" && "${SOAK_VERDICT_PROFILE:-h1}" == "smoke" ]] || {
+    echo "internal forwarding is for smoke runs only" >&2; exit 1
+  }
+fi
 [[ "$FAULT_ROUNDS" =~ ^[1-9][0-9]*$ ]] || { echo "invalid fault rounds: $FAULT_ROUNDS" >&2; exit 1; }
 [[ "$SNAP_N" =~ ^[1-9][0-9]*$ ]] || { echo "invalid snapshot count: $SNAP_N" >&2; exit 1; }
 [[ "$GAP" =~ ^[0-9]+$ ]] || { echo "invalid injection gap: $GAP" >&2; exit 1; }
@@ -97,7 +109,18 @@ if [[ "$SOAK_CONTAINER_PREFIX" != "soak" ]]; then
   ' <<<"$compose_config" >/dev/null || {
     echo "compose services do not match SOAK_CONTAINER_PREFIX" >&2; exit 1
   }
-  jq -e --arg a "$SOAK_SRC_A_PORT" --arg b "$SOAK_SRC_B_PORT" --arg s3 "$SOAK_S3_PORT" \
+  if [[ "$FORWARD_INTERNAL" == "1" ]]; then
+    jq -e --arg project "$project" '
+      (.networks.default.internal == true) and
+      ([.networks[]? | select(.internal != true or .external == true or
+                               ((.name // "") | startswith($project + "_") | not))] | length == 0) and
+      ([.services[].ports[]?] | length == 0) and
+      ([.services[] | select((.network_mode // "") != "" and .network_mode != "none")] | length == 0)
+    ' <<<"$compose_config" >/dev/null || {
+      echo "internal forwarding requires private project networks and no published ports" >&2; exit 1
+    }
+  else
+    jq -e --arg a "$SOAK_SRC_A_PORT" --arg b "$SOAK_SRC_B_PORT" --arg s3 "$SOAK_S3_PORT" \
     --arg ctrl "$SOAK_PROXY_CTRL_PORT" --arg src "$SOAK_PROXY_SRC_PORT" --arg api "$SOAK_API_PORT" \
     --arg w1 "$SOAK_W1_HEALTH_PORT" --arg w2 "$SOAK_W2_HEALTH_PORT" '
     .services as $s |
@@ -108,9 +131,10 @@ if [[ "$SOAK_CONTAINER_PREFIX" != "soak" ]]; then
     bound("proxy"; 9999; $ctrl) and bound("proxy"; 23306; $src) and bound("cp"; 8080; $api) and
     bound("w1"; 8081; $w1) and bound("w2"; 8081; $w2) and
     ([$s[].ports[]? | select(.host_ip != "127.0.0.1")] | length == 0)
-  ' <<<"$compose_config" >/dev/null || {
-    echo "compose published ports do not match isolated localhost endpoints" >&2; exit 1
-  }
+    ' <<<"$compose_config" >/dev/null || {
+      echo "compose published ports do not match isolated localhost endpoints" >&2; exit 1
+    }
+  fi
 fi
 [[ "$project" =~ ^[a-z0-9][a-z0-9_-]*$ && -d /tmp && -w /tmp ]] || { echo "invalid project or lock directory" >&2; exit 1; }
 RUN_LOCK="/tmp/binlogserver-soak-${project}.lock"
@@ -126,6 +150,14 @@ while IFS= read -r name; do
     echo "refusing to reuse existing volume: $name" >&2; exit 1
   fi
 done <<<"$declared_volumes"
+existing_networks="$(docker network ls --format '{{.Name}}')" || { echo "cannot list docker networks" >&2; exit 1; }
+declared_networks="$(jq -r '(.networks // {})[] | .name // empty' <<<"$compose_config")"
+while IFS= read -r name; do
+  [[ -n "$name" ]] || continue
+  if grep -Fxq -- "$name" <<<"$existing_networks"; then
+    echo "refusing to reuse existing network: $name" >&2; exit 1
+  fi
+done <<<"$declared_networks"
 project_containers="$(docker ps -aq --filter "label=com.docker.compose.project=$project")" || { echo "cannot list compose containers" >&2; exit 1; }
 [[ -z "$project_containers" ]] || { echo "refusing to reuse compose project: $project" >&2; exit 1; }
 existing_containers="$(docker ps -a --format '{{.Names}}')" || { echo "cannot list docker containers" >&2; exit 1; }
@@ -172,10 +204,10 @@ cleanup() {
   trap - EXIT INT TERM
   for pid in $(jobs -pr); do
     case "$pid" in
-      "${LOAD_PID:-}"|"${SAMPLE_PID:-}"|"${ROT_PID:-}"|"${INJECT_PID:-}") kill "$pid" 2>/dev/null || true ;;
+      "${LOAD_PID:-}"|"${SAMPLE_PID:-}"|"${ROT_PID:-}"|"${INJECT_PID:-}"|"${FORWARD_PID:-}") kill "$pid" 2>/dev/null || true ;;
     esac
   done
-  for pid in "${LOAD_PID:-}" "${SAMPLE_PID:-}" "${ROT_PID:-}" "${INJECT_PID:-}"; do
+  for pid in "${LOAD_PID:-}" "${SAMPLE_PID:-}" "${ROT_PID:-}" "${INJECT_PID:-}" "${FORWARD_PID:-}"; do
     [[ -z "$pid" ]] || wait "$pid" 2>/dev/null || true
   done
   [[ -z "${LOAD_BIN:-}" ]] || rm -f -- "$LOAD_BIN"
@@ -193,6 +225,21 @@ trap 'exit 143' TERM
 # ---------- phase 0: topology ----------
 # servers boot-validate the meta schema and exit while it is absent, so infra
 # comes up first, migrate runs, and only then cp/w1/w2 start.
+if [[ "$FORWARD_INTERNAL" == "1" ]]; then
+  python3 "$ROOT_DIR/scripts/soak/internal_forward.py" "$SOAK_CONTAINER_PREFIX" \
+    "$SOAK_SRC_A_PORT" "$SOAK_SRC_B_PORT" "$SOAK_S3_PORT" "$SOAK_PROXY_CTRL_PORT" \
+    "$SOAK_PROXY_SRC_PORT" "$SOAK_API_PORT" "$SOAK_W1_HEALTH_PORT" "$SOAK_W2_HEALTH_PORT" \
+    >"$SOAK_WORK/logs/internal-forward.log" 2>&1 &
+  FORWARD_PID=$!
+  forward_ready=0
+  for _ in $(seq 1 50); do
+    if grep -Fxq READY "$SOAK_WORK/logs/internal-forward.log"; then forward_ready=1; break; fi
+    kill -0 "$FORWARD_PID" 2>/dev/null || break
+    sleep 0.1
+  done
+  (( forward_ready )) || { log "internal forwarder failed to start"; exit 1; }
+  log "internal forwarder ready"
+fi
 log "phase0: compose up (infra)"
 dc up -d --build --wait src-a src-b meta s3mock proxy http503 restore
 curl -fsS -X PUT "$S3_HTTP/binlog-soak" >/dev/null 2>&1 || true # create if absent; s3mock ignores auth
@@ -381,6 +428,9 @@ log "phase3: run for ${DUR}s; faults=${#FLIST[@]}x$FAULT_ROUNDS gap=${GAP}s snap
 sleep "${SOAK_WARMUP_SEC:-120}"
 
 while (( $(ts) < END_TS )); do
+  if [[ "$FORWARD_INTERNAL" == "1" ]] && ! kill -0 "$FORWARD_PID" 2>/dev/null; then
+    log "internal forwarder exited during the run"; exit 1
+  fi
   now=$(ts)
   if ((${#snapshot_times[@]} > 0)) && (( now >= snapshot_times[0] )); then
     idx=$(( SNAP_N - ${#snapshot_times[@]} + 1 ))

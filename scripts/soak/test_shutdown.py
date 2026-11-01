@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # input: run-soak.sh preflight, scoped endpoints, cleanup and signal traps
-# output: regression checks for isolation, preflight and process cleanup
+# output: checks isolation, preflight, forwarder lifecycle and process cleanup
 # pos: isolated orchestrator safety test; does not start Docker or MySQL
 # note: if this file changes, update this header and scripts/soak/README.md.
 import json
@@ -38,9 +38,12 @@ class ShutdownTest(unittest.TestCase):
             services[name].setdefault("ports", []).append(
                 {"target": target, "published": ports[key], "host_ip": "127.0.0.1", "protocol": "tcp"}
             )
-        config = {"name": "binlog-isolated", "volumes": {}, "services": services}
+        config = {"name": "binlog-isolated", "volumes": {}, "services": services,
+                  "networks": {"default": {"name": "binlog-isolated_default", "internal": True}}}
         script = Path(__file__).with_name("run-soak.sh")
-        for mode in ("valid", "foreign_name", "wrong_port", "public_port"):
+        for mode in ("valid", "foreign_name", "wrong_port", "public_port", "internal",
+                     "internal_public_network", "internal_published_port", "internal_host",
+                     "internal_other_network", "internal_h1"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 fakebin = root / "bin"
@@ -49,7 +52,7 @@ class ShutdownTest(unittest.TestCase):
                 docker.write_text("""#!/bin/sh
 case "$*" in
   *"config --format json") printf '%s\\n' "$FAKE_CONFIG" ;;
-  "volume ls --format {{.Name}}"|"ps -a --format {{.Names}}"|"ps -aq --filter "*)
+  "volume ls --format {{.Name}}"|"network ls --format {{.Name}}"|"ps -a --format {{.Names}}"|"ps -aq --filter "*)
     exit 0 ;;
   *) echo "$*" >> "$FAKE_MUTATIONS"; exit 55 ;;
 esac
@@ -62,6 +65,20 @@ esac
                     current["services"]["cp"]["ports"][0]["published"] = "18080"
                 elif mode == "public_port":
                     current["services"]["cp"]["ports"][0]["host_ip"] = "0.0.0.0"
+                elif mode.startswith("internal"):
+                    for service in current["services"].values():
+                        service.pop("ports", None)
+                    if mode == "internal_public_network":
+                        current["networks"]["default"]["internal"] = False
+                    elif mode == "internal_published_port":
+                        current["services"]["cp"]["ports"] = [
+                            {"target": 8080, "published": ports["SOAK_API_PORT"],
+                             "host_ip": "127.0.0.1", "protocol": "tcp"}
+                        ]
+                    elif mode == "internal_host":
+                        current["services"]["cp"]["network_mode"] = "host"
+                    elif mode == "internal_other_network":
+                        current["networks"]["shared"] = {"name": "shared", "internal": True}
                 env = os.environ.copy()
                 env.update(ports)
                 env.update({
@@ -71,9 +88,12 @@ esac
                     "SOAK_FAULT_SET": "smoke", "SOAK_DISKFULL_ISOLATED": "1",
                     "SOAK_PREFLIGHT_ONLY": "1",
                 })
+                if mode.startswith("internal"):
+                    env["SOAK_INTERNAL_FORWARD"] = "1"
+                    env["SOAK_VERDICT_PROFILE"] = "h1" if mode == "internal_h1" else "smoke"
                 result = subprocess.run(["bash", str(script)], env=env,
                                         capture_output=True, text=True, timeout=5)
-                self.assertEqual(result.returncode == 0, mode == "valid", result.stderr)
+                self.assertEqual(result.returncode == 0, mode in ("valid", "internal"), result.stderr)
                 self.assertFalse((root / "mutations").exists())
                 self.assertFalse((root / "work").exists())
 
@@ -87,7 +107,7 @@ esac
             docker.write_text("""#!/bin/sh
 case "$*" in
   *"config --format json") printf '{"name":"test-%s","volumes":{},"services":{}}\\n' "$FAKE_ID" ;;
-  "volume ls --format {{.Name}}"|"ps -a --format {{.Names}}"|"ps -aq --filter "*)
+  "volume ls --format {{.Name}}"|"network ls --format {{.Name}}"|"ps -a --format {{.Names}}"|"ps -aq --filter "*)
     exit 0 ;;
   *) echo "$*" >> "$FAKE_MUTATIONS"; exit 55 ;;
 esac
@@ -171,7 +191,7 @@ esac
 
     def test_existing_compose_resources_are_not_touched(self):
         script = Path(__file__).with_name("run-soak.sh")
-        for mode in ("volume", "container", "project", "unavailable"):
+        for mode in ("volume", "network", "container", "project", "unavailable"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 fakebin = root / "bin"
@@ -181,9 +201,11 @@ esac
 case "$*" in
   *"config --format json")
     [ "$FAKE_MODE" != unavailable ] || exit 1
-    echo '{"name":"test-project","volumes":{"data":{"name":"test-volume"}},"services":{"src":{"container_name":"test-container"}}}' ;;
+    echo '{"name":"test-project","volumes":{"data":{"name":"test-volume"}},"networks":{"default":{"name":"test-network"}},"services":{"src":{"container_name":"test-container"}}}' ;;
   "volume ls --format {{.Name}}")
     [ "$FAKE_MODE" != volume ] || echo test-volume ;;
+  "network ls --format {{.Name}}")
+    [ "$FAKE_MODE" != network ] || echo test-network ;;
   "ps -aq --filter label=com.docker.compose.project=test-project")
     [ "$FAKE_MODE" != project ] || echo existing-id ;;
   "ps -a --format {{.Names}}")
@@ -454,7 +476,8 @@ sleep 60 & LOAD_PID=$!
 sleep 60 & SAMPLE_PID=$!
 sleep 60 & ROT_PID=$!
 sleep 60 & INJECT_PID=$!
-printf '%s %s %s %s\\n' "$LOAD_PID" "$SAMPLE_PID" "$ROT_PID" "$INJECT_PID"
+sleep 60 & FORWARD_PID=$!
+printf '%s %s %s %s %s\\n' "$LOAD_PID" "$SAMPLE_PID" "$ROT_PID" "$INJECT_PID" "$FORWARD_PID"
 wait "$INJECT_PID"
 """
         proc = subprocess.Popen(
@@ -467,7 +490,7 @@ wait "$INJECT_PID"
         children = []
         try:
             children = [int(pid) for pid in proc.stdout.readline().split()]
-            self.assertEqual(len(children), 4)
+            self.assertEqual(len(children), 5)
             proc.send_signal(signal.SIGTERM)
             exit_code = proc.wait(timeout=5)
             for pid in children:
@@ -485,6 +508,55 @@ wait "$INJECT_PID"
                 proc.wait()
             proc.stdout.close()
             proc.stderr.close()
+
+    def test_internal_forwarder_is_reaped_when_orchestrator_exits(self):
+        script = Path(__file__).with_name("run-soak.sh").read_text()
+        cleanup = script[script.index("cleanup() {"):script.index("# ---------- phase 0:")]
+        start = script.index("# ---------- phase 0: topology ----------")
+        setup = script[start:script.index('log "phase0: compose up (infra)"', start)]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "scripts" / "soak").mkdir(parents=True)
+            (root / "logs").mkdir()
+            helper = root / "scripts" / "soak" / "internal_forward.py"
+            helper.write_text("import time\nprint('READY', flush=True)\ntime.sleep(60)\n")
+            env = os.environ.copy()
+            env.update({
+                "ROOT_DIR": str(root), "SOAK_WORK": str(root), "SOAK_CONTAINER_PREFIX": "isolated",
+                "SOAK_SRC_A_PORT": "34306", "SOAK_SRC_B_PORT": "34307", "SOAK_S3_PORT": "30001",
+                "SOAK_PROXY_CTRL_PORT": "30999", "SOAK_PROXY_SRC_PORT": "34316",
+                "SOAK_API_PORT": "19080", "SOAK_W1_HEALTH_PORT": "19081", "SOAK_W2_HEALTH_PORT": "19082",
+            })
+            shell = r"""
+set -euo pipefail
+KEEP_UP=1
+FORWARD_INTERNAL=1
+log() { :; }
+dc() { return 1; }
+""" + cleanup + setup + r"""
+printf '%s\n' "$FORWARD_PID"
+wait "$FORWARD_PID"
+"""
+            process = subprocess.Popen(["bash", "-c", shell], env=env,
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            forward_pid = None
+            try:
+                forward_pid = int(process.stdout.readline())
+                process.send_signal(signal.SIGTERM)
+                self.assertEqual(process.wait(timeout=5), 143)
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(forward_pid, 0)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+                if forward_pid is not None:
+                    try:
+                        os.kill(forward_pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                process.stdout.close()
+                process.stderr.close()
 
 
 if __name__ == "__main__":

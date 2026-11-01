@@ -19,7 +19,7 @@ class FaultScheduleTest(unittest.TestCase):
             (root / "logs").mkdir()
             setup = r"""
 set -euo pipefail
-NOW=0 DUR=100 SNAP_N=0 END_TS=45 GAP=10 FAULT_ROUNDS=1
+NOW=0 DUR=100 SNAP_N=0 END_TS=45 GAP=10 FAULT_ROUNDS=1 FORWARD_INTERNAL=0
 FLIST=(first second)
 ROOT_DIR=/unused TASK_ID=1 API=http://unused
 AUTH=()

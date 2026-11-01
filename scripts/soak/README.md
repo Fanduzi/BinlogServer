@@ -14,6 +14,8 @@
 |---|---|
 | `run-soak.sh` | 编排器：拓扑拉起 → 任务创建 → 负载/采样/轮转/快照/注入并发 → verdict |
 | `inject.sh` | 故障注入层：每个故障执行+恢复+写 `injections.tsv`（seq fault target start end expect_kinds） |
+| `internal_forward.py` | 仅冒烟用：通过本地 `docker exec` 在 internal 网络与 localhost 之间转发 TCP |
+| `test_internal_forward.py` | 离线转发回归：二进制流、固定目标、端口冲突和退出回收 |
 | `load.go` | TPS 驱动：共享令牌桶控速，DML 混合（55% insert / 25% update / 15% delete / 5% marker）+ DDL 旁路；末尾输出 avg tps |
 | `verdict.py` | 独立验证：GTID 连续性/无重叠、N 点回放校验、注入↔finding 交叉、健康分钟比、资源有界 |
 | `gtid_intervals.py` | 判定器的 GTID 区间集合和保序事件段，避免把连续序号逐个保留在内存中 |
@@ -72,10 +74,14 @@ SOAK_CONTAINER_PREFIX=isolated SOAK_WORK=/tmp/binlog-soak-isolated \
 `SOAK_PROXY_SRC_PORT`、`SOAK_API_PORT`、`SOAK_W1_HEALTH_PORT` 和
 `SOAK_W2_HEALTH_PORT`。控制 API、代理、对象存储、负载和 worker 指标
 只能连接这些本机端口；配置不一致时在启动前拒绝。
+`SOAK_INTERNAL_FORWARD=1` 仅用于 `SOAK_VERDICT_PROFILE=smoke` 的隔离项目：
+Compose 必须只含项目独有的 internal 网络且不能发布任何端口；编排器启动
+localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `docker exec`
+转发，开销可能导致采样或吞吐不达标，不能用于 H1 证据。
 `SOAK_PREFLIGHT_ONLY=1` 只检查已有资源、端口和 Compose 配置，不启动拓扑；
 它不验证磁盘隔离，检查通过也不代表可以进行满盘注入。
 为防止覆盖证据，`SOAK_WORK` 必须不存在或为空；不合法的故障集或轮数在启动前拒绝。
-启动前还会检查 Compose 项目、容器名和声明的卷，发现已有资源则拒绝复用，
+启动前还会检查 Compose 项目、容器名和声明的卷及网络，发现已有资源则拒绝复用，
 不停止容器或删除数据；Docker 状态无法读取时同样拒绝启动。
 拓扑启动后必须在限时内观察到 source B 的复制 IO 和 SQL 线程均为 `Yes`；
 新旧 MySQL 状态字段均可识别，缺失、歧义或不可读取时停止而不是继续。
