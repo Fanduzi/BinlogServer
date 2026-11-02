@@ -14,6 +14,7 @@ import (
 	"io"
 	"math/rand"
 	"net"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -72,6 +73,83 @@ func TestFailureCategories(t *testing.T) {
 	empty.record(nil)
 	if got := empty.summary(); got != "" {
 		t.Errorf("nil error counted: %q", got)
+	}
+}
+
+func updateSeed() int64 {
+	var seed int64
+	for seed = 1; ; seed++ {
+		roll := rand.New(rand.NewSource(seed)).Intn(100)
+		if roll >= 55 && roll < 80 {
+			return seed
+		}
+	}
+}
+
+func TestUpdateUsesBoundedPrimaryKeyRange(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	seed := updateSeed()
+	predict := rand.New(rand.NewSource(seed))
+	predict.Intn(100)
+	const maxID = int64(250000)
+	start := maxID - int64(*maxRows) + 1 + predict.Int63n(int64(*maxRows))
+	end := start + min(int64(9), maxID-start)
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT MAX(id) FROM soak.t")).
+		WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(maxID))
+	mock.ExpectExec(regexp.QuoteMeta("UPDATE soak.t SET v=CONCAT(v,'.') WHERE id BETWEEN ? AND ?")).
+		WithArgs(start, end).WillReturnResult(sqlmock.NewResult(0, end-start+1))
+	mock.ExpectCommit()
+	if err := oneTxn(db, rand.New(rand.NewSource(seed))); err != nil {
+		t.Fatalf("bounded update transaction: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUpdateHandlesEmptyOrUnboundedWindow(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		maxID   any
+		maxRows int
+	}{
+		{"empty table", nil, 100000},
+		{"zero row window", int64(5), 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			oldMaxRows := *maxRows
+			*maxRows = tt.maxRows
+			defer func() { *maxRows = oldMaxRows }()
+			db, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			mock.ExpectBegin()
+			mock.ExpectQuery(regexp.QuoteMeta("SELECT MAX(id) FROM soak.t")).
+				WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(tt.maxID))
+			if tt.maxID != nil {
+				predict := rand.New(rand.NewSource(updateSeed()))
+				predict.Intn(100)
+				start := int64(1) + predict.Int63n(5)
+				mock.ExpectExec(regexp.QuoteMeta("UPDATE soak.t SET v=CONCAT(v,'.') WHERE id BETWEEN ? AND ?")).
+					WithArgs(start, int64(5)).WillReturnResult(sqlmock.NewResult(0, 1))
+			}
+			mock.ExpectCommit()
+			if err := oneTxn(db, rand.New(rand.NewSource(updateSeed()))); err != nil {
+				t.Fatal(err)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

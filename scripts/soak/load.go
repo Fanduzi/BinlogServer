@@ -241,8 +241,20 @@ func oneTxn(db *sql.DB, r *rand.Rand) error {
 			}
 		}
 	case n < 80:
-		if _, err := tx.Exec("UPDATE soak.t SET v=CONCAT(v,'.') WHERE u >= ? ORDER BY id DESC LIMIT 10", r.Int63()); err != nil {
+		var maxID sql.NullInt64
+		if err := tx.QueryRow("SELECT MAX(id) FROM soak.t").Scan(&maxID); err != nil {
 			return err
+		}
+		if maxID.Valid && maxID.Int64 > 0 {
+			window := min(maxID.Int64, int64(*maxRows))
+			if window < 1 {
+				window = maxID.Int64
+			}
+			start := maxID.Int64 - window + 1 + r.Int63n(window)
+			end := start + min(int64(9), maxID.Int64-start)
+			if _, err := tx.Exec("UPDATE soak.t SET v=CONCAT(v,'.') WHERE id BETWEEN ? AND ?", start, end); err != nil {
+				return err
+			}
 		}
 	case n < 95:
 		var id sql.NullInt64
