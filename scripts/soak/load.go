@@ -2,7 +2,7 @@
 // soak.t plus occasional DDL on scratch tables, at a target committed-TPS
 // rate, for a bounded wall-clock window.
 // input: -dsn, -tps, -conns, -maxrows, -ddl_every, -until unix ts
-// output: committed txn count, per-10s rate lines, final average TPS
+// output: transaction counts, redacted failure categories and throughput
 // pos: scripts/soak load generator; the orchestrator runs it on the host
 // against the published source port, and the verdict reads its totals
 // note: if this file changes, update this header and scripts/soak/README.md.
@@ -11,16 +11,21 @@ package main
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"math/rand"
+	"net"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	_ "github.com/go-sql-driver/mysql"
+	"github.com/go-sql-driver/mysql"
 )
 
 var (
@@ -33,6 +38,65 @@ var (
 )
 
 var committed, failed atomic.Int64
+
+type failureCounts struct {
+	mu     sync.Mutex
+	counts map[string]uint64
+}
+
+func (c *failureCounts) record(err error) {
+	if err == nil {
+		return
+	}
+	var mysqlErr *mysql.MySQLError
+	var netErr net.Error
+	category := "other"
+	switch {
+	case errors.As(err, &mysqlErr):
+		category = fmt.Sprintf("mysql_%d", mysqlErr.Number)
+	case errors.Is(err, context.DeadlineExceeded):
+		category = "timeout"
+	case errors.Is(err, context.Canceled):
+		category = "canceled"
+	case errors.Is(err, driver.ErrBadConn):
+		category = "bad_connection"
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, net.ErrClosed):
+		category = "connection_closed"
+	case errors.As(err, &netErr):
+		if netErr.Timeout() {
+			category = "timeout"
+		} else {
+			category = "network"
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.counts == nil {
+		c.counts = make(map[string]uint64)
+	}
+	c.counts[category]++
+}
+
+func (c *failureCounts) summary() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	keys := make([]string, 0, len(c.counts))
+	for key := range c.counts {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, key := range keys {
+		parts = append(parts, fmt.Sprintf("%s=%d", key, c.counts[key]))
+	}
+	return strings.Join(parts, " ")
+}
+
+func writeFailures(w io.Writer, counts *failureCounts) {
+	if summary := counts.summary(); summary != "" {
+		fmt.Fprintf(w, "[load-errors] %s\n", summary)
+	}
+}
 
 func main() {
 	flag.Parse()
@@ -71,6 +135,7 @@ func main() {
 	}
 
 	var wg sync.WaitGroup
+	var failures failureCounts
 	for i := 0; i < *conns; i++ {
 		wg.Add(1)
 		go func(seed int64) {
@@ -82,6 +147,7 @@ func main() {
 					return
 				}
 				if err := oneTxn(db, r); err != nil {
+					failures.record(err)
 					failed.Add(1)
 					select {
 					case <-ctx.Done():
@@ -142,12 +208,14 @@ func main() {
 			}
 			now := committed.Load()
 			fmt.Printf("[load] committed=%d failed=%d rate=%.0f tps\n", now, failed.Load(), float64(now-last)/10)
+			writeFailures(os.Stdout, &failures)
 			last = now
 		}
 	}()
 
 	wg.Wait()
 	elapsed := time.Since(start).Seconds()
+	writeFailures(os.Stdout, &failures)
 	fmt.Printf("[load] done committed=%d failed=%d elapsed=%.0fs avg=%.0f tps\n",
 		committed.Load(), failed.Load(), elapsed, float64(committed.Load())/elapsed)
 }

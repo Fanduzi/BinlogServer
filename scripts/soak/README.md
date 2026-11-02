@@ -16,7 +16,8 @@
 | `inject.sh` | 故障注入层：每个故障执行+恢复+写 `injections.tsv`（seq fault target start end expect_kinds） |
 | `internal_forward.py` | 仅冒烟用：通过本地 `docker exec` 在 internal 网络与 localhost 之间转发 TCP |
 | `test_internal_forward.py` | 离线转发回归：二进制流、固定目标、端口冲突和退出回收 |
-| `load.go` | TPS 驱动：共享令牌桶控速，DML 混合（55% insert / 25% update / 15% delete / 5% marker）+ DDL 旁路；末尾输出 avg tps |
+| `load.go` | TPS 驱动：共享令牌桶控速，DML 混合（55% insert / 25% update / 15% delete / 5% marker）+ DDL 旁路；输出 TPS 和脱敏失败分类 |
+| `load_test.go` | 负载错误分类回归：保留 MySQL 错误码，不记录原始错误、SQL 或凭据 |
 | `verdict.py` | 独立验证：GTID 连续性/无重叠、N 点回放校验、注入↔finding 交叉、健康分钟比、资源有界 |
 | `gtid_intervals.py` | 判定器的 GTID 区间集合和保序事件段，避免把连续序号逐个保留在内存中 |
 | `test_gtid_intervals.py` / `test_verdict_gtids.py` | 区间集合、事件顺序及 GTID 判项的离线等价与规模回归 |
@@ -92,6 +93,8 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
 独立判定器及其回放子进程使用单独进程组，中断时一并停止；已写出的报告保留。
 运行时并发检查本次证据标记、关键文件、编排脚本及负载、采样、轮转进程；缺失或进程
 提前退出时直接停止负载并中止编排，即使主流程正在预热或等待注入。
+负载每 10 秒及结束时输出累计 `[load-errors]` 分类；MySQL 错误仅记录错误码，
+其他错误仅记录连接、超时等类别，不记录原始消息。这些计数用于诊断，不改变吞吐门槛。
 默认拆栈不删除 Docker 卷；重跑需要单独准备干净的拓扑与数据卷，避免把
 旧数据当成本轮证据。
 下一次注入须等最小间隔结束且任务为 RUNNING、`/api/health` 返回 200；
