@@ -579,7 +579,8 @@ python3 -c 'import os, sys; os.setsid(); os.execv(sys.executable, [sys.executabl
   "$ROOT_DIR/scripts/soak/verdict.py" "$SOAK_WORK" >"$SOAK_WORK/report.md" &
 VERDICT_PID=$!
 if wait "$VERDICT_PID"; then rc=0; else rc=$?; fi
-VERDICT_PID=""
+# A verifier killed by a signal may leave Docker clients or replay children alive.
+(( rc >= 128 )) || VERDICT_PID=""
 cat "$SOAK_WORK/report.md"
 log "done rc=$rc work=$SOAK_WORK"
 exit "$rc"

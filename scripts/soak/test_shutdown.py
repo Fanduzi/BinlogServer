@@ -749,6 +749,65 @@ dc() { return 1; }
                 proc.wait()
                 proc.stderr.close()
 
+    def test_verdict_killed_by_signal_still_reaps_replay_group(self):
+        script = Path(__file__).with_name("run-soak.sh").read_text()
+        cleanup = script[script.index("cleanup() {"):script.index("# ---------- phase 0:")]
+        verdict = script[script.index('log "phase5: verdict"'):]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            work = root / "work"
+            work.mkdir()
+            fakebin = root / "bin"
+            fakebin.mkdir()
+            docker = fakebin / "docker"
+            docker.write_text("#!/bin/sh\nexit 0\n")
+            docker.chmod(0o755)
+            soak = root / "scripts" / "soak"
+            soak.mkdir(parents=True)
+            (soak / "verdict.py").write_text("""\
+import os, signal, subprocess, sys, time
+subprocess.Popen([sys.executable, "-c", '''import os, time
+open(os.environ["PROBE_CHILD_PID"], "w").write(str(os.getpid()))
+time.sleep(60)'''])
+while not os.path.exists(os.environ["PROBE_CHILD_PID"]):
+    time.sleep(0.01)
+print("partial report", flush=True)
+os.kill(os.getpid(), signal.SIGKILL)
+""")
+            shell = """
+set -euo pipefail
+KEEP_UP=1
+log() { :; }
+dc() { return 1; }
+""" + cleanup + verdict
+            env = os.environ.copy()
+            env.update({"ROOT_DIR": str(root), "SOAK_WORK": str(work),
+                        "PATH": str(fakebin) + os.pathsep + env["PATH"],
+                        "PROBE_CHILD_PID": str(root / "child.pid")})
+            proc = subprocess.Popen(["bash", "-c", shell], env=env, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.PIPE, text=True, start_new_session=True)
+            child = None
+            try:
+                deadline = time.monotonic() + 5
+                while not (root / "child.pid").exists():
+                    self.assertLess(time.monotonic(), deadline, "replay did not start")
+                    time.sleep(0.01)
+                child = int((root / "child.pid").read_text())
+                self.assertEqual(proc.wait(timeout=5), 137)
+                self.assertIn("partial report", (work / "report.md").read_text())
+                with self.assertRaises(ProcessLookupError, msg="replay survived killed verifier"):
+                    os.kill(child, 0)
+            finally:
+                if child is not None:
+                    try:
+                        os.kill(child, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+                proc.stderr.close()
+
     def test_verdict_exit_status_and_report_are_preserved(self):
         script = Path(__file__).with_name("run-soak.sh").read_text()
         cleanup = script[script.index("cleanup() {"):script.index("# ---------- phase 0:")]
