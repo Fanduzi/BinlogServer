@@ -233,16 +233,25 @@ cleanup() {
       (( rc != 0 )) || rc=1
     fi
   fi
-  if [[ -n "${VERDICT_PID:-}" && "${restore_id:-}" =~ ^[0-9a-f]{64}$ ]]; then
-    identity="$(docker inspect -f '{{.Name}} {{index .Config.Labels "com.docker.compose.project"}}' "$restore_id" 2>/dev/null || true)"
-    if [[ "$identity" == "/${SOAK_CONTAINER_PREFIX}-restore ${project}" ]]; then
-      docker stop -t 5 "$restore_id" >/dev/null || {
-        echo "could not stop interrupted restore container" >&2
-        (( rc != 0 )) || rc=1
-      }
-    else
-      echo "restore container identity changed; not stopping it" >&2
-    fi
+  if [[ -n "${VERDICT_PID:-}" ]]; then
+    for role in restore src-a src-b meta; do
+      case "$role" in
+        restore) cid="${restore_id:-}" ;;
+        src-a) cid="${src_a_id:-}" ;;
+        src-b) cid="${src_b_id:-}" ;;
+        meta) cid="${meta_id:-}" ;;
+      esac
+      [[ "$cid" =~ ^[0-9a-f]{64}$ ]] || continue
+      identity="$(docker inspect -f '{{.Name}} {{index .Config.Labels "com.docker.compose.project"}}' "$cid" 2>/dev/null || true)"
+      if [[ "$identity" == "/${SOAK_CONTAINER_PREFIX}-${role} ${project}" ]]; then
+        docker stop -t 5 "$cid" >/dev/null || {
+          echo "could not stop interrupted $role container" >&2
+          (( rc != 0 )) || rc=1
+        }
+      else
+        echo "$role container identity changed; not stopping it" >&2
+      fi
+    done
   fi
   [[ -z "${LOAD_BIN:-}" ]] || rm -f -- "$LOAD_BIN"
   if [[ "$KEEP_UP" != "1" ]]; then
@@ -308,6 +317,12 @@ log "phase1b: servers up"
 dc up -d --wait cp w1 w2
 restore_id="$(docker inspect -f '{{.Id}}' "$SOAK_CONTAINER_PREFIX-restore")"
 [[ "$restore_id" =~ ^[[:xdigit:]]{64}$ ]] || { log "invalid restore container identity"; exit 1; }
+src_a_id="$(docker inspect -f '{{.Id}}' "$SOAK_CONTAINER_PREFIX-src-a")"
+src_b_id="$(docker inspect -f '{{.Id}}' "$SOAK_CONTAINER_PREFIX-src-b")"
+meta_id="$(docker inspect -f '{{.Id}}' "$SOAK_CONTAINER_PREFIX-meta")"
+for cid in "$src_a_id" "$src_b_id" "$meta_id"; do
+  [[ "$cid" =~ ^[0-9a-f]{64}$ ]] || { log "invalid source or metadata container identity"; exit 1; }
+done
 printf '%s\n' "$restore_id" >"$SOAK_WORK/restore-container.id"
 
 # baseline PITR point: --set-gtid-purged embeds the consistent start GTID in

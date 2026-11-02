@@ -351,6 +351,9 @@ case "$*" in
   *mysqldump*) echo "GTID_PURGED='test-uuid:1';" ;;
   *"SHOW REPLICA STATUS"*) printf 'Replica_IO_Running: Yes\\nReplica_SQL_Running: Yes\\n' ;;
   *"inspect -f"*"soak-restore"*) printf '%064d\\n' 1 ;;
+  *"inspect -f"*"soak-src-a"*) printf '%064d\\n' 2 ;;
+  *"inspect -f"*"soak-src-b"*) printf '%064d\\n' 3 ;;
+  *"inspect -f"*"soak-meta"*) printf '%064d\\n' 4 ;;
   *"soak-src-a"*"SELECT @@GLOBAL.SERVER_UUID"*) echo "11111111-1111-1111-1111-111111111111" ;;
   *"soak-src-b"*"SELECT @@GLOBAL.SERVER_UUID"*) echo "22222222-2222-2222-2222-222222222222" ;;
   *"SELECT @@GLOBAL.GTID_EXECUTED"*) echo "11111111-1111-1111-1111-111111111111:1" ;;
@@ -564,6 +567,9 @@ wait "$INJECT_PID"
             token = "a" * 32
             restore_id = "b" * 64
             helper_id = "c" * 12
+            src_a_id = "d" * 64
+            src_b_id = "e" * 64
+            meta_id = "f" * 64
             log = root / "docker.log"
             fakebin = root / "bin"
             fakebin.mkdir()
@@ -572,7 +578,12 @@ wait "$INJECT_PID"
 echo "$*" >> "$DOCKER_LOG"
 case "$1" in
   ps) echo "$HELPER_ID" ;;
-  inspect) echo '/isolated-restore binlog-isolated' ;;
+  inspect) case "$*" in
+    *"$RESTORE_ID"*) echo '/isolated-restore binlog-isolated' ;;
+    *"$SRC_A_ID"*) echo '/isolated-src-a binlog-isolated' ;;
+    *"$SRC_B_ID"*) echo '/isolated-src-b binlog-isolated' ;;
+    *"$META_ID"*) echo '/isolated-meta binlog-isolated' ;;
+  esac ;;
 esac
 """)
             docker.chmod(0o755)
@@ -580,6 +591,7 @@ esac
 set -euo pipefail
 KEEP_UP=1 SOAK_CONTAINER_PREFIX=isolated project=binlog-isolated
 VERDICT_TOKEN="$TOKEN" restore_id="$RESTORE_ID"
+src_a_id="$SRC_A_ID" src_b_id="$SRC_B_ID" meta_id="$META_ID"
 dc() { return 1; }
 """ + cleanup + """
 sleep 60 & VERDICT_PID=$!
@@ -589,7 +601,8 @@ wait "$VERDICT_PID"
             env = os.environ.copy()
             env.update({"PATH": str(fakebin) + os.pathsep + env["PATH"],
                         "DOCKER_LOG": str(log), "TOKEN": token,
-                        "RESTORE_ID": restore_id, "HELPER_ID": helper_id})
+                        "RESTORE_ID": restore_id, "HELPER_ID": helper_id,
+                        "SRC_A_ID": src_a_id, "SRC_B_ID": src_b_id, "META_ID": meta_id})
             proc = subprocess.Popen(["bash", "-c", shell], env=env,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             try:
@@ -599,7 +612,8 @@ wait "$VERDICT_PID"
                 commands = log.read_text().splitlines()
                 self.assertIn(f"ps -q --filter label=binlogserver.soak.verdict={token}", commands)
                 self.assertTrue(any(helper_id in line and line.startswith("stop ") for line in commands))
-                self.assertTrue(any(restore_id in line and line.startswith("stop ") for line in commands))
+                for cid in (restore_id, src_a_id, src_b_id, meta_id):
+                    self.assertTrue(any(cid in line and line.startswith("stop ") for line in commands), cid)
             finally:
                 if proc.poll() is None:
                     proc.kill()
