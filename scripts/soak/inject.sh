@@ -185,7 +185,19 @@ wait_object_finding() {
   return 1
 }
 
-target_ip() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$1"; }
+target_ip() {
+  local address octet
+  local -a octets
+  address="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$1")" || return 1
+  [[ "$address" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || {
+    echo "invalid target IPv4 address" >&2; return 1
+  }
+  IFS=. read -r -a octets <<<"$address"
+  for octet in "${octets[@]}"; do
+    (( 10#$octet <= 255 )) || { echo "invalid target IPv4 address" >&2; return 1; }
+  done
+  echo "$address"
+}
 
 record() { # expect_kinds_csv
   local seq=1 end_ts
@@ -202,29 +214,94 @@ restore_proxy() {
 }
 trap 'rc=$?; restore_proxy; echo "[inject] $fault failed mid-way (rc=$rc)" >&2; exit $rc' ERR
 
+network_restore() {
+  local failed=0
+  if [[ "${network_qdisc:-0}" == "1" ]]; then
+    if cex "$PREFIX-proxy" tc qdisc del dev eth0 root; then
+      network_qdisc=0
+    else
+      echo "failed to remove network qdisc" >&2
+      failed=1
+    fi
+  fi
+  if [[ "${network_input:-0}" == "1" ]]; then
+    if cex "$PREFIX-proxy" iptables -D INPUT -s "$ip" -j DROP; then
+      network_input=0
+    else
+      echo "failed to remove network input rule" >&2
+      failed=1
+    fi
+  fi
+  if [[ "${network_output:-0}" == "1" ]]; then
+    if cex "$PREFIX-proxy" iptables -D OUTPUT -d "$ip" -j DROP; then
+      network_output=0
+    else
+      echo "failed to remove network output rule" >&2
+      failed=1
+    fi
+  fi
+  (( failed == 0 ))
+}
+
+network_cleanup() {
+  local rc=$?
+  trap - EXIT
+  if [[ -n "${network_sleep_pid:-}" ]]; then
+    kill "$network_sleep_pid" 2>/dev/null || true
+    wait "$network_sleep_pid" 2>/dev/null || true
+  fi
+  network_restore || rc=1
+  exit "$rc"
+}
+
+network_guard() {
+  trap network_cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+}
+
+network_pause() {
+  sleep "$dur" &
+  network_sleep_pid=$!
+  wait "$network_sleep_pid"
+  network_sleep_pid=""
+}
+
 case "$fault" in
   netem) # 30% loss + 2s delay on the proxy->src leg
+    trap - ERR
+    network_guard
     current_src="$(src_now)"
     ip="$(target_ip "$PREFIX-$current_src")"
-    cex "$PREFIX-proxy" sh -c "tc qdisc add dev eth0 root handle 1: prio; tc qdisc add dev eth0 parent 1:3 handle 30: netem delay 2000ms loss 30%; tc filter add dev eth0 protocol ip parent 1:0 u32 match ip dst $ip flowid 1:3"
-    sleep "$dur"
-    cex "$PREFIX-proxy" sh -c "tc qdisc del dev eth0 root" || true
+    network_qdisc=1
+    cex "$PREFIX-proxy" sh -c "tc qdisc add dev eth0 root handle 1: prio && tc qdisc add dev eth0 parent 1:3 handle 30: netem delay 2000ms loss 30% && tc filter add dev eth0 protocol ip parent 1:0 u32 match ip dst $ip flowid 1:3"
+    network_pause
+    network_restore
+    trap - EXIT INT TERM
     record "DUMP_STALLED,SOURCE_UNREACHABLE,EVT:TASK_RUNNER_ERROR" "$current_src" ;;
   netcut) # both directions to the source dropped
+    trap - ERR
+    network_guard
     current_src="$(src_now)"
     ip="$(target_ip "$PREFIX-$current_src")"
+    network_output=1
     cex "$PREFIX-proxy" iptables -A OUTPUT -d "$ip" -j DROP
+    network_input=1
     cex "$PREFIX-proxy" iptables -A INPUT -s "$ip" -j DROP
-    sleep "$dur"
-    cex "$PREFIX-proxy" iptables -D OUTPUT -d "$ip" -j DROP || true
-    cex "$PREFIX-proxy" iptables -D INPUT -s "$ip" -j DROP || true
+    network_pause
+    network_restore
+    trap - EXIT INT TERM
     record "SOURCE_UNREACHABLE,DUMP_STALLED,EVT:TASK_RUNNER_ERROR" "$current_src" ;;
   halfopen) # proxy->src only: requests enter a blackhole, client stalls
+    trap - ERR
+    network_guard
     current_src="$(src_now)"
     ip="$(target_ip "$PREFIX-$current_src")"
+    network_output=1
     cex "$PREFIX-proxy" iptables -A OUTPUT -d "$ip" -j DROP
-    sleep "$dur"
-    cex "$PREFIX-proxy" iptables -D OUTPUT -d "$ip" -j DROP || true
+    network_pause
+    network_restore
+    trap - EXIT INT TERM
     record "DUMP_STALLED,EVT:TASK_RUNNER_ERROR" "$current_src" ;;
   diskfull)
     c="$(owner_container)"

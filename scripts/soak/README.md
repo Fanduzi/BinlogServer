@@ -130,6 +130,8 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
   `METRIC:<name>`（cp `/metrics` 计数器在窗口内上涨，如
   `binlog_server_upload_failures_total`——短暂对象故障的持久证据，
   窗口恢复后 finding 层本可无痕）。verdict 直读 meta 库核对，不走 API。
+- 网络故障的每一步安装及恢复都必须成功才记注入；中断会回收等待进程并
+  尝试移除本次规则，不会清空代理中的其他 iptables 规则。
 - `switchover-good` 根据代理当前源选择另一侧晋升：对当前源加 FTWRL，
   确认专属持锁会话、等对端覆盖当前 GTID、停对端复制并再次确认锁仍在后切代理。
   释放只针对本次已识别的会话；如果无法确认持锁会话，注入失败，启动的
