@@ -58,6 +58,8 @@ func (c *failureCounts) record(err error) {
 		category = "timeout"
 	case errors.Is(err, context.Canceled):
 		category = "canceled"
+	case errors.Is(err, sql.ErrNoRows):
+		category = "no_rows"
 	case errors.Is(err, driver.ErrBadConn):
 		category = "bad_connection"
 	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, net.ErrClosed):
@@ -245,16 +247,29 @@ func oneTxn(db *sql.DB, r *rand.Rand) error {
 		if err := tx.QueryRow("SELECT MAX(id) FROM soak.t").Scan(&maxID); err != nil {
 			return err
 		}
-		if maxID.Valid && maxID.Int64 > 0 {
-			window := min(maxID.Int64, int64(*maxRows))
-			if window < 1 {
-				window = maxID.Int64
-			}
-			start := maxID.Int64 - window + 1 + r.Int63n(window)
-			end := start + min(int64(9), maxID.Int64-start)
-			if _, err := tx.Exec("UPDATE soak.t SET v=CONCAT(v,'.') WHERE id BETWEEN ? AND ?", start, end); err != nil {
-				return err
-			}
+		if !maxID.Valid || maxID.Int64 <= 0 {
+			return sql.ErrNoRows
+		}
+		window := min(maxID.Int64, int64(*maxRows))
+		if window < 1 {
+			window = maxID.Int64
+		}
+		start := maxID.Int64 - window + 1 + r.Int63n(window)
+		var selected int64
+		if err := tx.QueryRow("SELECT id FROM soak.t WHERE id >= ? ORDER BY id LIMIT 1", start).Scan(&selected); err != nil {
+			return err
+		}
+		end := selected + min(int64(9), maxID.Int64-selected)
+		result, err := tx.Exec("UPDATE soak.t SET v=CONCAT(v,'.') WHERE id BETWEEN ? AND ?", selected, end)
+		if err != nil {
+			return err
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if affected == 0 {
+			return sql.ErrNoRows
 		}
 	case n < 95:
 		var id sql.NullInt64

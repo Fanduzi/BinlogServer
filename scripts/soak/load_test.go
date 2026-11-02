@@ -8,6 +8,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
@@ -58,6 +59,7 @@ func TestFailureCategories(t *testing.T) {
 	}{
 		{driver.ErrBadConn, "bad_connection=1"},
 		{context.Canceled, "canceled=1"},
+		{sql.ErrNoRows, "no_rows=1"},
 		{io.ErrUnexpectedEOF, "connection_closed=1"},
 		{&net.DNSError{Err: "sensitive host", IsTimeout: true}, "timeout=1"},
 		{&net.DNSError{Err: "sensitive host"}, "network=1"},
@@ -98,13 +100,16 @@ func TestUpdateUsesBoundedPrimaryKeyRange(t *testing.T) {
 	predict.Intn(100)
 	const maxID = int64(250000)
 	start := maxID - int64(*maxRows) + 1 + predict.Int63n(int64(*maxRows))
-	end := start + min(int64(9), maxID-start)
+	selected := start + min(int64(2), maxID-start)
+	end := selected + min(int64(9), maxID-selected)
 
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT MAX(id) FROM soak.t")).
 		WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(maxID))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT id FROM soak.t WHERE id >= ? ORDER BY id LIMIT 1")).
+		WithArgs(start).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(selected))
 	mock.ExpectExec(regexp.QuoteMeta("UPDATE soak.t SET v=CONCAT(v,'.') WHERE id BETWEEN ? AND ?")).
-		WithArgs(start, end).WillReturnResult(sqlmock.NewResult(0, end-start+1))
+		WithArgs(selected, end).WillReturnResult(sqlmock.NewResult(0, end-selected+1))
 	mock.ExpectCommit()
 	if err := oneTxn(db, rand.New(rand.NewSource(seed))); err != nil {
 		t.Fatalf("bounded update transaction: %v", err)
@@ -139,17 +144,52 @@ func TestUpdateHandlesEmptyOrUnboundedWindow(t *testing.T) {
 				predict := rand.New(rand.NewSource(updateSeed()))
 				predict.Intn(100)
 				start := int64(1) + predict.Int63n(5)
+				mock.ExpectQuery(regexp.QuoteMeta("SELECT id FROM soak.t WHERE id >= ? ORDER BY id LIMIT 1")).
+					WithArgs(start).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(start))
 				mock.ExpectExec(regexp.QuoteMeta("UPDATE soak.t SET v=CONCAT(v,'.') WHERE id BETWEEN ? AND ?")).
 					WithArgs(start, int64(5)).WillReturnResult(sqlmock.NewResult(0, 1))
+				mock.ExpectCommit()
+			} else {
+				mock.ExpectRollback()
 			}
-			mock.ExpectCommit()
-			if err := oneTxn(db, rand.New(rand.NewSource(updateSeed()))); err != nil {
+			err = oneTxn(db, rand.New(rand.NewSource(updateSeed())))
+			if tt.maxID == nil {
+				if !errors.Is(err, sql.ErrNoRows) {
+					t.Fatalf("empty table: got %v; want sql.ErrNoRows", err)
+				}
+			} else if err != nil {
 				t.Fatal(err)
 			}
 			if err := mock.ExpectationsWereMet(); err != nil {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestUpdateDoesNotCommitWhenSelectedRowsDisappear(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	predict := rand.New(rand.NewSource(updateSeed()))
+	predict.Intn(100)
+	start := int64(1) + predict.Int63n(10)
+	mock.ExpectBegin()
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT MAX(id) FROM soak.t")).
+		WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(10))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT id FROM soak.t WHERE id >= ? ORDER BY id LIMIT 1")).
+		WithArgs(start).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(10))
+	mock.ExpectExec(regexp.QuoteMeta("UPDATE soak.t SET v=CONCAT(v,'.') WHERE id BETWEEN ? AND ?")).
+		WithArgs(int64(10), int64(10)).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectRollback()
+	err = oneTxn(db, rand.New(rand.NewSource(updateSeed())))
+	if !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("got %v; want no-row update failure", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }
 
