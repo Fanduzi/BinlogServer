@@ -556,6 +556,101 @@ wait "$INJECT_PID"
             proc.stdout.close()
             proc.stderr.close()
 
+    def test_term_during_verdict_stops_only_its_docker_processes(self):
+        script = Path(__file__).with_name("run-soak.sh").read_text()
+        cleanup = script[script.index("cleanup() {"):script.index("# ---------- phase 0:")]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            token = "a" * 32
+            restore_id = "b" * 64
+            helper_id = "c" * 12
+            log = root / "docker.log"
+            fakebin = root / "bin"
+            fakebin.mkdir()
+            docker = fakebin / "docker"
+            docker.write_text("""#!/bin/sh
+echo "$*" >> "$DOCKER_LOG"
+case "$1" in
+  ps) echo "$HELPER_ID" ;;
+  inspect) echo '/isolated-restore binlog-isolated' ;;
+esac
+""")
+            docker.chmod(0o755)
+            shell = """
+set -euo pipefail
+KEEP_UP=1 SOAK_CONTAINER_PREFIX=isolated project=binlog-isolated
+VERDICT_TOKEN="$TOKEN" restore_id="$RESTORE_ID"
+dc() { return 1; }
+""" + cleanup + """
+sleep 60 & VERDICT_PID=$!
+echo ready
+wait "$VERDICT_PID"
+"""
+            env = os.environ.copy()
+            env.update({"PATH": str(fakebin) + os.pathsep + env["PATH"],
+                        "DOCKER_LOG": str(log), "TOKEN": token,
+                        "RESTORE_ID": restore_id, "HELPER_ID": helper_id})
+            proc = subprocess.Popen(["bash", "-c", shell], env=env,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                self.assertEqual(proc.stdout.readline().strip(), "ready")
+                proc.send_signal(signal.SIGTERM)
+                self.assertEqual(proc.wait(timeout=5), 143)
+                commands = log.read_text().splitlines()
+                self.assertIn(f"ps -q --filter label=binlogserver.soak.verdict={token}", commands)
+                self.assertTrue(any(helper_id in line and line.startswith("stop ") for line in commands))
+                self.assertTrue(any(restore_id in line and line.startswith("stop ") for line in commands))
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+                proc.stdout.close()
+                proc.stderr.close()
+
+    def test_helper_cleanup_failure_cannot_preserve_success(self):
+        script = Path(__file__).with_name("run-soak.sh").read_text()
+        cleanup = script[script.index("cleanup() {"):script.index("# ---------- phase 0:")]
+        shell = """
+set -euo pipefail
+KEEP_UP=1 VERDICT_TOKEN=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+docker() {
+  case "$1" in ps) echo cccccccccccc ;; stop) return 1 ;; esac
+}
+dc() { return 1; }
+""" + cleanup + "\nexit 0\n"
+        result = subprocess.run(["bash", "-c", shell], capture_output=True, text=True, timeout=5)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("could not stop verdict helper", result.stderr)
+
+    def test_interrupted_verdict_refuses_changed_restore_identity(self):
+        script = Path(__file__).with_name("run-soak.sh").read_text()
+        cleanup = script[script.index("cleanup() {"):script.index("# ---------- phase 0:")]
+        shell = """
+set -euo pipefail
+KEEP_UP=1 SOAK_CONTAINER_PREFIX=isolated project=binlog-isolated
+restore_id=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+docker() {
+  case "$1" in inspect) echo '/different-restore another-project' ;; stop) exit 9 ;; esac
+}
+dc() { return 1; }
+""" + cleanup + """
+sleep 60 & VERDICT_PID=$!
+echo ready
+wait "$VERDICT_PID"
+"""
+        proc = subprocess.Popen(["bash", "-c", shell], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(proc.stdout.readline().strip(), "ready")
+            proc.send_signal(signal.SIGTERM)
+            _, stderr = proc.communicate(timeout=5)
+            self.assertEqual(proc.returncode, 143)
+            self.assertIn("identity changed; not stopping it", stderr)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
     def test_term_during_verdict_stops_replay_process_group(self):
         script = Path(__file__).with_name("run-soak.sh").read_text()
         cleanup = script[script.index("cleanup() {"):script.index("# ---------- phase 0:")]
@@ -564,6 +659,11 @@ wait "$INJECT_PID"
             root = Path(directory)
             work = root / "work"
             work.mkdir()
+            fakebin = root / "bin"
+            fakebin.mkdir()
+            docker = fakebin / "docker"
+            docker.write_text("#!/bin/sh\nexit 0\n")
+            docker.chmod(0o755)
             soak = root / "scripts" / "soak"
             soak.mkdir(parents=True)
             (soak / "verdict.py").write_text("""\
@@ -586,6 +686,7 @@ dc() { return 1; }
             env = os.environ.copy()
             env.update({
                 "ROOT_DIR": str(root), "SOAK_WORK": str(work),
+                "PATH": str(fakebin) + os.pathsep + env["PATH"],
                 "PROBE_VERDICT_PID": str(root / "verdict.pid"),
                 "PROBE_CHILD_PID": str(root / "child.pid"),
             })
@@ -643,6 +744,11 @@ dc() { return 1; }
                 root = Path(directory)
                 work = root / "work"
                 work.mkdir()
+                fakebin = root / "bin"
+                fakebin.mkdir()
+                docker = fakebin / "docker"
+                docker.write_text("#!/bin/sh\nexit 0\n")
+                docker.chmod(0o755)
                 soak = root / "scripts" / "soak"
                 soak.mkdir(parents=True)
                 (soak / "verdict.py").write_text(
@@ -655,7 +761,8 @@ log() { :; }
 dc() { return 1; }
 """ + cleanup + verdict
                 env = os.environ.copy()
-                env.update({"ROOT_DIR": str(root), "SOAK_WORK": str(work)})
+                env.update({"ROOT_DIR": str(root), "SOAK_WORK": str(work),
+                            "PATH": str(fakebin) + os.pathsep + env["PATH"]})
                 result = subprocess.run(
                     ["bash", "-c", shell], env=env, text=True,
                     capture_output=True, timeout=5,

@@ -219,6 +219,31 @@ cleanup() {
   for pid in "${LOAD_PID:-}" "${SAMPLE_PID:-}" "${ROT_PID:-}" "${INJECT_PID:-}" "${FORWARD_PID:-}" "${EVIDENCE_WATCH_PID:-}" "${PAUSE_PID:-}" "${VERDICT_PID:-}"; do
     [[ -z "$pid" ]] || wait "$pid" 2>/dev/null || true
   done
+  if [[ "${VERDICT_TOKEN:-}" =~ ^[0-9a-f]{32}$ ]]; then
+    if helpers="$(docker ps -q --filter "label=binlogserver.soak.verdict=$VERDICT_TOKEN")"; then
+      for helper in $helpers; do
+        [[ "$helper" =~ ^[0-9a-f]{12,64}$ ]] || continue
+        docker stop -t 5 "$helper" >/dev/null || {
+          echo "could not stop verdict helper $helper" >&2
+          (( rc != 0 )) || rc=1
+        }
+      done
+    else
+      echo "could not list verdict helpers" >&2
+      (( rc != 0 )) || rc=1
+    fi
+  fi
+  if [[ -n "${VERDICT_PID:-}" && "${restore_id:-}" =~ ^[0-9a-f]{64}$ ]]; then
+    identity="$(docker inspect -f '{{.Name}} {{index .Config.Labels "com.docker.compose.project"}}' "$restore_id" 2>/dev/null || true)"
+    if [[ "$identity" == "/${SOAK_CONTAINER_PREFIX}-restore ${project}" ]]; then
+      docker stop -t 5 "$restore_id" >/dev/null || {
+        echo "could not stop interrupted restore container" >&2
+        (( rc != 0 )) || rc=1
+      }
+    else
+      echo "restore container identity changed; not stopping it" >&2
+    fi
+  fi
   [[ -z "${LOAD_BIN:-}" ]] || rm -f -- "$LOAD_BIN"
   if [[ "$KEEP_UP" != "1" ]]; then
     dc logs --no-color --tail=2000 cp w1 w2 >"$SOAK_WORK/logs/servers.log" 2>/dev/null || true
@@ -533,6 +558,8 @@ kill "$SAMPLE_PID" "$ROT_PID" 2>/dev/null || true
 
 log "phase5: verdict"
 # Isolate replay descendants so an interrupt can stop the whole verifier.
+VERDICT_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+export SOAK_VERDICT_TOKEN="$VERDICT_TOKEN"
 python3 -c 'import os, sys; os.setsid(); os.execv(sys.executable, [sys.executable, "-u", *sys.argv[1:]])' \
   "$ROOT_DIR/scripts/soak/verdict.py" "$SOAK_WORK" >"$SOAK_WORK/report.md" &
 VERDICT_PID=$!

@@ -68,9 +68,12 @@ class GTIDVerdictTest(unittest.TestCase):
             events, timestamp = module.file_gtids("/unused/binlog/bin.1")
         self.assertIn("--network=none", popen.call_args.args[0])
         self.assertIn("--pull=never", popen.call_args.args[0])
+        self.assertIn("--label", popen.call_args.args[0])
+        self.assertIn(module.VERDICT_LABEL, popen.call_args.args[0])
         self.assertEqual(events.runs, [(UUID, 1, 2), (UUID, 2, 2)])
         self.assertEqual(timestamp, "240101123456")
         previous = module.file_prev_gtids("/unused/binlog/bin.1")
+        self.assertIn(module.VERDICT_LABEL, module.mysqlbinlog("/replay/bin.1"))
         self.assertEqual(previous[UUID].ranges, [(1, 43_200_000)])
 
     def test_failed_mysqlbinlog_is_not_accepted_as_complete_evidence(self):

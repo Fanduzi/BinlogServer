@@ -9,6 +9,7 @@ import json
 import math
 import os
 import re
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,10 @@ import xml.etree.ElementTree as ET
 from gtid_intervals import GtidEvents, Intervals
 
 WORK = sys.argv[1]
+VERDICT_TOKEN = os.environ.get("SOAK_VERDICT_TOKEN") or secrets.token_hex(16)
+if not re.fullmatch(r"[0-9a-f]{32}", VERDICT_TOKEN):
+    raise SystemExit("invalid SOAK_VERDICT_TOKEN")
+VERDICT_LABEL = "binlogserver.soak.verdict=" + VERDICT_TOKEN
 PREFIX = os.environ.get("SOAK_CONTAINER_PREFIX", "soak")
 if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,39}", PREFIX):
     raise SystemExit("invalid SOAK_CONTAINER_PREFIX")
@@ -249,8 +254,8 @@ def rpath(host_path):
 
 
 def mysqlbinlog(args):
-    return ("docker run --rm --pull=never --network=none -v '%s:/replay:ro' --entrypoint mysqlbinlog %s %s"
-            % (BINDIR, BINLOG_IMAGE, args))
+    return ("docker run --rm --pull=never --network=none --label %s -v '%s:/replay:ro' --entrypoint mysqlbinlog %s %s"
+            % (VERDICT_LABEL, BINDIR, BINLOG_IMAGE, args))
 
 
 def file_key(path):
@@ -277,7 +282,7 @@ def file_gtids(path):
     timestamp for cross-uuid chain ordering."""
     out = GtidEvents()
     ts = ""
-    args = ["docker", "run", "--rm", "--pull=never", "--network=none", "-v", f"{BINDIR}:/replay:ro",
+    args = ["docker", "run", "--rm", "--pull=never", "--network=none", "--label", VERDICT_LABEL, "-v", f"{BINDIR}:/replay:ro",
             "--entrypoint", "mysqlbinlog", BINLOG_IMAGE, "--verbose", rpath(path)]
     try:
         with tempfile.TemporaryFile() as stderr:
@@ -509,7 +514,7 @@ def verify_gtid_chain():
 
 # ---------- replay into restore instance, cumulative over snapshot points ----------
 def replay_segment(path, target_raw):
-    decoder = ["docker", "run", "--rm", "--pull=never", "--network=none", "-v", f"{BINDIR}:/replay:ro",
+    decoder = ["docker", "run", "--rm", "--pull=never", "--network=none", "--label", VERDICT_LABEL, "-v", f"{BINDIR}:/replay:ro",
                "--entrypoint", "mysqlbinlog", BINLOG_IMAGE, "--disable-log-bin"]
     if target_raw:
         decoder.append("--include-gtids=" + target_raw)

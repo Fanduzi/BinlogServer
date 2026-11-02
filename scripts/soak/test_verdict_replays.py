@@ -126,6 +126,7 @@ class ReplayVerdictTest(unittest.TestCase):
 case "$1" in
   run) case " $* " in *" --network=none "*) : ;; *) exit 10 ;; esac
        case " $* " in *" --pull=never "*) : ;; *) exit 11 ;; esac
+       case " $* " in *" --label $VERDICT_LABEL "*) : ;; *) exit 12 ;; esac
        printf 'SELECT 1;\\n'; exit "$BINLOG_RC" ;;
   exec) case " $* " in *" --force "*) exit 9 ;; esac
         test "$3" = "$EXPECTED_RESTORE" || exit 8
@@ -145,7 +146,8 @@ esac
                 with self.subTest(binlog_rc=binlog_rc, mysql_rc=mysql_rc):
                     env = {"PATH": str(root) + os.pathsep + os.environ["PATH"],
                            "BINLOG_RC": str(binlog_rc), "MYSQL_RC": str(mysql_rc),
-                           "EXPECTED_RESTORE": "isolated-restore"}
+                           "EXPECTED_RESTORE": "isolated-restore",
+                           "VERDICT_LABEL": module.VERDICT_LABEL}
                     with patch.dict(os.environ, env):
                         ok, _ = module.replay_segment(str(root / "binlog" / "bin.1"), GTID)
                     self.assertEqual(ok, expected)
