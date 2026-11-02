@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # input: switchover-good injector and simulated source/proxy commands
-# output: checks that the live source is frozen and the opposite source promoted
+# output: checks that the live source is frozen, the opposite source promoted, and unverified purged injection is refused
 # pos: offline regression for repeated clean switchovers
 # note: if this file changes, update this header and scripts/soak/README.md.
 import os
@@ -11,7 +11,7 @@ import unittest
 
 
 class SwitchoverTest(unittest.TestCase):
-    def inject(self, current, caught_up=True, lock="held"):
+    def inject(self, current, caught_up=True, lock="held", fault="switchover-good"):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             fakebin = root / "bin"
@@ -57,7 +57,7 @@ esac
                 "SOAK_INJECTIONS": str(root / "injections.tsv"),
             })
             result = subprocess.run(
-                ["bash", str(Path(__file__).with_name("inject.sh")), "switchover-good", "0"],
+                ["bash", str(Path(__file__).with_name("inject.sh")), fault, "0"],
                 env=env, capture_output=True, text=True, timeout=10,
             )
             def read(name):
@@ -108,6 +108,14 @@ esac
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("STOP REPLICA", docker)
         self.assertNotIn("name=source", curl)
+        self.assertEqual(records, "")
+
+    def test_unverified_purged_switch_refuses_before_purging_or_routing(self):
+        result, docker, curl, records = self.inject("a", fault="switchover-purged")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("purged", result.stderr)
+        self.assertEqual(docker, "")
+        self.assertEqual(curl, "")
         self.assertEqual(records, "")
 
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # input: inject <fault> <duration_s>, scoped container prefix and endpoints, owner API and disk isolation opt-in
-# output: the fault applied then reverted and one injections.tsv row; object faults require a matching finding and clock fails closed
+# output: fault applied then reverted and one injections.tsv row; object faults need a finding; unverified clock and purged-source faults fail closed
 # pos: fault-injection layer for scripts/soak/run-soak.sh; every injector logs the finding kinds the verdict should see
 # note: if this file changes, update this header and scripts/soak/README.md.
 set -euo pipefail
@@ -359,15 +359,8 @@ case "$fault" in
     curl -fsS "${AUTH[@]}" -X POST "$API/api/tasks/$TASK_ID/start" >/dev/null 2>&1 || true
     record "STORAGE_INCONSISTENT,STREAM_REGRESSION,TASK_FAILED,SOURCE_UNREACHABLE,DUMP_STALLED" ;;
   switchover-purged)
-    cur="$(curl -fsS "$PROXY_CTRL/status" | jq -r '.source.to')"
-    purged="b"; [[ "$cur" == "b" ]] && purged="a"
-    cex "$PREFIX-src-$purged" mysql -uroot -proot -e "STOP REPLICA IO_THREAD; FLUSH BINARY LOGS; PURGE BINARY LOGS BEFORE DATE_ADD(NOW(), INTERVAL 1 HOUR);" || true
-    curl -fsS "$PROXY_CTRL/point?name=source&to=$purged&cut=1"
-    sleep "$dur"
-    curl -fsS "$PROXY_CTRL/point?name=source&to=$cur&cut=1" || true
-    resync_replica "$purged" "$cur" || true
-    curl -fsS "${AUTH[@]}" -X POST "$API/api/tasks/$TASK_ID/start" >/dev/null 2>&1 || true
-    record "TASK_FAILED,SOURCE_UNREACHABLE,STORAGE_INCONSISTENT,DUMP_STALLED" ;;
+    echo "purged-source injection unavailable: the required purged GTID gap is not independently verified" >&2
+    exit 3 ;;
   kill-worker)
     c="$(owner_container)"
     docker kill -s KILL "$c"

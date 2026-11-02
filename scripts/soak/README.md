@@ -135,8 +135,9 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
   释放只针对本次已识别的会话；如果无法确认持锁会话，注入失败，启动的
   会话可能仍需等待自身超时，不能把失败记录为成功。锁检查与代理切换
   不是原子操作，正式长跑前还需解决这一竞态并实测。
-- `switchover-stale`/`switchover-purged` 方向感知：读取代理当前源，
-  把「另一侧」做成旧源切过去，期望防护拒绝，随后切回并 resync。
+- `switchover-stale` 读取代理当前源，把另一侧做成旧源切过去，期望防护
+  拒绝，随后切回并 resync。`switchover-purged` 暂时拒绝：原脚本会忽略
+  purge 失败，且未核实目标已 purge 必需的 GTID，不能据此记录有效注入。
 - `diskfull` 必须先为每个 worker 的 `/data` 配置有容量上限的隔离文件系统，
   确认底层存储有足够余量后显式设置 `SOAK_DISKFULL_ISOLATED=1`。注入前还须
   验证 owner 与另一个 worker、控制面、源库、meta、restore 和对象存储的设备号
