@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # input: inject <fault> <duration_s>, scoped container prefix and endpoints, owner API and disk isolation opt-in
-# output: fault applied then reverted and one injections.tsv row; object faults need a finding; unverified clock and purged-source faults fail closed
+# output: fault applied then reverted and one injections.tsv row; disk-full requires verified space reclamation; unverified faults fail closed
 # pos: fault-injection layer for scripts/soak/run-soak.sh; every injector logs the finding kinds the verdict should see
 # note: if this file changes, update this header and scripts/soak/README.md.
 set -euo pipefail
@@ -132,6 +132,22 @@ diskfull_stop_helper() {
   [[ "$identity" == "$diskfull_helper_id $diskfull_token false" ]]
 }
 
+diskfull_release_fill() {
+  local blocks before after
+  [[ -n "${diskfull_path:-}" ]] || return 0
+  blocks="$(cex "$diskfull_id" stat -c '%b' "$diskfull_path")" || return 1
+  before="$(cex "$diskfull_id" df -Pk /data | awk 'NR==2 {print $4}')" || return 1
+  [[ "$blocks" =~ ^[0-9]+$ && "$before" =~ ^[0-9]+$ ]] || return 1
+  cex "$diskfull_id" rm -f -- "$diskfull_path" || return 1
+  diskfull_path=""
+  after="$(cex "$diskfull_id" df -Pk /data | awk 'NR==2 {print $4}')" || return 1
+  [[ "$after" =~ ^[0-9]+$ ]] || return 1
+  if (( blocks >= 4 && after < before + blocks / 4 )); then
+    echo "diskfull fill file was unlinked but its space was not reclaimed" >&2
+    return 1
+  fi
+}
+
 diskfull_cleanup() {
   local rc=$? pid
   trap - EXIT
@@ -141,11 +157,9 @@ diskfull_cleanup() {
     echo "could not stop diskfull helper; preserving fill file" >&2
     exit 1
   fi
-  if [[ -n "${diskfull_path:-}" ]]; then
-    if ! cex "$diskfull_id" rm -f -- "$diskfull_path"; then
-      echo "failed to remove diskfull temporary file $diskfull_path" >&2
-      (( rc == 0 )) && rc=1
-    fi
+  if ! diskfull_release_fill; then
+    echo "failed to verify diskfull temporary file cleanup" >&2
+    (( rc == 0 )) && rc=1
   fi
   exit "$rc"
 }
@@ -403,10 +417,15 @@ case "$fault" in
     docker wait "$diskfull_helper_id" >"$diskfull_exit" &
     wait "$!"
     [[ "$(cat "$diskfull_exit")" == "0" ]] || { echo "diskfull helper failed" >&2; exit 1; }
+    diskfull_low="$(cex "$diskfull_id" df -Pk /data | awk 'NR==2 {print $4}')"
+    diskfull_blocks="$(cex "$diskfull_id" stat -c '%b' "$diskfull_path")"
+    [[ "$diskfull_low" =~ ^[0-9]+$ && "$diskfull_blocks" =~ ^[0-9]+$ ]] &&
+      (( diskfull_low <= leave + 1024 && diskfull_blocks / 2 >= (avail - leave) / 2 )) || {
+      echo "diskfull helper did not fill the expected capacity" >&2; exit 1
+    }
     fault_pause "$dur"
     diskfull_stop_helper
-    cex "$diskfull_id" rm -f -- "$diskfull_path"
-    diskfull_path=""
+    diskfull_release_fill
     trap - EXIT INT TERM
     # cluster: local-disk-full makes binlog writes fail -> runner error events and
     # a LEASE_DEGRADED/RETRY cycle + possible lease handoff to the peer worker.

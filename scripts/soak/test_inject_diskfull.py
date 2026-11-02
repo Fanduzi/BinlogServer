@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # input: inject.sh diskfull path and simulated Docker filesystem identities
-# output: checks that unisolated or unverifiable filesystems are never filled
+# output: checks isolation, helper cleanup and actual space reclamation before recording success
 # pos: isolated diskfull safety regression; no real Docker commands are run
 # note: if this file changes, update this header and scripts/soak/README.md.
 import os
@@ -44,6 +44,9 @@ case "$*" in
     fi ;;
   "exec soak-w1 stat -c %d /data") echo 10 ;;
   *"mktemp /data/.soak-fill.XXXXXX") echo /data/.soak-fill.ABC123 ;;
+  *"stat -c %b /data/.soak-fill.ABC123")
+    [ "$FAKE_DEV_MODE" != stat-fails ] || exit 1
+    echo 20000 ;;
   *"stat -c %d"*)
     case "$FAKE_DEV_MODE" in
       shared) echo 10 ;;
@@ -59,9 +62,16 @@ case "$*" in
     echo false > "$FAKE_HELPER_STATE"
     [ "$FAKE_DEV_MODE" != fill-fails ] && echo 0 || echo 1 ;;
   "stop -t 5 "*) [ "$FAKE_DEV_MODE" != stop-fails ] || exit 1; echo false > "$FAKE_HELPER_STATE" ;;
-  "start "*) echo true > "$FAKE_HELPER_STATE" ;;
+  "start "*) echo true > "$FAKE_HELPER_STATE"; echo filled > "$FAKE_FILL_STATE" ;;
+  *"rm -f -- /data/.soak-fill.ABC123") echo removed > "$FAKE_FILL_STATE" ;;
   *"df -Pk /data"*)
-    printf 'Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/fake 20000 1000 19000 5%% /data\\n' ;;
+    if [ "$FAKE_DEV_MODE" = no-fill ]; then
+      printf 'Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/fake 20000 1000 19000 5%% /data\\n'
+    elif [ -f "$FAKE_FILL_STATE" ] && { [ "$(cat "$FAKE_FILL_STATE")" = filled ] || [ "$FAKE_DEV_MODE" = no-reclaim ]; }; then
+      printf 'Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/fake 20000 15904 4096 80%% /data\\n'
+    else
+      printf 'Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/fake 20000 1000 19000 5%% /data\\n'
+    fi ;;
 esac
 """)
             docker.chmod(0o755)
@@ -74,6 +84,7 @@ esac
                 "FAKE_DOCKER_LOG": str(root / "docker.log"),
                 "FAKE_DEV_MODE": mode,
                 "FAKE_HELPER_STATE": str(root / "helper.state"),
+                "FAKE_FILL_STATE": str(root / "fill.state"),
                 "FAKE_TOKEN_FILE": str(root / "helper.token"),
                 "SOAK_WORK": str(root),
                 "SOAK_INJECTIONS": str(root / "injections.tsv"),
@@ -108,6 +119,8 @@ esac
             else:
                 result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=5)
             commands = log.read_text() if log.exists() else ""
+            records = root / "injections.tsv"
+            result.records = records.read_text() if records.exists() else ""
             return result, commands
 
     def test_shared_filesystem_is_not_filled(self):
@@ -174,6 +187,24 @@ esac
                 self.assertNotIn("rm -f -- /data/.soak-fill.ABC123", commands)
                 if mode == "identity-changed":
                     self.assertNotIn("stop -t 5 ", commands)
+
+    def test_unlinked_file_without_reclaimed_space_is_not_success(self):
+        result, commands = self.run_injection("no-reclaim", "1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("rm -f -- /data/.soak-fill.ABC123", commands)
+        self.assertEqual(result.records, "")
+
+    def test_helper_success_without_full_disk_is_not_success(self):
+        result, commands = self.run_injection("no-fill", "1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("rm -f -- /data/.soak-fill.ABC123", commands)
+        self.assertEqual(result.records, "")
+
+    def test_unverifiable_file_allocation_preserves_fill_file(self):
+        result, commands = self.run_injection("stat-fails", "1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("rm -f -- /data/.soak-fill.ABC123", commands)
+        self.assertEqual(result.records, "")
 
 
 if __name__ == "__main__":
