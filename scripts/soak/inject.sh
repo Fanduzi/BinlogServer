@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# input: inject <fault> <duration_s>, scoped container prefix and endpoints, owner API and disk isolation opt-in
+# input: inject <fault> <duration_s>, scoped endpoints, owner API, disk isolation opt-in and capacity limit
 # output: fault applied then reverted and one injections.tsv row; disk-full requires verified space reclamation; unverified faults fail closed
 # pos: fault-injection layer for scripts/soak/run-soak.sh; every injector logs the finding kinds the verdict should see
 # note: if this file changes, update this header and scripts/soak/README.md.
@@ -391,8 +391,19 @@ case "$fault" in
     }
     diskfull_image="$(docker inspect -f '{{.Image}}' "$diskfull_id")"
     [[ "$diskfull_image" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "invalid worker image identity" >&2; exit 1; }
-    avail="$(cex "$diskfull_id" df -Pk /data | awk 'NR==2 {print $4}')"
-    [[ "$avail" =~ ^[0-9]+$ ]] || { echo "invalid diskfull available capacity" >&2; exit 1; }
+    diskfull_max_kib="${SOAK_DISKFULL_MAX_KIB:-1048576}"
+    [[ "$diskfull_max_kib" =~ ^[1-9][0-9]{0,9}$ ]] || {
+      echo "invalid SOAK_DISKFULL_MAX_KIB" >&2; exit 1
+    }
+    diskfull_df="$(cex "$diskfull_id" df -Pk /data)" || { echo "cannot read diskfull capacity" >&2; exit 1; }
+    diskfull_stats="$(awk 'NR==2 {capacity=$2; free=$4} END {if (NR!=2) exit 1; print capacity, free}' <<<"$diskfull_df")" || {
+      echo "invalid diskfull capacity output" >&2; exit 1
+    }
+    read -r diskfull_capacity avail <<<"$diskfull_stats"
+    [[ "$diskfull_capacity" =~ ^[1-9][0-9]{0,12}$ && "$avail" =~ ^[0-9]{1,13}$ ]] &&
+      (( diskfull_capacity <= diskfull_max_kib && avail <= diskfull_capacity )) || {
+      echo "diskfull filesystem capacity is invalid or exceeds the configured limit" >&2; exit 1
+    }
     leave=$(( 4 * 1024 ))
     (( avail > leave + 1024 )) || { echo "not enough space to fill" >&2; exit 1; }
     diskfull_path="$(cex "$diskfull_id" mktemp /data/.soak-fill.XXXXXX)"

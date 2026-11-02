@@ -13,7 +13,7 @@ import unittest
 
 
 class DiskFullSafetyTest(unittest.TestCase):
-    def run_injection(self, mode, isolated, interrupt=False):
+    def run_injection(self, mode, isolated, interrupt=False, max_kib=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             fakebin = root / "bin"
@@ -65,7 +65,14 @@ case "$*" in
   "start "*) echo true > "$FAKE_HELPER_STATE"; echo filled > "$FAKE_FILL_STATE" ;;
   *"rm -f -- /data/.soak-fill.ABC123") echo removed > "$FAKE_FILL_STATE" ;;
   *"df -Pk /data"*)
-    if [ "$FAKE_DEV_MODE" = no-fill ]; then
+    if [ "$FAKE_DEV_MODE" = df-fails ]; then
+      printf 'Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/fake 20000 1000 19000 5%% /data\\n'
+      exit 1
+    elif [ "$FAKE_DEV_MODE" = oversized ]; then
+      printf 'Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/fake 2000000 1000 1999000 1%% /data\\n'
+    elif [ "$FAKE_DEV_MODE" = bad-capacity ]; then
+      printf 'Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/fake unknown 1000 19000 5%% /data\\n'
+    elif [ "$FAKE_DEV_MODE" = no-fill ]; then
       printf 'Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/fake 20000 1000 19000 5%% /data\\n'
     elif [ -f "$FAKE_FILL_STATE" ] && { [ "$(cat "$FAKE_FILL_STATE")" = filled ] || [ "$FAKE_DEV_MODE" = no-reclaim ]; }; then
       printf 'Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/fake 20000 15904 4096 80%% /data\\n'
@@ -91,6 +98,8 @@ esac
                 "SOAK_TASK_ID": "1",
                 "SOAK_DISKFULL_ISOLATED": isolated,
             })
+            if max_kib is not None:
+                env["SOAK_DISKFULL_MAX_KIB"] = max_kib
             log = root / "docker.log"
             command = ["bash", str(Path(__file__).with_name("inject.sh")), "diskfull",
                        "30" if interrupt else "0"]
@@ -143,6 +152,22 @@ esac
         result, commands = self.run_injection("direct-tmpfs", "1")
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("fallocate", commands)
+
+    def test_oversized_or_unverifiable_capacity_is_not_filled(self):
+        for mode in ("oversized", "bad-capacity", "df-fails"):
+            with self.subTest(mode=mode):
+                result, commands = self.run_injection(mode, "1")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("mktemp /data/.soak-fill", commands)
+                self.assertNotIn("fallocate", commands)
+                self.assertEqual(result.records, "")
+
+    def test_configured_capacity_limit_is_enforced(self):
+        for limit, succeeds in (("30000", True), ("10000", False), ("0", False), ("bad", False)):
+            with self.subTest(limit=limit):
+                result, commands = self.run_injection("isolated", "1", max_kib=limit)
+                self.assertEqual(result.returncode == 0, succeeds, result.stderr)
+                self.assertEqual("fallocate" in commands, succeeds)
 
     def test_mismatched_helper_mount_is_never_started(self):
         result, commands = self.run_injection("mount-changed", "1")

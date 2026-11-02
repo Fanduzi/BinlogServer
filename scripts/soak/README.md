@@ -146,6 +146,9 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
   purge 失败，且未核实目标已 purge 必需的 GTID，不能据此记录有效注入。
 - `diskfull` 必须先为每个 worker 的 `/data` 配置有容量上限的隔离文件系统，
   确认底层存储有足够余量后显式设置 `SOAK_DISKFULL_ISOLATED=1`。注入前还须
+  检查实际文件系统总容量不超过 `SOAK_DISKFULL_MAX_KIB`（默认 1048576 KiB）；
+  较大限额须明确配置并先独立核实底层空间和隔离。仅配置 Docker 写层 size
+  不证明限额生效。还须
   验证 owner 与另一个 worker、控制面、源库、meta、restore 和对象存储的设备号
   均不同；设备号不同本身不能证明底层空间独立。检查失败时拒绝注入，不计成功。
   通过后用 `fallocate` 瞬时占满 owner `/data`（留 ~4MiB），dd 兜底；
