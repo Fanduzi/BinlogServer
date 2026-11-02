@@ -276,10 +276,19 @@ func oneTxn(db *sql.DB, r *rand.Rand) error {
 		if err := tx.QueryRow("SELECT MIN(id) FROM soak.t").Scan(&id); err != nil {
 			return err
 		}
-		if id.Valid {
-			if _, err := tx.Exec("DELETE FROM soak.t WHERE id >= ? ORDER BY id LIMIT 10", id.Int64); err != nil {
-				return err
-			}
+		if !id.Valid {
+			return sql.ErrNoRows
+		}
+		result, err := tx.Exec("DELETE FROM soak.t WHERE id >= ? ORDER BY id LIMIT 10", id.Int64)
+		if err != nil {
+			return err
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if affected == 0 {
+			return sql.ErrNoRows
 		}
 	default:
 		if _, err := tx.Exec("INSERT INTO soak.t(v,u) VALUES (?,?)", fmt.Sprintf("marker-%d", r.Int63n(1e9)), r.Int63()); err != nil {

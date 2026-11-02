@@ -193,6 +193,56 @@ func TestUpdateDoesNotCommitWhenSelectedRowsDisappear(t *testing.T) {
 	}
 }
 
+func TestDeleteRequiresRowsToBeRemoved(t *testing.T) {
+	var seed int64
+	for seed = 1; ; seed++ {
+		roll := rand.New(rand.NewSource(seed)).Intn(100)
+		if roll >= 80 && roll < 95 {
+			break
+		}
+	}
+	for _, tt := range []struct {
+		name    string
+		minID   any
+		removed int64
+	}{
+		{"empty table", nil, 0},
+		{"concurrent deletion", int64(10), 0},
+		{"deleted rows", int64(10), 3},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			mock.ExpectBegin()
+			mock.ExpectQuery(regexp.QuoteMeta("SELECT MIN(id) FROM soak.t")).
+				WillReturnRows(sqlmock.NewRows([]string{"min"}).AddRow(tt.minID))
+			if tt.minID != nil {
+				mock.ExpectExec(regexp.QuoteMeta("DELETE FROM soak.t WHERE id >= ? ORDER BY id LIMIT 10")).
+					WithArgs(int64(10)).WillReturnResult(sqlmock.NewResult(0, tt.removed))
+			}
+			if tt.removed == 0 {
+				mock.ExpectRollback()
+			} else {
+				mock.ExpectCommit()
+			}
+			err = oneTxn(db, rand.New(rand.NewSource(seed)))
+			if tt.removed == 0 {
+				if !errors.Is(err, sql.ErrNoRows) {
+					t.Fatalf("empty deletion: got %v; want sql.ErrNoRows", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestFailureCountsAreConcurrentAndRedacted(t *testing.T) {
 	var counts failureCounts
 	errorsToRecord := []error{
