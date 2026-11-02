@@ -102,7 +102,8 @@ func TestStallIsJudgedAtTheSocket(t *testing.T) {
 	rec := bindRecorder(r)
 	st := &fakeStreamer{results: []streamResult{{err: context.DeadlineExceeded}}}
 	sc := &socketClock{}
-	sc.at.Store(time.Now().Add(-r.dumpReadTimeout() - time.Second).UnixNano())
+	at := time.Now().Add(-r.dumpReadTimeout() - time.Second)
+	sc.at.Store(&at)
 	r.sockets.Store("t1", sc)
 	mark := r.recvMark("t1", st)
 	mark.touch(time.Now()) // an event was consumed just now, from the read-ahead buffer

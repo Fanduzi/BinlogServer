@@ -1,6 +1,6 @@
 // Package tasks provides module-level functionality for tasks.
 // input: bytes read from the source at the socket (the runner's dump connection, through SourceLiveness.Touch), failed connection attempts (runner SOURCE_UNREACHABLE errors and probe failures), and a SourceProber the runner provides
-// output: the one source liveness clock per task (last byte read, latest failed attempt and why, since when the clock runs) that DUMP_STALLED and SOURCE_UNREACHABLE are derived from; a probe loop that, for every task with desired RUN this node drives and no read for a probe period, connects to the source and reads its greeting (bounded) whatever the task state, so the clock keeps running through STARTING and RETRY_BACKOFF
+// output: the one source liveness clock per task (last byte read as a full time.Time with its monotonic reading - a UnixNano round trip would lose local elapsed facts - latest failed attempt and why, since when the clock runs) that DUMP_STALLED and SOURCE_UNREACHABLE are derived from; a probe loop that, for every task with desired RUN this node drives and no read for a probe period, connects to the source and reads its greeting (bounded) whatever the task state, so the clock keeps running through STARTING and RETRY_BACKOFF
 // pos: ADR 0009 phase 2 P2-4 (docs/design/0009-phase2-health-evaluator.md §18, #383 QA)
 // note: if this file changes, update this header and module README.md.
 package tasks
@@ -24,18 +24,25 @@ const (
 
 // SourceLiveness is a task's hot clock: the last byte read from its source.
 // Touch is lock-free and is called on every socket read that returned data.
+// The full time.Time (monotonic part) is kept: a UnixNano round trip
+// would strip monotonic and make local elapsed math wrong after wall
+// steps.
 type SourceLiveness struct {
-	lastRead atomic.Int64 // unix nanos
+	lastRead atomic.Pointer[time.Time]
 }
 
 // Touch records that a byte arrived from the source now.
 func (l *SourceLiveness) Touch() { l.touchAt(time.Now()) }
 
+// touchAt publishes the latest time.Time atomically; each call's local
+// immutable value escapes safely and is never mutated after publish.
 func (l *SourceLiveness) touchAt(at time.Time) {
-	n := at.UnixNano()
 	for {
 		old := l.lastRead.Load()
-		if old >= n || l.lastRead.CompareAndSwap(old, n) {
+		if old != nil && !at.After(*old) {
+			return
+		}
+		if l.lastRead.CompareAndSwap(old, &at) {
 			return
 		}
 	}
@@ -43,8 +50,8 @@ func (l *SourceLiveness) touchAt(at time.Time) {
 
 // LastRead is the last Touch (zero: none).
 func (l *SourceLiveness) LastRead() time.Time {
-	if n := l.lastRead.Load(); n > 0 {
-		return time.Unix(0, n)
+	if p := l.lastRead.Load(); p != nil {
+		return *p
 	}
 	return time.Time{}
 }

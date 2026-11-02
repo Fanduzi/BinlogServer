@@ -760,6 +760,13 @@ P2-4 按 §5.5、§5.6、§6 落地（`internal/health/signals.go`、`internal/t
 - **F3 63s 计划重启打开 CRITICAL**：旧模型用「不在 RUNNING 的时长」，退避对齐把它拉到 92s；现在用最后读到字节到最近一次失败的间隔，退避不计入；不存在一轮内打开又关闭。
 - **测试**：`internal/replication/liveness_e2e_test.go`（真实 MySQL + 进程内 TCP 代理，可黑洞/kill，负载与空闲；阈值与退避按 1/15 缩放）断言首个 finding 与 SOURCE_UNREACHABLE 的时间界、死源期间无空档、runner 以 stall 结束运行、50/63/80s 计划重启不打开 SOURCE_UNREACHABLE、恢复后全部关闭；CI 无源时跳过。`liveness_test.go`、`internal/tasks/p24_signals_test.go`、`internal/health/signals_test.go` 在 CI 覆盖同一模型。
 
+### 18.2 进程内源存活时间保留单调读数
+
+- `SourceLiveness` 和每个 dump 会话的 socket 时钟发布完整、不可变的 Go `time.Time`，保留 `time.Now()` 携带的单调读数。原子发布只保证并发可见性，不能先转成 Unix 纳秒再重建时间；后者会丢掉单调读数。
+- 同一进程中的读取先后用 `Time.After`，探测与 stall 的经过时长用 `Time.Sub`。若在墙钟前跳期间读过字节，仅保存并取最大 Unix 时间会把最近读取留在未来，恢复墙钟后拒绝推进，延迟探测；socket 时钟丢失单调读数也会让静默时长受调时影响。
+- 这不改变公开接口或持久化格式。JSON、数据库和跨节点时间仍是墙钟事实；不把进程内单调读数序列化，也不拿不同节点的单调时钟互比。
+- `internal/tasks/liveness_clock_test.go` 锁定完整时间往返、旧读取不得覆盖新读取及并发最新值；`internal/replication/liveness_clock_test.go` 从实际 `livenessConn.Read` 验证任务和 socket 两只时钟都保留单调读数。真实墙钟跳变仍由私有 VM 的独立时钟观测和复制回放验证承担，单测不代替 H1。
+
 
 ## 19. #385：standalone 残留目录（TASK_UNADOPTED，2026-10-15）
 

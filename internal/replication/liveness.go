@@ -1,6 +1,6 @@
 // Package replication provides module-level functionality for replication.
 // input: the scheduler's per-task source liveness clock (BindLiveness) and a task's source address
-// output: a dump Dialer whose connection touches the task's clock, and this session's socket clock, on every read that returned bytes (events and heartbeats, measured at the socket, not at event consumption); ProbeSource, which connects to the source and reads its greeting within the caller's deadline
+// output: a dump Dialer whose connection touches the task's clock, and this session's socket clock - both kept as full time.Time with monotonic readings so elapsed durations survive wall steps, a Unix conversion would lose them - on every read that returned bytes (events and heartbeats, measured at the socket, not at event consumption); ProbeSource, which connects to the source and reads its greeting within the caller's deadline
 // pos: ADR 0009 P2-4 source liveness (docs/design/0009-phase2-health-evaluator.md §18, #383 QA)
 // note: if this file changes, update this header and module README.md.
 package replication
@@ -33,13 +33,18 @@ func (r *MySQLRunner) livenessClock(taskID string) *tasks.SourceLiveness {
 }
 
 // socketClock is the last read of the task's current dump connection.
-type socketClock struct{ at atomic.Int64 }
+// The full time.Time (monotonic part) is kept so elapsed durations stay
+// correct across wall-clock steps.
+type socketClock struct{ at atomic.Pointer[time.Time] }
 
-func (c *socketClock) touch() { c.at.Store(time.Now().UnixNano()) }
+func (c *socketClock) touch() {
+	at := time.Now()
+	c.at.Store(&at)
+}
 
 func (c *socketClock) last() time.Time {
-	if n := c.at.Load(); n > 0 {
-		return time.Unix(0, n)
+	if p := c.at.Load(); p != nil {
+		return *p
 	}
 	return time.Time{}
 }
