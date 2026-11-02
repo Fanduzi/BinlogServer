@@ -27,6 +27,8 @@
 | `test_inject_clock.py` | 模拟 Docker 检查：没有隔离时不执行系统时钟修改 |
 | `test_inject_network.py` | 模拟代理双向切换后网络故障目标，拒绝未知源 |
 | `test_inject_object.py` | 模拟对象篡改/删除后的 finding、恢复、异常和中断 |
+| `test_inject_s3_outage.py` | 模拟对象 503 路由、故障中断及恢复失败 |
+| `test_proxy_control.py` | 验证代理条件切换能力及目标变化时拒绝覆盖 |
 | `test_inject_switchover.py` | 模拟 Docker/代理：双向切换、目标落后及读锁失效时拒绝切换 |
 | `test_schedule.py` | 模拟时间和健康状态，验证注入最小间隔及恢复门 |
 | `test_snapshot.py` | 模拟快照采集，验证采集失败不记成功，重复标签和 worker 盘回退不会覆盖证据 |
@@ -132,6 +134,8 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
   窗口恢复后 finding 层本可无痕）。verdict 直读 meta 库核对，不走 API。
 - 网络故障的每一步安装及恢复都必须成功才记注入；中断会回收等待进程并
   尝试移除本次规则，不会清空代理中的其他 iptables 规则。
+- 对象 503 注入要求代理支持原子条件切换及本轮所有者令牌，并确认原路由、
+  故障路由、源轮转和恢复路由；中断时仅恢复本轮设置的 503 路由。
 - `switchover-good` 根据代理当前源选择另一侧晋升：对当前源加 FTWRL，
   确认专属持锁会话、等对端覆盖当前 GTID、停对端复制并再次确认锁仍在后切代理。
   释放只针对本次已识别的会话；如果无法确认持锁会话，注入失败，启动的

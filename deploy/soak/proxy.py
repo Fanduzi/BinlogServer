@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-# input: control API on :9999 (GET /point?name=<link>&to=<target>[&cut=1], GET /status)
+# input: control API on :9999 (GET /point with optional target/owner conditions, /status, /capabilities)
 # output: TCP forwarding 23306->src-a|src-b:3306, 23316->meta:3306, 29000->minio|http503; repoint switches new connections, cut=1 also resets live ones
 # pos: the single link every soak server path crosses; netem/cut/half-open faults are applied to its eth0 with tc/iptables by scripts/soak/inject.sh
 # note: if this file changes, update this header and scripts/soak/README.md.
 import json
+import re
 import socket
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -16,6 +17,7 @@ LINKS = {
     "minio": {"port": 29000, "targets": {"minio": ("s3mock", 9090), "http503": ("http503", 9000), "gone": ("127.0.0.1", 1)}},
 }
 STATE = {name: next(iter(link["targets"])) for name, link in LINKS.items()}
+OWNER = {name: None for name in LINKS}
 LIVE = {name: set() for name in LINKS}
 LOCK = threading.Lock()
 
@@ -75,14 +77,35 @@ class Ctrl(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if u.path == "/capabilities":
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"conditional_switch":true,"conditional_switch_owner":true}')
+            return
         if u.path == "/point":
-            q = parse_qs(u.query)
+            q = parse_qs(u.query, keep_blank_values=True)
             name, to = q.get("name", [""])[0], q.get("to", [""])[0]
             if name not in LINKS or to not in LINKS[name]["targets"]:
                 self.send_error(400, "bad link/target")
                 return
+            expected = q.get("if")
+            if expected is not None and (len(expected) != 1 or expected[0] not in LINKS[name]["targets"]):
+                self.send_error(400, "bad expected target")
+                return
+            owner, expected_owner = q.get("owner"), q.get("if_owner")
+            for token in (owner, expected_owner):
+                if token is not None and (len(token) != 1 or not re.fullmatch(r"[0-9a-f]{32}", token[0])):
+                    self.send_error(400, "bad owner token")
+                    return
             with LOCK:
+                if expected is not None and STATE[name] != expected[0]:
+                    self.send_error(409, "target changed")
+                    return
+                if expected_owner is not None and OWNER[name] != expected_owner[0]:
+                    self.send_error(409, "owner changed")
+                    return
                 STATE[name] = to
+                OWNER[name] = owner[0] if owner is not None else None
                 if q.get("cut", ["0"])[0] == "1":
                     for s in list(LIVE[name]):
                         try:

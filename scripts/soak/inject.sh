@@ -244,12 +244,10 @@ network_restore() {
 }
 
 network_cleanup() {
-  local rc=$?
+  local rc=$? pid
   trap - EXIT
-  if [[ -n "${network_sleep_pid:-}" ]]; then
-    kill "$network_sleep_pid" 2>/dev/null || true
-    wait "$network_sleep_pid" 2>/dev/null || true
-  fi
+  for pid in $(jobs -pr); do kill "$pid" 2>/dev/null || true; done
+  wait 2>/dev/null || true
   network_restore || rc=1
   exit "$rc"
 }
@@ -265,6 +263,40 @@ network_pause() {
   network_sleep_pid=$!
   wait "$network_sleep_pid"
   network_sleep_pid=""
+}
+
+minio_target() {
+  curl -fsS --max-time 10 "$PROXY_CTRL/status" | jq -er '.minio.to // empty'
+}
+
+restore_minio_route() {
+  local current
+  [[ "${minio_route_dirty:-0}" == "1" ]] || return 0
+  current="$(minio_target)" || { echo "cannot read object proxy target" >&2; return 1; }
+  case "$current" in
+    minio) minio_route_dirty=0; return 0 ;;
+    http503) ;;
+    *) echo "object proxy target changed concurrently; not overwriting it" >&2; return 1 ;;
+  esac
+  curl -fsS --max-time 10 "$PROXY_CTRL/point?name=minio&to=minio&cut=1&if=http503&if_owner=$minio_owner" >/dev/null || return 1
+  [[ "$(minio_target)" == "minio" ]] || { echo "object proxy recovery not confirmed" >&2; return 1; }
+  minio_route_dirty=0
+}
+
+minio_route_cleanup() {
+  local rc=$? pid
+  trap - EXIT
+  for pid in $(jobs -pr); do kill "$pid" 2>/dev/null || true; done
+  wait 2>/dev/null || true
+  restore_minio_route || rc=1
+  exit "$rc"
+}
+
+minio_pause() {
+  sleep "$1" &
+  minio_sleep_pid=$!
+  wait "$minio_sleep_pid"
+  minio_sleep_pid=""
 }
 
 case "$fault" in
@@ -333,11 +365,25 @@ case "$fault" in
     dc start s3mock
     record "UPLOAD_LATE,UPLOAD_UNVERIFIED,UPLOAD_RECORD_FAILED,METRIC:binlog_server_upload_failures_total" ;;
   minio-503)
-    curl -fsS "$PROXY_CTRL/point?name=minio&to=http503&cut=1"
-    sleep 5
-    force_seal
-    sleep "$((dur - 5))"
-    curl -fsS "$PROXY_CTRL/point?name=minio&to=minio&cut=1"
+    (( dur >= 5 )) || { echo "object outage duration must be at least 5 seconds" >&2; exit 1; }
+    curl -fsS --max-time 10 "$PROXY_CTRL/capabilities" | jq -e '.conditional_switch == true and .conditional_switch_owner == true' >/dev/null || {
+      echo "object proxy lacks conditional switching" >&2; exit 1
+    }
+    [[ "$(minio_target)" == "minio" ]] || { echo "object proxy is not at its original target" >&2; exit 1; }
+    minio_owner="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+    trap - ERR
+    trap minio_route_cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    minio_route_dirty=1
+    curl -fsS "$PROXY_CTRL/point?name=minio&to=http503&cut=1&if=minio&owner=$minio_owner" >/dev/null
+    [[ "$(minio_target)" == "http503" ]] || { echo "object 503 routing was not confirmed" >&2; exit 1; }
+    minio_pause 5
+    cex "$PREFIX-$(src_now)" mysql -uroot -proot -e "FLUSH BINARY LOGS;"
+    minio_pause "$((dur - 5))"
+    [[ "$(minio_target)" == "http503" ]] || { echo "object 503 routing changed during injection" >&2; exit 1; }
+    restore_minio_route
+    trap - EXIT INT TERM
     record "UPLOAD_LATE,UPLOAD_UNVERIFIED,UPLOAD_RECORD_FAILED,METRIC:binlog_server_upload_failures_total" ;;
   minio-tamper|minio-delete)
     if [[ "$fault" == "minio-tamper" ]]; then

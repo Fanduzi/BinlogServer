@@ -135,6 +135,42 @@ printf '{"source":{"to":"%s"}}\\n' "$FAKE_CURRENT"
                 self.assertNotIn("iptables -F", docker)
                 self.assertEqual(records, "")
 
+    def test_cleanup_reaps_sleep_before_pid_assignment(self):
+        source = Path(__file__).with_name("inject.sh").read_text()
+        cleanup = source[source.index("network_cleanup() {"):source.index("network_guard() {")]
+        with tempfile.TemporaryDirectory() as directory:
+            pid_path = Path(directory) / "sleep.pid"
+            shell = """
+set -euo pipefail
+network_restore() { :; }
+""" + cleanup + """
+trap network_cleanup EXIT
+trap 'exit 143' TERM
+sleep 60 &
+echo "$!" > "$PID_PATH"
+wait
+"""
+            env = os.environ.copy()
+            env["PID_PATH"] = str(pid_path)
+            proc = subprocess.Popen(["bash", "-c", shell], env=env, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, start_new_session=True)
+            try:
+                deadline = time.monotonic() + 5
+                while not pid_path.exists():
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.01)
+                child = int(pid_path.read_text())
+                proc.send_signal(signal.SIGTERM)
+                self.assertEqual(proc.wait(timeout=5), 143)
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(child, 0)
+            finally:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait()
+
     def test_fault_targets_only_its_own_named_containers(self):
         result, docker, _ = self.inject("netcut", "b", prefix="isolated")
         self.assertEqual(result.returncode, 0, result.stderr)

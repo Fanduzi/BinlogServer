@@ -20,6 +20,9 @@
 
 - 代理对外端口：源 `23306`（宿主 `SOAK_PROXY_SRC_PORT`）、meta `23316`、
   对象 `29000`；控制 API `SOAK_PROXY_CTRL`（默认 `http://127.0.0.1:29999`）。
+- `/point` 在锁内检查 `if=<原目标>` 和 `if_owner=<原注入令牌>`；新目标
+  可附 `owner=<注入令牌>`，普通切换清除令牌。不匹配时返回 409。
+  `/capabilities` 声明条件和所有者保护，旧代理不能用于 503 注入。
 - `proxy.py` 转发目标表：`source→a|b`、`meta→meta`、`minio→s3mock|http503|gone`。
 - s3mock 不校验签名：宿主 `$SOAK_S3_HTTP`（默认 `http://127.0.0.1:29001`）
   无签名 HTTP 即可列/下/改/删 `binlog-soak` 桶对象。
