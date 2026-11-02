@@ -109,11 +109,40 @@ diskfull_isolated() {
   done
 }
 
+diskfull_data_mount() {
+  docker inspect -f '{{json .Mounts}}' "$1" | jq -ce '
+    [.[] | select(.Destination == "/data") | {Type, Source, Name, RW}] |
+    select(length == 1 and .[0].RW == true and
+      (.[0].Source | type == "string" and length > 0) and
+      (.[0].Type == "bind" or .[0].Type == "volume")) |
+    .[0]'
+}
+
+diskfull_stop_helper() {
+  local identity
+  [[ -n "${diskfull_helper_id:-}" ]] || return 0
+  identity="$(docker inspect -f '{{.Id}} {{index .Config.Labels "binlogserver.soak.diskfill"}} {{.State.Running}}' "$diskfull_helper_id" 2>/dev/null || true)"
+  case "$identity" in
+    "$diskfull_helper_id $diskfull_token false") return 0 ;;
+    "$diskfull_helper_id $diskfull_token true") ;;
+    *) echo "diskfull helper identity is unverified" >&2; return 1 ;;
+  esac
+  docker stop -t 5 "$diskfull_helper_id" >/dev/null || return 1
+  identity="$(docker inspect -f '{{.Id}} {{index .Config.Labels "binlogserver.soak.diskfill"}} {{.State.Running}}' "$diskfull_helper_id" 2>/dev/null || true)"
+  [[ "$identity" == "$diskfull_helper_id $diskfull_token false" ]]
+}
+
 diskfull_cleanup() {
-  local rc=$?
+  local rc=$? pid
   trap - EXIT
+  for pid in $(jobs -pr); do kill "$pid" 2>/dev/null || true; done
+  wait 2>/dev/null || true
+  if ! diskfull_stop_helper; then
+    echo "could not stop diskfull helper; preserving fill file" >&2
+    exit 1
+  fi
   if [[ -n "${diskfull_path:-}" ]]; then
-    if ! cex "$c" rm -f -- "$diskfull_path"; then
+    if ! cex "$diskfull_id" rm -f -- "$diskfull_path"; then
       echo "failed to remove diskfull temporary file $diskfull_path" >&2
       (( rc == 0 )) && rc=1
     fi
@@ -258,11 +287,10 @@ network_guard() {
   trap 'exit 143' TERM
 }
 
-network_pause() {
-  sleep "$dur" &
-  network_sleep_pid=$!
-  wait "$network_sleep_pid"
-  network_sleep_pid=""
+fault_pause() {
+  sleep "$1" &
+  local pid=$!
+  wait "$pid"
 }
 
 minio_target() {
@@ -292,13 +320,6 @@ minio_route_cleanup() {
   exit "$rc"
 }
 
-minio_pause() {
-  sleep "$1" &
-  minio_sleep_pid=$!
-  wait "$minio_sleep_pid"
-  minio_sleep_pid=""
-}
-
 case "$fault" in
   netem) # 30% loss + 2s delay on the proxy->src leg
     trap - ERR
@@ -307,7 +328,7 @@ case "$fault" in
     ip="$(target_ip "$PREFIX-$current_src")"
     network_qdisc=1
     cex "$PREFIX-proxy" sh -c "tc qdisc add dev eth0 root handle 1: prio && tc qdisc add dev eth0 parent 1:3 handle 30: netem delay 2000ms loss 30% && tc filter add dev eth0 protocol ip parent 1:0 u32 match ip dst $ip flowid 1:3"
-    network_pause
+    fault_pause "$dur"
     network_restore
     trap - EXIT INT TERM
     record "DUMP_STALLED,SOURCE_UNREACHABLE,EVT:TASK_RUNNER_ERROR" "$current_src" ;;
@@ -320,7 +341,7 @@ case "$fault" in
     cex "$PREFIX-proxy" iptables -A OUTPUT -d "$ip" -j DROP
     network_input=1
     cex "$PREFIX-proxy" iptables -A INPUT -s "$ip" -j DROP
-    network_pause
+    fault_pause "$dur"
     network_restore
     trap - EXIT INT TERM
     record "SOURCE_UNREACHABLE,DUMP_STALLED,EVT:TASK_RUNNER_ERROR" "$current_src" ;;
@@ -331,26 +352,60 @@ case "$fault" in
     ip="$(target_ip "$PREFIX-$current_src")"
     network_output=1
     cex "$PREFIX-proxy" iptables -A OUTPUT -d "$ip" -j DROP
-    network_pause
+    fault_pause "$dur"
     network_restore
     trap - EXIT INT TERM
     record "DUMP_STALLED,EVT:TASK_RUNNER_ERROR" "$current_src" ;;
   diskfull)
+    trap - ERR
     c="$(owner_container)"
     if ! diskfull_isolated "$c"; then exit 1; fi
-    avail="$(cex "$c" df -Pk /data | awk 'NR==2 {print $4}')"
+    identity="$(docker inspect -f '{{.Id}} {{.Name}} {{index .Config.Labels "com.docker.compose.project"}}' "$c")"
+    diskfull_id="${identity%% *}"
+    [[ "$diskfull_id" =~ ^[0-9a-f]{64}$ && "$identity" == "$diskfull_id /$c $COMPOSE_PROJECT_NAME" ]] || {
+      echo "invalid diskfull worker identity" >&2; exit 1
+    }
+    diskfull_mount="$(diskfull_data_mount "$diskfull_id")" || {
+      echo "diskfull requires a shareable bind mount or volume at /data" >&2; exit 1
+    }
+    diskfull_mount_type="$(jq -r '.Type' <<<"$diskfull_mount")"
+    diskfull_mount_src="$(jq -r 'if .Type == "volume" then .Name else .Source end' <<<"$diskfull_mount")"
+    [[ "$diskfull_mount_src" != *","* && "$diskfull_mount_src" != *$'\n'* && "$diskfull_mount_src" != *$'\r'* &&
+       ( "$diskfull_mount_type" == "bind" && "$diskfull_mount_src" == /* ||
+         "$diskfull_mount_type" == "volume" && "$diskfull_mount_src" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ) ]] || {
+      echo "invalid diskfull mount source" >&2; exit 1
+    }
+    diskfull_image="$(docker inspect -f '{{.Image}}' "$diskfull_id")"
+    [[ "$diskfull_image" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "invalid worker image identity" >&2; exit 1; }
+    avail="$(cex "$diskfull_id" df -Pk /data | awk 'NR==2 {print $4}')"
+    [[ "$avail" =~ ^[0-9]+$ ]] || { echo "invalid diskfull available capacity" >&2; exit 1; }
     leave=$(( 4 * 1024 ))
     (( avail > leave + 1024 )) || { echo "not enough space to fill" >&2; exit 1; }
-    diskfull_path="$(cex "$c" mktemp /data/.soak-fill.XXXXXX)"
+    diskfull_path="$(cex "$diskfull_id" mktemp /data/.soak-fill.XXXXXX)"
     [[ "$diskfull_path" =~ ^/data/\.soak-fill\.[[:alnum:]]{6}$ ]] || {
       echo "invalid diskfull temporary file path" >&2; exit 1
     }
     trap diskfull_cleanup EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    cex "$c" sh -c "fallocate -l $((avail - leave))K $diskfull_path 2>/dev/null || dd if=/dev/zero of=$diskfull_path bs=1M count=$(( (avail - leave) / 1024 )) oflag=direct 2>/dev/null || dd if=/dev/zero of=$diskfull_path bs=1M count=$(( (avail - leave) / 1024 ))"
-    sleep "$dur"
-    cex "$c" rm -f -- "$diskfull_path"
+    diskfull_token="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+    diskfull_helper_id="$(docker create --network none --cap-drop ALL --memory 64m --pids-limit 32 \
+      --label "binlogserver.soak.diskfill=$diskfull_token" \
+      --mount "type=$diskfull_mount_type,src=$diskfull_mount_src,dst=/data" \
+      --entrypoint sh "$diskfull_image" -c \
+      "fallocate -l $((avail - leave))K $diskfull_path 2>/dev/null || dd if=/dev/zero of=$diskfull_path bs=1M count=$(( (avail - leave) / 1024 )) oflag=direct 2>/dev/null || dd if=/dev/zero of=$diskfull_path bs=1M count=$(( (avail - leave) / 1024 ))")"
+    [[ "$diskfull_helper_id" =~ ^[0-9a-f]{64}$ ]] || { echo "invalid diskfull helper identity" >&2; exit 1; }
+    [[ "$(diskfull_data_mount "$diskfull_helper_id")" == "$diskfull_mount" ]] || {
+      echo "diskfull helper mount does not match worker" >&2; exit 1
+    }
+    docker start "$diskfull_helper_id" >/dev/null
+    diskfull_exit="$(mktemp "$WORK/diskfill-exit.XXXXXX")"
+    docker wait "$diskfull_helper_id" >"$diskfull_exit" &
+    wait "$!"
+    [[ "$(cat "$diskfull_exit")" == "0" ]] || { echo "diskfull helper failed" >&2; exit 1; }
+    fault_pause "$dur"
+    diskfull_stop_helper
+    cex "$diskfull_id" rm -f -- "$diskfull_path"
     diskfull_path=""
     trap - EXIT INT TERM
     # cluster: local-disk-full makes binlog writes fail -> runner error events and
@@ -378,9 +433,9 @@ case "$fault" in
     minio_route_dirty=1
     curl -fsS "$PROXY_CTRL/point?name=minio&to=http503&cut=1&if=minio&owner=$minio_owner" >/dev/null
     [[ "$(minio_target)" == "http503" ]] || { echo "object 503 routing was not confirmed" >&2; exit 1; }
-    minio_pause 5
+    fault_pause 5
     cex "$PREFIX-$(src_now)" mysql -uroot -proot -e "FLUSH BINARY LOGS;"
-    minio_pause "$((dur - 5))"
+    fault_pause "$((dur - 5))"
     [[ "$(minio_target)" == "http503" ]] || { echo "object 503 routing changed during injection" >&2; exit 1; }
     restore_minio_route
     trap - EXIT INT TERM

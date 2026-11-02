@@ -22,16 +22,44 @@ class DiskFullSafetyTest(unittest.TestCase):
             docker.write_text("""#!/bin/sh
 echo "$*" >> "$FAKE_DOCKER_LOG"
 case "$*" in
+  "inspect -f "*"soak-w1"*)
+    printf '%064d /soak-w1 binlog-soak\\n' 1 ;;
+  "inspect -f {{.Image}} "*)
+    printf 'sha256:%064d\\n' 3 ;;
+  "inspect -f {{json .Mounts}} "*)
+    case "$FAKE_DEV_MODE" in
+      direct-tmpfs) echo '[]' ;;
+      mount-changed)
+        case "$*" in
+          *"$(printf '%064d' 2)") echo '[{"Type":"volume","Name":"other-data","Source":"/other","Destination":"/data","RW":true}]' ;;
+          *) echo '[{"Type":"volume","Name":"soak-w1-data","Source":"/var/lib/docker/volumes/soak-w1-data/_data","Destination":"/data","RW":true}]' ;;
+        esac ;;
+      *) echo '[{"Type":"volume","Name":"soak-w1-data","Source":"/var/lib/docker/volumes/soak-w1-data/_data","Destination":"/data","RW":true}]' ;;
+    esac ;;
+  "inspect -f "*)
+    if [ "$FAKE_DEV_MODE" = identity-changed ]; then
+      printf '%064d other-token true\\n' 2
+    else
+      printf '%064d %s %s\\n' 2 "$(cat "$FAKE_TOKEN_FILE")" "$(cat "$FAKE_HELPER_STATE")"
+    fi ;;
   "exec soak-w1 stat -c %d /data") echo 10 ;;
-  "exec soak-w1 mktemp /data/.soak-fill.XXXXXX") echo /data/.soak-fill.ABC123 ;;
+  *"mktemp /data/.soak-fill.XXXXXX") echo /data/.soak-fill.ABC123 ;;
   *"stat -c %d"*)
     case "$FAKE_DEV_MODE" in
       shared) echo 10 ;;
       unavailable) exit 1 ;;
       *) echo 20 ;;
     esac ;;
-  *fallocate*)
-    test "$FAKE_DEV_MODE" != fill-fails || exit 1 ;;
+  "create "*)
+    printf '%s' "$*" | sed -n 's/.*binlogserver.soak.diskfill=\\([0-9a-f]*\\).*/\\1/p' > "$FAKE_TOKEN_FILE"
+    echo false > "$FAKE_HELPER_STATE"
+    printf '%064d\\n' 2 ;;
+  "wait "*)
+    case "$FAKE_DEV_MODE" in fill-blocks|identity-changed|stop-fails) exec sleep 60 ;; esac
+    echo false > "$FAKE_HELPER_STATE"
+    [ "$FAKE_DEV_MODE" != fill-fails ] && echo 0 || echo 1 ;;
+  "stop -t 5 "*) [ "$FAKE_DEV_MODE" != stop-fails ] || exit 1; echo false > "$FAKE_HELPER_STATE" ;;
+  "start "*) echo true > "$FAKE_HELPER_STATE" ;;
   *"df -Pk /data"*)
     printf 'Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/fake 20000 1000 19000 5%% /data\\n' ;;
 esac
@@ -45,6 +73,8 @@ esac
                 "PATH": str(fakebin) + os.pathsep + env["PATH"],
                 "FAKE_DOCKER_LOG": str(root / "docker.log"),
                 "FAKE_DEV_MODE": mode,
+                "FAKE_HELPER_STATE": str(root / "helper.state"),
+                "FAKE_TOKEN_FILE": str(root / "helper.token"),
                 "SOAK_WORK": str(root),
                 "SOAK_INJECTIONS": str(root / "injections.tsv"),
                 "SOAK_TASK_ID": "1",
@@ -52,22 +82,28 @@ esac
             })
             log = root / "docker.log"
             command = ["bash", str(Path(__file__).with_name("inject.sh")), "diskfull",
-                       "1" if interrupt else "0"]
+                       "30" if interrupt else "0"]
             if interrupt:
                 proc = subprocess.Popen(command, env=env, text=True,
-                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                        start_new_session=True)
+                done = False
                 try:
                     deadline = time.monotonic() + 5
-                    while not log.exists() or "fallocate" not in log.read_text():
+                    while not log.exists() or "wait " not in log.read_text():
                         self.assertIsNone(proc.poll(), "injector exited before filling")
                         self.assertLess(time.monotonic(), deadline, "fill did not start")
                         time.sleep(0.01)
                     proc.send_signal(signal.SIGTERM)
                     stdout, stderr = proc.communicate(timeout=5)
+                    done = True
                     result = subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
                 finally:
-                    if proc.poll() is None:
-                        proc.kill()
+                    if not done:
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
                         proc.communicate()
             else:
                 result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=5)
@@ -90,6 +126,17 @@ esac
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("fallocate", commands)
 
+    def test_unshareable_direct_tmpfs_is_not_filled(self):
+        result, commands = self.run_injection("direct-tmpfs", "1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("fallocate", commands)
+
+    def test_mismatched_helper_mount_is_never_started(self):
+        result, commands = self.run_injection("mount-changed", "1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("start ", commands)
+        self.assertIn("rm -f -- /data/.soak-fill.ABC123", commands)
+
     def test_verified_distinct_device_reaches_injection(self):
         result, commands = self.run_injection("isolated", "1")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -107,6 +154,26 @@ esac
         result, commands = self.run_injection("isolated", "1", interrupt=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("rm -f -- /data/.soak-fill.ABC123", commands)
+
+    def test_interrupting_inflight_fill_stops_only_helper_before_removal(self):
+        result, commands = self.run_injection("fill-blocks", "1", interrupt=True)
+        self.assertNotEqual(result.returncode, 0)
+        helper = f"{2:064d}"
+        worker = f"{1:064d}"
+        stop = commands.index(f"stop -t 5 {helper}")
+        remove = commands.index("rm -f -- /data/.soak-fill.ABC123", stop)
+        self.assertLess(stop, remove)
+        self.assertNotIn(f"stop -t 5 {worker}", commands)
+        self.assertNotIn(f"start {worker}", commands)
+
+    def test_unverifiable_helper_cleanup_preserves_fill_file(self):
+        for mode in ("identity-changed", "stop-fails"):
+            with self.subTest(mode=mode):
+                result, commands = self.run_injection(mode, "1", interrupt=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("rm -f -- /data/.soak-fill.ABC123", commands)
+                if mode == "identity-changed":
+                    self.assertNotIn("stop -t 5 ", commands)
 
 
 if __name__ == "__main__":

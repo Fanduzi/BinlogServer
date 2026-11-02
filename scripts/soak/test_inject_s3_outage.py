@@ -150,7 +150,7 @@ echo "$*" >> "$FAKE_DOCKER_LOG"
 
     def test_cleanup_reaps_sleep_even_before_its_pid_is_assigned(self):
         source = Path(__file__).with_name("inject.sh").read_text()
-        cleanup = source[source.index("minio_route_cleanup() {"):source.index("minio_pause() {")]
+        cleanup = source[source.index("minio_route_cleanup() {"):source.index('case "$fault" in')]
         with tempfile.TemporaryDirectory() as directory:
             pid_path = Path(directory) / "sleep.pid"
             shell = """
