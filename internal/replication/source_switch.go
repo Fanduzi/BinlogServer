@@ -614,8 +614,11 @@ func (f *mysqlStatusFetcher) ProbeSwitchGTID(ctx context.Context, source tasks.S
 		return false, "", false, classifySourceError(err)
 	}
 	defer conn.Close()
+	// The third result is true when ANY transaction absent from ours is
+	// purged — even while other missing transactions are still available in
+	// the binlogs (gtid_purged is a subset of gtid_executed).
 	query := fmt.Sprintf(
-		"SELECT GTID_SUBSET('%s', @@global.gtid_executed), GTID_SUBTRACT(@@global.gtid_executed, '%s'), GTID_SUBSET(GTID_SUBTRACT(@@global.gtid_executed, '%s'), @@global.gtid_purged)",
+		"SELECT GTID_SUBSET('%s', @@global.gtid_executed), GTID_SUBTRACT(@@global.gtid_executed, '%s'), GTID_SUBTRACT(@@global.gtid_purged, '%s') <> ''",
 		ours, ours, ours,
 	)
 	result, err := conn.Execute(query)

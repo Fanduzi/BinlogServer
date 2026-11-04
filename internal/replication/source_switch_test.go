@@ -43,6 +43,7 @@ func TestPlanSourceSwitch(t *testing.T) {
 		{name: "mariadb", flavor: "mariadb", ours: "0-1-10", captured: true, want: switchStop, text: "MariaDB"},
 		{name: "missing", flavor: "mysql", ours: oldID + ":1-8", captured: true, probed: true, have: false, want: switchStop, text: "missing transactions"},
 		{name: "purged", flavor: "mysql", ours: oldID + ":1-8", captured: true, probed: true, have: true, missing: newID + ":1-3", purged: true, want: switchStop, text: "purged"},
+		{name: "partially purged", flavor: "mysql", ours: oldID + ":1-8", captured: true, probed: true, have: true, missing: newID + ":1-6", purged: true, want: switchStop, text: "purged"},
 		{name: "continue", flavor: "mysql", ours: oldID + ":1-8", captured: true, probed: true, have: true, missing: newID + ":6-8", want: switchContinue, text: "continuing from the executed GTID set"},
 	}
 	for _, tc := range cases {
