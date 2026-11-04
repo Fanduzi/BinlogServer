@@ -1,6 +1,6 @@
 // Package tasks provides module-level functionality for tasks.
 // input: lease renew ticks and lease manager renew responses/errors
-// output: lease renewal decisions delegated to centralized lifecycle transitions; a lost lease whose row has a new owner or newer epoch stops the dump and yields in memory without writing the row (#346); grace, a lease lost with no new owner, and a renew panic yield the epoch for a later claim and do not write desired STOP (§29); a WRITE_FENCED append with no successor leaves LEASE_DEGRADED or RETRY_BACKOFF instead of STOPPED (#454); the renew loop start marks LEASE_ACQUIRED and a yield marks LEASE_LOST for the health evaluator; each successful renew confirms the lease clock (WithLeaseClock) from the time the renew was sent, and a lost renew, exceeded grace or yield marks that epoch lost so the runner's write fence refuses the next write (ADR 0009 P2-6b, #417)
+// output: lease renewal decisions delegated to centralized lifecycle transitions; a lost lease whose row has a new owner or newer epoch stops the dump and yields in memory without writing the row (#346); grace, a lease lost with no new owner, and a renew panic yield the epoch for a later claim and do not write desired STOP (§29); a WRITE_FENCED append with no successor leaves LEASE_DEGRADED or RETRY_BACKOFF instead of STOPPED (#454); the renew loop start marks LEASE_ACQUIRED and a yield marks LEASE_LOST for the health evaluator; each successful renew confirms the lease clock (WithLeaseClock) from the time the renew was sent, and a lost renew, exceeded grace or yield marks that epoch lost so the runner's write fence refuses the next write (ADR 0009 P2-6b, #417); a renew error that classifies as a store-boundary write refusal opens CRITICAL METADATA_WRITE_BLOCKED and a renewed lease that writes the RUNNING row resolves it (ADR 0009 §2.4 in cluster mode)
 // note P2-6c (#421): a renew error after the run's context ended returns without LEASE_DEGRADED (it would cover the state the run ended in)
 // pos: scheduler cluster lease-maintenance loop separated from transition recipes
 // note: if this file changes, update this header and module README.md.
@@ -47,7 +47,14 @@ func (s *Scheduler) renewLeaseLoop(ctx context.Context, id, workerID string, epo
 				// 从降级状态恢复后，清空降级计时并收敛回 RUNNING。
 				degradedSince = time.Time{}
 				s.mu.Lock()
-				logTransitionPersistError(id, StateRunning, s.markLeaseRenewedLocked(id))
+				renewErr := s.markLeaseRenewedLocked(id)
+				logTransitionPersistError(id, StateRunning, renewErr)
+				if renewErr == nil {
+					// The RUNNING row was written: the store takes writes
+					// again, so a blocked-write finding opened on the renew
+					// path resolves here as well as on runner ready.
+					s.SignalSuccess(id, FindingMetadataWriteBlocked, "")
+				}
 				s.mu.Unlock()
 			}
 			continue
@@ -81,6 +88,15 @@ func (s *Scheduler) renewLeaseLoop(ctx context.Context, id, workerID string, epo
 		now := time.Now()
 		s.mu.Lock()
 		logTransitionPersistError(id, StateLeaseDegraded, s.markLeaseDegradedLocked(id, err.Error(), now))
+		if IsMetadataWriteBlocked(NewMetadataStoreError("renew lease", err)) {
+			// At this call site every Renew failure is a metadata-store
+			// write refusal: progress cannot be persisted. That is
+			// METADATA_WRITE_BLOCKED (ADR 0009 §2.4) in cluster mode too;
+			// a LEASE_DEGRADED row alone is not a pageable finding and the
+			// persisted row still shows the stale state (S2).
+			s.SignalFailure(Finding{TaskID: id, Kind: FindingMetadataWriteBlocked, Severity: FindingCritical,
+				Detail: "replication paused: the metadata store refused a lease write; progress cannot be persisted and the task stays claimable until the store accepts writes: " + err.Error()})
+		}
 		s.mu.Unlock()
 
 		if degradedSince.IsZero() {

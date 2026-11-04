@@ -1,6 +1,6 @@
 // Package tasks provides module-level functionality for tasks.
-// input: a metadata store that refuses writes (read-only) and then recovers
-// output: proof that a dump stopped by a refused metadata write is a CRITICAL finding and not a healthy RUNNING state, and that task events refused by the event store are replayed later
+// input: a metadata store that refuses writes (read-only) and then recovers, and a cluster lease whose renew fails the same way
+// output: proof that a dump stopped by a refused metadata write is a CRITICAL finding and not a healthy RUNNING state, that a refused cluster lease renew opens and resolves the same METADATA_WRITE_BLOCKED finding (ADR 0009 §2.4 in cluster mode), and that task events refused by the event store are replayed later
 // pos: regression tests for the #336 re-QA P2/P3 (read-only meta)
 // note: if this file changes, update this header and module README.md.
 package tasks
@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -69,6 +70,55 @@ func TestMetadataWriteBlockedIsCriticalAndNotRunning(t *testing.T) {
 		_, ok := openFinding(s, task.ID, FindingMetadataWriteBlocked)
 		return !ok
 	})
+}
+
+// In cluster mode a refused lease write has the same root cause: the metadata
+// store cannot take writes. The renew loop opens the same CRITICAL
+// METADATA_WRITE_BLOCKED finding (ADR 0009 §2.4) while the task shows
+// LEASE_DEGRADED, and a renewed lease that writes the RUNNING row resolves it.
+func TestMetadataWriteBlockedClusterLeasePath(t *testing.T) {
+	readOnly := errors.New("Error 1290 (HY000): The MySQL server is running with the --super-read-only option")
+	var renewCalls atomic.Int32
+	lease := &fakeLeaseManager{
+		acquireEpoch: 1,
+		acquireOK:    true,
+		renewFn: func(_ int) (bool, error) {
+			if renewCalls.Add(1) <= 3 {
+				return false, readOnly
+			}
+			return true, nil
+		},
+	}
+	runner := &fakeRunner{started: make(chan Task, 1)}
+	s := NewScheduler(
+		WithRunner(runner),
+		WithClusterLeaseManager(lease),
+		WithClusterWorkerID("worker-a"),
+		WithClusterLease(200*time.Millisecond, 10*time.Millisecond, 5*time.Second),
+	)
+	task, _ := s.CreateTask("ro-cluster", "ro-cluster-key")
+	_ = s.ConfigureSource(task.ID, SourceConfig{Host: "127.0.0.1", Port: 3306, User: "repl"})
+	if err := s.StartTask(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool {
+		_, ok := openFinding(s, task.ID, FindingMetadataWriteBlocked)
+		return ok
+	})
+	f, _ := openFinding(s, task.ID, FindingMetadataWriteBlocked)
+	if f.Severity != FindingCritical {
+		t.Fatalf("severity %s", f.Severity)
+	}
+	if got, _ := s.GetTask(task.ID); got.State == StateRunning {
+		t.Fatal("task shown RUNNING while metadata writes are refused")
+	}
+	waitFor(t, func() bool {
+		_, ok := openFinding(s, task.ID, FindingMetadataWriteBlocked)
+		return !ok
+	})
+	if got, _ := s.GetTask(task.ID); got.State != StateRunning {
+		t.Fatalf("state %s after the lease renewed", got.State)
+	}
 }
 
 // Events the store refused are kept and written on a later sink pass; the
