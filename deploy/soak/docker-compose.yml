@@ -102,6 +102,8 @@ services:
     ports:
       - "127.0.0.1:${SOAK_PROXY_CTRL_PORT:-29999}:9999"
       - "127.0.0.1:${SOAK_PROXY_SRC_PORT:-33316}:23306"
+      - "127.0.0.1:${SOAK_PROXY_META_PORT:-33326}:23316"
+      - "127.0.0.1:${SOAK_PROXY_OBJ_PORT:-29002}:29000"
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9999/status"]
       interval: 3s

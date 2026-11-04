@@ -17,7 +17,8 @@ import unittest
 class ShutdownTest(unittest.TestCase):
     def test_isolated_compose_config_must_match_names_and_ports(self):
         keys = ("SOAK_SRC_A_PORT", "SOAK_SRC_B_PORT", "SOAK_S3_PORT", "SOAK_PROXY_CTRL_PORT",
-                "SOAK_PROXY_SRC_PORT", "SOAK_API_PORT", "SOAK_W1_HEALTH_PORT", "SOAK_W2_HEALTH_PORT")
+                "SOAK_PROXY_SRC_PORT", "SOAK_PROXY_META_PORT", "SOAK_PROXY_OBJ_PORT",
+                "SOAK_API_PORT", "SOAK_W1_HEALTH_PORT", "SOAK_W2_HEALTH_PORT")
         sockets = [socket.socket() for _ in keys]
         try:
             for sock in sockets:
@@ -32,8 +33,9 @@ class ShutdownTest(unittest.TestCase):
             services[worker]["environment"] = {"BINLOG_SERVER_CLUSTER_WORKER_ID": "isolated-" + worker}
         for name, target, key in (
             ("src-a", 3306, keys[0]), ("src-b", 3306, keys[1]), ("s3mock", 9090, keys[2]),
-            ("proxy", 9999, keys[3]), ("proxy", 23306, keys[4]), ("cp", 8080, keys[5]),
-            ("w1", 8081, keys[6]), ("w2", 8081, keys[7]),
+            ("proxy", 9999, keys[3]), ("proxy", 23306, keys[4]), ("proxy", 23316, keys[5]),
+            ("proxy", 29000, keys[6]), ("cp", 8080, keys[7]),
+            ("w1", 8081, keys[8]), ("w2", 8081, keys[9]),
         ):
             services[name].setdefault("ports", []).append(
                 {"target": target, "published": ports[key], "host_ip": "127.0.0.1", "protocol": "tcp"}
@@ -133,7 +135,7 @@ esac
             listener.bind(("127.0.0.1", 0))
             listener.listen()
             port = listener.getsockname()[1]
-            others = [str(i) for i in range(34000, 34008) if i != port][:7]
+            others = [str(i) for i in range(34000, 34010) if i != port][:9]
             root = Path(directory)
             env = os.environ.copy()
             env.update({
@@ -141,7 +143,8 @@ esac
                 "SOAK_FAULT_SET": "smoke", "SOAK_DISKFULL_ISOLATED": "1",
                 "SOAK_SRC_A_PORT": str(port), "SOAK_SRC_B_PORT": others[0],
                 "SOAK_S3_PORT": others[1], "SOAK_PROXY_CTRL_PORT": others[2],
-                "SOAK_PROXY_SRC_PORT": others[3], "SOAK_API_PORT": others[4],
+                "SOAK_PROXY_SRC_PORT": others[3], "SOAK_PROXY_META_PORT": others[7],
+                "SOAK_PROXY_OBJ_PORT": others[8], "SOAK_API_PORT": others[4],
                 "SOAK_W1_HEALTH_PORT": others[5], "SOAK_W2_HEALTH_PORT": others[6],
             })
             result = subprocess.run(["bash", str(script)], env=env,
@@ -155,7 +158,8 @@ esac
         ports = {
             "SOAK_SRC_A_PORT": "34306", "SOAK_SRC_B_PORT": "34307",
             "SOAK_S3_PORT": "30001", "SOAK_PROXY_CTRL_PORT": "30999",
-            "SOAK_PROXY_SRC_PORT": "34316", "SOAK_API_PORT": "19080",
+            "SOAK_PROXY_SRC_PORT": "34316", "SOAK_PROXY_META_PORT": "34326",
+            "SOAK_PROXY_OBJ_PORT": "30002", "SOAK_API_PORT": "19080",
             "SOAK_W1_HEALTH_PORT": "19081", "SOAK_W2_HEALTH_PORT": "19082",
         }
         for change in ({"SOAK_API_PORT": ""}, {"SOAK_API_PORT": "34306"},
@@ -255,10 +259,46 @@ esac
             self.assertFalse((root / "called").exists())
             self.assertFalse((root / "work").exists())
 
-    def test_full_fault_set_refuses_unsafe_clock_before_start(self):
+    def test_full_fault_set_refuses_unprovisioned_clock_vm_before_start(self):
+        script = Path(__file__).with_name("run-soak.sh")
+        base = Path("/nonexistent-vm-base")
+        cases = [
+            ({"SOAK_VM_BASE": "", "SOAK_VM_ARTIFACTS": ""}, "SOAK_VM_BASE"),
+            ({"SOAK_VM_BASE": str(base), "SOAK_VM_ARTIFACTS": ""}, "SOAK_VM_ARTIFACTS"),
+        ]
+        for envvars, marker in cases:
+            with self.subTest(marker=marker), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                fakebin = root / "bin"
+                fakebin.mkdir()
+                docker = fakebin / "docker"
+                docker.write_text('#!/bin/sh\necho called > "$FAKE_DOCKER_MARKER"\nexit 1\n')
+                docker.chmod(0o755)
+                env = os.environ.copy()
+                env.update({
+                    "PATH": str(fakebin) + os.pathsep + env["PATH"],
+                    "SOAK_WORK": str(root / "work"),
+                    "SOAK_FAULT_SET": "full",
+                    "SOAK_DISKFULL_ISOLATED": "1",
+                    "FAKE_DOCKER_MARKER": str(root / "called"),
+                })
+                env.update(envvars)
+                result = subprocess.run(
+                    ["bash", str(script)], env=env, capture_output=True, text=True, timeout=5
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("clock injection requires", result.stderr)
+                self.assertFalse((root / "called").exists())
+                self.assertFalse((root / "work").exists())
+
+    def test_clock_fault_set_refuses_missing_vm_ports(self):
         script = Path(__file__).with_name("run-soak.sh")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            (root / "vmbase").mkdir()
+            (root / "vmbase" / "guest-root.ext4").write_text("x")
+            (root / "artifacts").mkdir()
+            (root / "artifacts" / "manifest.json").write_text("{}")
             fakebin = root / "bin"
             fakebin.mkdir()
             docker = fakebin / "docker"
@@ -270,13 +310,15 @@ esac
                 "SOAK_WORK": str(root / "work"),
                 "SOAK_FAULT_SET": "full",
                 "SOAK_DISKFULL_ISOLATED": "1",
+                "SOAK_VM_BASE": str(root / "vmbase"),
+                "SOAK_VM_ARTIFACTS": str(root / "artifacts"),
                 "FAKE_DOCKER_MARKER": str(root / "called"),
             })
             result = subprocess.run(
                 ["bash", str(script)], env=env, capture_output=True, text=True, timeout=5
             )
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("clock", result.stderr)
+            self.assertIn("SOAK_VM_AGENT_PORT", result.stderr)
             self.assertFalse((root / "called").exists())
             self.assertFalse((root / "work").exists())
 

@@ -4,9 +4,11 @@
 负载 ≥24h，按计划注入故障（每类 ≥3 次），采集资源/健康样本，最后
 由 `verdict.py` 用 **mysqlbinlog + 源库 GTID_EXECUTED + 独立 MySQL 回放**
 产出结论——不依赖 BinlogServer 自身的 /window 或内部断言。
-完整故障集当前禁止启动：clock 注入尚无经过验证的单 worker 时钟隔离。
-现有 full 计划还缺 ADR 要求的对象限速和已 purge 源切换；
-判定器尚不验证源写入延迟和保留期约束内的磁盘增长，H1 判定因此固定失败。
+完整故障集已可执行：clock 注入通过 `vmworker/` 的私有无网卡 VM worker 完成
+（±300s guest 时钟跳变，agent 认证，一次性、自恢复），full 档要求先备好
+`SOAK_VM_BASE` 与 `SOAK_VM_ARTIFACTS`，否则启动前拒绝。判定器独立计算
+源写入延迟（`lag.tsv`）与保留期磁盘增长。短跑与冒烟不是 H1 证据：
+H1 仍 NOT MET，直到一次 ≥24h、≥500 TPS、含全部故障的孤立长跑被独立复核。
 
 ## 成员
 
@@ -24,7 +26,8 @@
 | `test_shutdown.py` | 不启动容器的退出回归：信号、证据丢失或采样退出时回收负载和后台任务 |
 | `test_replica_start.py` | 启动回归：兼容新旧 MySQL 复制状态，IO 或 SQL 线程未就绪时拒绝继续 |
 | `test_inject_diskfull.py` | 模拟 Docker 检查：未显式隔离、设备共享或无法验证时不填盘 |
-| `test_inject_clock.py` | 模拟 Docker 检查：没有隔离时不执行系统时钟修改 |
+| `test_inject_clock.py` | 模拟 Docker 检查：未配置时钟 VM 工件/端口时拒绝注入，不执行任何 Docker 调用 |
+| `vmworker/` | 私有 VM worker 子模块（`vmworker.py` 驱动、`clock_window.py` 编排、GatewayVM/agent/bridge/probe 源与 `build.sh`），README 见子目录 |
 | `test_inject_network.py` | 模拟代理双向切换后网络故障目标，拒绝未知源 |
 | `test_inject_object.py` | 模拟对象篡改/删除后的 finding、恢复、异常和中断 |
 | `test_inject_s3_outage.py` | 模拟对象 503 路由、故障中断及恢复失败 |
@@ -77,8 +80,10 @@ SOAK_CONTAINER_PREFIX=isolated SOAK_WORK=/tmp/binlog-soak-isolated \
 `SOAK_CONTAINER_PREFIX` 默认为 `soak`；使用其他前缀时，Compose 项目固定
 为 `binlog-<前缀>`，须显式设置互不相同且未被占用的 `SOAK_SRC_A_PORT`、
 `SOAK_SRC_B_PORT`、`SOAK_S3_PORT`、`SOAK_PROXY_CTRL_PORT`、
-`SOAK_PROXY_SRC_PORT`、`SOAK_API_PORT`、`SOAK_W1_HEALTH_PORT` 和
-`SOAK_W2_HEALTH_PORT`。控制 API、代理、对象存储、负载和 worker 指标
+`SOAK_PROXY_SRC_PORT`、`SOAK_PROXY_META_PORT`、`SOAK_PROXY_OBJ_PORT`、
+`SOAK_API_PORT`、`SOAK_W1_HEALTH_PORT` 和 `SOAK_W2_HEALTH_PORT`。
+后两者是 proxy 服务的 metadata/object 支路发布端口，供时钟 VM worker 经
+vsock 桥直连 `proxy` 主机名。控制 API、代理、对象存储、负载和 worker 指标
 只能连接这些本机端口；配置不一致时在启动前拒绝。
 `SOAK_INTERNAL_FORWARD=1` 仅用于 `SOAK_VERDICT_PROFILE=smoke` 的隔离项目：
 Compose 必须只含项目独有的 internal 网络且不能发布任何端口；编排器启动
@@ -171,9 +176,18 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
   仅 unlink 成功而空间未释放时不记录成功。
   集群下证据是
   runner error 事件 + LEASE_DEGRADED/接管链。
-- `clock` 已禁用；直接对容器执行 `date -s` 没有证明只影响目标 worker，
-  可能影响共享内核的其他服务。需要真正隔离且可复原的时钟故障原语，
-  在那之前 full 故障集启动前失败，不生成合格证据。
+- `clock`（需 `SOAK_VM_BASE` + `SOAK_VM_ARTIFACTS` + `SOAK_RUN_ID`）：不在容器
+  上执行 `date -s`（共享内核不安全），而是把任务转交给一个私有无网卡
+  Virtualization.framework worker：`vmworker/clock_window.py` 先在活源上
+  FLUSH 并冻结 GTID 集、等 checkpoint 覆盖该冻结集（双 worker 的孤 open 尾
+  因此可证零事件，接管走 a576449 的 superseded 路径），停双 compose
+  worker → 租约过期后 VM worker 认领 → agent `/faults/clock` 在 guest 内跑
+  一次性 ±300s `clock-probe`（必须 exit 0、`SOAK_CLOCK_RESULT pass`、
+  SET/RESTORE 事件齐全、PID/启动标识不变）→ 再强制一次边界并断电 VM →
+  compose worker 认领回任务。窗口内新开的 CRITICAL finding 使注入失败；
+  所有超时/认领失败/探针异常都不记录成功注入。`SOAK_VM_AGENT_PORT`、
+  `SOAK_VM_API_PORT` 是宿主机上 agent/worker-API 的唯一入向端口，孤立运行
+  必须显式指定互不相同端口。快照槽位在 VM 持任务期间延期（不消耗、不伪造）。
 
 ## verdict 判项（ADR §6）
 

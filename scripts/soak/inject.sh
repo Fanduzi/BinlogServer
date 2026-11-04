@@ -634,8 +634,16 @@ case "$fault" in
     cex "$PREFIX-proxy" iptables -D INPUT -s "$ip" -j DROP || true
     record "META_UNREACHABLE,TASK_PERSIST_FAILED,HEALTH_STORE_UNAVAILABLE" ;;
   clock)
-    echo "clock injection unavailable: no verified isolated worker clock" >&2
-    exit 3 ;;
+    # ADR 0009 时钟: a ±5min guest clock jump on the task-owning worker inside
+    # a private no-NIC VM. clock_window.py forces a seal boundary on the live
+    # source, stops both compose workers so the expired-lease takeover lands on
+    # the VM deterministically (superseded zero-event open tail), verifies the
+    # probe and zero CRITICAL findings, then power-kills the VM and the compose
+    # workers reclaim — evidence under $SOAK_WORK/vmclock/.
+    [[ -n "${SOAK_VM_BASE:-}" && -n "${SOAK_VM_ARTIFACTS:-}" && -n "${SOAK_RUN_ID:-}" ]] || {
+      echo "clock requires SOAK_VM_BASE, SOAK_VM_ARTIFACTS and SOAK_RUN_ID" >&2; exit 3; }
+    COMPOSE_FILE="$COMPOSE" python3 "$ROOT_DIR/scripts/soak/vmworker/clock_window.py"
+    record "EVT:TASK_START_DISPATCHED,EVT:TASK_LEASE_LOST,EVT:TASK_LEASE_DEGRADED" ;;
   *)
     echo "unknown fault: $fault" >&2; exit 2 ;;
 esac

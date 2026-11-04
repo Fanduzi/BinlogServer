@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # input: soak duration, load, fault set, evidence directory, prefix, ports and optional internal forwarder
-# output: a soak evidence bundle or read-only preflight; full H1 is blocked until clock isolation exists
-#         owned background jobs stop on exit; evidence loss interrupts the run
+# output: a soak evidence bundle or read-only preflight; full H1 runs only when a prepared clock VM
+#         (SOAK_VM_BASE/SOAK_VM_ARTIFACTS) exists; owned background jobs stop on exit; evidence loss
+#         interrupts the run
 # pos: orchestrator for ADR 0009 §6; load/inject/sample/rotate run concurrently, verdict.py scores at the end
 # note: if this file changes, update this header and scripts/soak/README.md.
 set -euo pipefail
@@ -30,7 +31,8 @@ if [[ "$SOAK_CONTAINER_PREFIX" != "soak" ]]; then
   }
   ports=":"
   for key in SOAK_SRC_A_PORT SOAK_SRC_B_PORT SOAK_S3_PORT SOAK_PROXY_CTRL_PORT \
-    SOAK_PROXY_SRC_PORT SOAK_API_PORT SOAK_W1_HEALTH_PORT SOAK_W2_HEALTH_PORT; do
+    SOAK_PROXY_SRC_PORT SOAK_PROXY_META_PORT SOAK_PROXY_OBJ_PORT \
+    SOAK_API_PORT SOAK_W1_HEALTH_PORT SOAK_W2_HEALTH_PORT; do
     port="${!key:-}"
     [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) && [[ "$ports" != *":$port:"* ]] || {
       echo "isolated project requires an explicit, distinct valid $key" >&2; exit 1
@@ -46,7 +48,8 @@ if [[ "$SOAK_CONTAINER_PREFIX" != "soak" ]]; then
     echo "isolated project endpoints must use their configured localhost ports" >&2; exit 1
   }
   python3 - "$SOAK_SRC_A_PORT" "$SOAK_SRC_B_PORT" "$SOAK_S3_PORT" "$SOAK_PROXY_CTRL_PORT" \
-    "$SOAK_PROXY_SRC_PORT" "$SOAK_API_PORT" "$SOAK_W1_HEALTH_PORT" "$SOAK_W2_HEALTH_PORT" <<'PY'
+    "$SOAK_PROXY_SRC_PORT" "$SOAK_PROXY_META_PORT" "$SOAK_PROXY_OBJ_PORT" \
+    "$SOAK_API_PORT" "$SOAK_W1_HEALTH_PORT" "$SOAK_W2_HEALTH_PORT" <<'PY'
 import socket
 import sys
 
@@ -88,9 +91,20 @@ if [[ -e "$SOAK_WORK" ]]; then
   [[ -d "$SOAK_WORK" && -r "$SOAK_WORK" ]] || { echo "cannot read work directory: $SOAK_WORK" >&2; exit 1; }
   [[ -z "$(ls -A "$SOAK_WORK")" ]] || { echo "work directory is not empty: $SOAK_WORK" >&2; exit 1; }
 fi
-if [[ "$FAULT_SET" == "full" ]]; then
-  echo "full fault set unavailable: clock injection lacks an isolated worker clock" >&2
-  exit 1
+CLOCK_IN_SET=0
+case " ${FLIST[*]} " in *" clock "*) CLOCK_IN_SET=1 ;; esac
+if (( CLOCK_IN_SET )); then
+  [[ -n "${SOAK_VM_BASE:-}" && -d "${SOAK_VM_BASE:-}" &&
+     -f "${SOAK_VM_BASE:-}/guest-root.ext4" &&
+     -n "${SOAK_VM_ARTIFACTS:-}" && -f "${SOAK_VM_ARTIFACTS:-}/manifest.json" ]] || {
+    echo "clock injection requires SOAK_VM_BASE (prepared VM base) and " \
+         "SOAK_VM_ARTIFACTS (build.sh output with manifest.json)" >&2
+    exit 1
+  }
+  for key in SOAK_VM_AGENT_PORT SOAK_VM_API_PORT; do
+    [[ "${!key:-}" =~ ^[1-9][0-9]{0,4}$ ]] || {
+      echo "clock injection requires an explicit, valid $key" >&2; exit 1; }
+  done
 fi
 [[ "${SOAK_DISKFULL_ISOLATED:-0}" == "1" ]] || {
   echo "diskfull is in the fault set; configure isolated storage and set SOAK_DISKFULL_ISOLATED=1" >&2
@@ -122,13 +136,16 @@ if [[ "$SOAK_CONTAINER_PREFIX" != "soak" ]]; then
   else
     jq -e --arg a "$SOAK_SRC_A_PORT" --arg b "$SOAK_SRC_B_PORT" --arg s3 "$SOAK_S3_PORT" \
     --arg ctrl "$SOAK_PROXY_CTRL_PORT" --arg src "$SOAK_PROXY_SRC_PORT" --arg api "$SOAK_API_PORT" \
+    --arg meta "$SOAK_PROXY_META_PORT" --arg obj "$SOAK_PROXY_OBJ_PORT" \
     --arg w1 "$SOAK_W1_HEALTH_PORT" --arg w2 "$SOAK_W2_HEALTH_PORT" '
     .services as $s |
     def bound($name; $target; $port):
       [$s[$name].ports[]? | select(.target == $target and .published == $port and
                                   .host_ip == "127.0.0.1" and .protocol == "tcp")] | length == 1;
     bound("src-a"; 3306; $a) and bound("src-b"; 3306; $b) and bound("s3mock"; 9090; $s3) and
-    bound("proxy"; 9999; $ctrl) and bound("proxy"; 23306; $src) and bound("cp"; 8080; $api) and
+    bound("proxy"; 9999; $ctrl) and bound("proxy"; 23306; $src) and
+    bound("proxy"; 23316; $meta) and bound("proxy"; 29000; $obj) and
+    bound("cp"; 8080; $api) and
     bound("w1"; 8081; $w1) and bound("w2"; 8081; $w2) and
     ([$s[].ports[]? | select(.host_ip != "127.0.0.1")] | length == 0)
     ' <<<"$compose_config" >/dev/null || {
@@ -370,6 +387,16 @@ done
 [[ "$st" == "RUNNING" ]] || { log "task never ran ($st)"; exit 1; }
 log "task RUNNING owner=$(api "/api/tasks/$TASK_ID" | jq -r .owner_worker_id)"
 
+# clock injection owns a private VM worker: build its rootfs/disks/configs once
+# so each clock round only boots, injects, and powers off — artifacts are the
+# verified manifest + pinned base; prepare fails closed before phase3 starts
+if (( CLOCK_IN_SET )); then
+  export SOAK_RUN_ID="${SOAK_RUN_ID:-${SOAK_CONTAINER_PREFIX}-$(ts)}"
+  python3 "$ROOT_DIR/scripts/soak/vmworker/vmworker.py" prepare || {
+    log "clock VM preparation failed"; exit 1; }
+  log "clock VM prepared (run=$SOAK_RUN_ID)"
+fi
+
 # ---------- phase 2: load + background samplers ----------
 log "phase2: load tps=$TPS conns=${SOAK_CONNS:-32} until +${DUR}s"
 LOAD_BIN="$(mktemp "${TMPDIR:-/tmp}/binlog-soak-load.XXXXXX")"
@@ -540,10 +567,17 @@ while (( $(ts) < END_TS )); do
   fi
   now=$(ts)
   if ((${#snapshot_times[@]} > 0)) && (( now >= snapshot_times[0] )); then
-    idx=$(( SNAP_N - ${#snapshot_times[@]} + 1 ))
-    snapshot "s$idx" || true
-    snapshot_times=("${snapshot_times[@]:1}")
-    continue
+    # never freeze evidence mid-clock-window: while the task is owned by the
+    # private VM worker, docker-exec/cp paths cannot reach it — defer the slot
+    owner_now="$(api "/api/tasks/$TASK_ID" | jq -r '.owner_worker_id // ""' 2>/dev/null || echo '')"
+    case "$owner_now" in
+      "$SOAK_CONTAINER_PREFIX-w1"|"$SOAK_CONTAINER_PREFIX-w2")
+        idx=$(( SNAP_N - ${#snapshot_times[@]} + 1 ))
+        snapshot "s$idx" || true
+        snapshot_times=("${snapshot_times[@]:1}")
+        continue ;;
+      *) log "snapshot deferred: owner ${owner_now:-none}" ;;
+    esac
   fi
   if (( next_fault_idx < ${#FLIST[@]} * FAULT_ROUNDS && now >= next_fault_at )); then
     st="$(api "/api/tasks/$TASK_ID" | jq -r '.state // "?"' 2>/dev/null || echo '?')"

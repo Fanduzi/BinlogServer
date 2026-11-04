@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # input: inject.sh clock fault and a simulated Docker command
-# output: checks that an unisolated clock fault never changes a system clock
+# output: checks that an unprovisioned clock fault refuses before any docker call
 # pos: offline safety regression for the clock injection
 # note: if this file changes, update this header and scripts/soak/README.md.
 import os
@@ -35,7 +35,7 @@ class ClockSafetyTest(unittest.TestCase):
                 env=env, capture_output=True, text=True, timeout=5,
             )
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("clock", result.stderr)
+            self.assertIn("SOAK_VM_BASE", result.stderr)
             self.assertFalse((root / "docker.log").exists())
             self.assertFalse((root / "injections.tsv").exists())
 
