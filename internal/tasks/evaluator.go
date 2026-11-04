@@ -1,6 +1,6 @@
 // Package tasks provides module-level functionality for tasks.
 // input: dirty marks (SEAL, UPLOAD, TRANSITION, LEASE_*, CATALOG, STARTUP, SWEEP, REHASH, API, CONFIRM) for tasks this node is responsible for, the task directory and replay order, rehash results, and the task's open findings from a healthstore.Store
-// output: Evaluator: a dirty set (marks merge per task), per-task serial evaluation on a worker pool with a 1s debounce, a sweep that marks every responsible task dirty (CATALOG when the directory fingerprint changed), Facts with chain.local from assurance.Chain.Check, health.Reconcile and HealthOf, and the transitions written under a health.Fence; always on (the retired health.evaluator flag's on mode: the legacy Report path stops writing the managed kinds while the store has migration 000009); P2-4: signal facts (task.state, signals, open keys, probes, stale signals) from signals.go, the pseudo task _cluster in standalone, and a LivenessTick that marks a task dirty when its source liveness clock crosses a threshold (LIVENESS); §25.8: Run also starts the META_UNREACHABLE ping on its own goroutine, and the sweep's metadata calls are bounded (sweepMetaTimeout) so a hanging meta cannot hold the loop; EvaluatorConfig.After, when set, drives the worker debounce wait and that ping's interval and timeout; #385: standalone with no task store also evaluates, once, a task whose stored health names TASK_UNADOPTED after its directory left data_dir, with only task.state complete, so that row closes; NewEvaluator moves signal-kind failures raised before it existed (legacy book) into the signal book (adoptEarlySignals) and replays standalone task record signals (ADR 0010)
+// output: Evaluator: a dirty set (marks merge per task), per-task serial evaluation on a worker pool with a 1s debounce, a sweep that marks every responsible task dirty (CATALOG when the directory fingerprint changed), Facts with chain.local from assurance.Chain.Check, health.Reconcile and HealthOf, and the transitions written under a health.Fence; always on (the retired health.evaluator flag's on mode: the legacy Report path stops writing the managed kinds while the store has migration 000009); P2-4: signal facts (task.state, signals, open keys, probes, stale signals) from signals.go, the pseudo task _cluster in standalone, and a LivenessTick that marks a task dirty when its source liveness clock crosses a threshold (LIVENESS); §25.8: Run also starts the META_UNREACHABLE ping on its own goroutine, and the sweep's metadata calls are bounded (sweepMetaTimeout) so a hanging meta cannot hold the loop; EvaluatorConfig.After, when set, drives the worker debounce wait and that ping's interval and timeout; #385: standalone with no task store also evaluates, once, a task whose stored health names TASK_UNADOPTED after its directory left data_dir, with only task.state complete, so that row closes; NewEvaluator moves signal-kind failures raised before it existed (legacy book) into the signal book (adoptEarlySignals) and replays standalone task record signals (ADR 0010); openManagedFindings serves the in-memory open set a refused store write left behind for every store kind, not only the standalone FileStore fallback (§25 D1)
 // note P2-5.1 (§20): chain.local includes the planner (I3_LEGACY_FAILBACK); ADR 0011 PR-3 keeps I6_MISSING_LOCAL in cluster mode and sets Fence.ChainVerified only when this holder pass's chainFactsInto read the directory; a task directory that exists but cannot be read is logged once when it starts and once when it ends (noteDirRead) and listed on HealthSummary.Detail without changing status; a pass that read the directory sets Facts.DirectoryNode (cluster chain_owner, standalone node) so I6_MISSING_LOCAL names it; the Confirm keys a pass derives are kept for the next one, and a pending key queues a CONFIRM pass
 // note P2-5.3 (§22): chainFacts passes Switches, reads checkpoint before order/disk, caches CheckBody only and appends CheckCheckpoint; Facts.Waivers from WaiverStore
 // note P2-5.4 (§26): a non-proxy pass probes seal-fact columns into Facts.Store (a probe error leaves store incomplete); a finished retention pass later than a RETENTION_RECORD_FAILED FactAt probes that signal closed
@@ -1543,11 +1543,30 @@ func appendScope(list []health.Scope, s health.Scope) []health.Scope {
 // A read error is returned, not an empty set: a CRITICAL finding must not
 // vanish from the summary because the store did not answer (§25 D1).
 func (e *Evaluator) openManagedFindings(ctx context.Context, taskID string) ([]Finding, error) {
-	if e == nil || !e.separateLegacyStore() {
+	if e == nil {
 		return nil, nil
 	}
+	// The unsaved set is served for every store kind: a finding the store
+	// refused cannot be in its rows, and a CRITICAL finding must not vanish
+	// from the API while writes fail (§25 D1). A shared cluster store has
+	// no FileStore fallback, so this in-memory set is the only place it
+	// exists until the next write lands.
 	open, ok := e.unsavedOpen(taskID)
+	if ok && taskID != ClusterFindingTask && e.s != nil {
+		// The task moved to another owner while its write was refused:
+		// this node's unsaved set is stale, and nothing it holds can close
+		// or write it again (the §25 prune, proved by a task-row read).
+		if t, gerr := e.s.GetTask(taskID); gerr == nil && !e.mayEvaluate(t) {
+			e.mu.Lock()
+			delete(e.unsaved, taskID)
+			e.mu.Unlock()
+			open, ok = nil, false
+		}
+	}
 	if !ok {
+		if !e.separateLegacyStore() {
+			return nil, nil
+		}
 		var err error
 		if open, err = e.cfg.Store.ListOpenFindingsForTask(ctx, taskID); err != nil {
 			return nil, err

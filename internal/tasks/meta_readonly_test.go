@@ -1,6 +1,6 @@
 // Package tasks provides module-level functionality for tasks.
-// input: a metadata store that refuses writes (read-only) and then recovers, and a cluster lease whose renew fails the same way
-// output: proof that a dump stopped by a refused metadata write is a CRITICAL finding and not a healthy RUNNING state, that a refused cluster lease renew opens and resolves the same METADATA_WRITE_BLOCKED finding (ADR 0009 §2.4 in cluster mode), and that task events refused by the event store are replayed later
+// input: a metadata store that refuses writes (read-only) and then recovers, a cluster lease whose renew fails the same way, and a shared health store that refuses every write
+// output: proof that a dump stopped by a refused metadata write is a CRITICAL finding and not a healthy RUNNING state, that a refused cluster lease renew opens and resolves the same METADATA_WRITE_BLOCKED finding (ADR 0009 §2.4 in cluster mode), that a finding raised while the shared health store refuses writes is still served by the API merge (§25 D1), and that task events refused by the event store are replayed later
 // pos: regression tests for the #336 re-QA P2/P3 (read-only meta)
 // note: if this file changes, update this header and module README.md.
 package tasks
@@ -12,6 +12,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"binlog_server/internal/health"
+	"binlog_server/internal/healthstore"
 )
 
 // metaBlockedRunner fails its first run the way a refused checkpoint write
@@ -119,6 +122,45 @@ func TestMetadataWriteBlockedClusterLeasePath(t *testing.T) {
 	if got, _ := s.GetTask(task.ID); got.State != StateRunning {
 		t.Fatalf("state %s after the lease renewed", got.State)
 	}
+}
+
+// refusedHealthStore is a shared cluster health store that refuses every
+// write: not a FileStore, so the API merge has no standalone fallback.
+type refusedHealthStore struct{}
+
+func (refusedHealthStore) ApplyTransitions(context.Context, string, health.Fence, []health.Transition, health.TaskHealth) (healthstore.Applied, error) {
+	return healthstore.Applied{}, errors.New("Error 1290 (HY000): The MySQL server is running with the --super-read-only option")
+}
+func (refusedHealthStore) ListOpenFindingsForTask(context.Context, string) ([]health.Finding, error) {
+	return nil, nil
+}
+func (refusedHealthStore) ListHealth(context.Context) ([]health.TaskHealth, error) { return nil, nil }
+
+// A CRITICAL finding raised while the shared cluster health store refuses
+// writes must still be served by the API merge: the evaluator keeps the
+// open set a refused write could not store, and ListFindings must read it
+// (§25 D1). The FileStore-only fallback hid it for the whole outage.
+func TestMetadataWriteBlockedServedWhileSharedStoreRefuses(t *testing.T) {
+	data := t.TempDir()
+	s := NewScheduler(WithDataDir(data))
+	task, _ := evalTask(t, s, data)
+	e := newEval(t, s, refusedHealthStore{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go e.Run(ctx)
+	s.SignalFailure(Finding{TaskID: task.ID, Kind: FindingMetadataWriteBlocked, Severity: FindingCritical})
+	waitFor(t, func() bool {
+		open, err := s.ListFindings(context.Background(), task.ID, false, 0)
+		if err != nil {
+			return false
+		}
+		for _, f := range open {
+			if f.Kind == FindingMetadataWriteBlocked {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 // Events the store refused are kept and written on a later sink pass; the
