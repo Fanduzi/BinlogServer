@@ -1,6 +1,7 @@
 // Package replication provides module-level functionality for replication.
 // input: a file/pos dump that seals one source name, a later lease that opens that name again, a third epoch of the same name, a file/pos resume whose first read is MySQL 1236, and a sealed segment left on disk with no catalog row
 // output: proof that each sealed epoch's catalog start_pos and end_pos are the first and last event positions in that file, including after failover and a 1236 GTID fallback, that an enroll of a readable sealed file stores that DurableCursor span, that an enroll of a magic-only or torn file leaves both positions unknown and does not enroll a rejected name, and that opening the task directory repairs a historical end_pos of 0 from local events without uploading the object again; the seal helper writes through any file metadata store
+// The default async upload must complete before the fixture emits EOF; a watchdog expiry is a failure, not an alternative completion signal.
 // pos: regression coverage for issue 189
 // note: if this file changes, update this header and module README.md.
 package replication
@@ -13,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,6 +26,27 @@ import (
 )
 
 const issue189Source = "mysql-bin.000009"
+
+// observeIssue189Upload wraps the runner's DEFAULT sealed handler (not
+// WithSealedHandler, which clears the async flag) and signals once the
+// matching upload completes through the unchanged path. The default
+// uploader stays async-eligible: the queue owns the PUT, the handler still
+// does the persist. Original state/checksum assertions still reject failed
+// or unverified uploads; a completion signal alone never proves success.
+func observeIssue189Upload(runner *MySQLRunner, taskID, source string, epoch int64) <-chan struct{} {
+	observed := make(chan struct{})
+	original := runner.sealedHandler
+	var once sync.Once
+	runner.sealedHandler = func(ctx context.Context, meta tasks.BinlogFile) error {
+		err := original(ctx, meta)
+		if meta.TaskID == taskID && meta.FileName == source &&
+			meta.Epoch == epoch {
+			once.Do(func() { close(observed) })
+		}
+		return err
+	}
+	return observed
+}
 
 // TestIssue189_LaterEpochSealedPositions is the failover catalog a DBA reads
 // from GET /api/tasks/{id}/files. Epoch 0 seals and uploads the source name.
@@ -147,18 +170,39 @@ func TestIssue189_ResumeCursorDoesNotReplaceContainedSpan(t *testing.T) {
 		preambleEvent(0, time.Unix(1_700_000_000, 0).UTC()),
 		artificialRotateAt("mysql-bin.000010", 4),
 	}
-	runner.newSyncer = func(goreplication.BinlogSyncerConfig) binlogSyncer {
-		return &fakeSyncer{streamer: &fakeStreamer{results: []streamResult{
-			{event: events[0]},
-			{event: events[1]},
-			{err: context.Canceled},
-		}}}
-	}
 	task := newRunnerTask(tasks.StartConfig{Mode: tasks.StartModeLatest})
 	task.Epoch = 1
 	task.OwnerWorkerID = "worker-a"
-	if err := runner.Run(context.Background(), task); err != nil {
+	if !runner.asyncUpload {
+		t.Fatal("fixture must exercise the default async uploader")
+	}
+	observed := observeIssue189Upload(runner, task.ID, issue189Source, task.Epoch)
+	runCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stream := &fakeStreamer{results: []streamResult{
+		{event: events[0]}, {event: events[1]}, {err: context.Canceled},
+	}}
+	stream.onCall = func(call int) {
+		if call == 3 {
+			select {
+			case <-observed:
+			case <-runCtx.Done():
+			}
+		}
+	}
+	runner.newSyncer = func(goreplication.BinlogSyncerConfig) binlogSyncer {
+		return &fakeSyncer{streamer: stream}
+	}
+	if err := runner.Run(runCtx, task); err != nil {
 		t.Fatalf("Run: %v", err)
+	}
+	if runCtx.Err() != nil {
+		t.Fatalf("fixture ended on its watchdog, not completed upload: %v", runCtx.Err())
+	}
+	select {
+	case <-observed:
+	default:
+		t.Fatal("fixture ended without observing the matching upload")
 	}
 	assertSealedPositions(t, catalog, 1, issue189Source+".sealed.e1", 4, end)
 	kept := sealedEpochRow(t, catalog, issue189Source, 0)
@@ -364,14 +408,15 @@ func sealEpochFromDump(
 		results = append(results, streamResult{event: ev})
 	}
 	results = append(results, streamResult{err: context.Canceled})
+	stream := &fakeStreamer{results: results}
 	if len(fallback) == 1 && fallback[0] != nil {
 		purged := &gomysql.MyError{Code: 1236, State: "HY000", Message: "Could not find first log file name in binary log index file"}
 		syncer = &purgeFileSyncer{
 			streamer:     &fakeStreamer{results: []streamResult{{err: purged}}},
-			gtidStreamer: &fakeStreamer{results: results},
+			gtidStreamer: stream,
 		}
 	} else {
-		syncer = &fakeSyncer{streamer: &fakeStreamer{results: results}}
+		syncer = &fakeSyncer{streamer: stream}
 	}
 	task := newRunnerTask(start)
 	task.Epoch = epoch
@@ -383,8 +428,37 @@ func sealEpochFromDump(
 	)
 	runner.fetcher = &fakeSourceMetaFetcher{serverUUID: "11111111-1111-1111-1111-111111111111"}
 	runner.newSyncer = func(goreplication.BinlogSyncerConfig) binlogSyncer { return syncer }
-	if err := runner.Run(context.Background(), task); err != nil {
+	if !runner.asyncUpload {
+		t.Fatal("fixture must exercise the default async uploader")
+	}
+	var observed <-chan struct{}
+	if len(sqls) > 0 {
+		observed = observeIssue189Upload(runner, task.ID, openName, epoch)
+	}
+	runCtx, runCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer runCancel()
+	// The fake EOF previously ended the run before the async worker finished
+	// the sealed PUT; wait for the observed completion on the final call.
+	stream.onCall = func(call int) {
+		if observed != nil && call == len(results) {
+			select {
+			case <-observed:
+			case <-runCtx.Done():
+			}
+		}
+	}
+	if err := runner.Run(runCtx, task); err != nil {
 		t.Fatalf("epoch %d (%s) Run: %v", epoch, openName, err)
+	}
+	if runCtx.Err() != nil {
+		t.Fatalf("fixture ended on its watchdog, not completed upload: %v", runCtx.Err())
+	}
+	if observed != nil {
+		select {
+		case <-observed:
+		default:
+			t.Fatal("fixture ended without observing the matching upload")
+		}
 	}
 	return end
 }
