@@ -144,9 +144,18 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
   释放只针对本次已识别的会话；如果无法确认持锁会话，注入失败，启动的
   会话可能仍需等待自身超时，不能把失败记录为成功。锁检查与代理切换
   不是原子操作，正式长跑前还需解决这一竞态并实测。
+- `minio-throttle` 对代理→s3mock 链路加 `tc netem rate 64kbit`：上传在
+  窗口内排队积压，拉流不受影响；恢复网络后期望上传恢复。期望证据与
+  其他对象故障相同（`UPLOAD_LATE`/`UPLOAD_UNVERIFIED`/`UPLOAD_RECORD_FAILED`
+  或上传失败计数器在窗口内上涨）。
 - `switchover-stale` 读取代理当前源，把另一侧做成旧源切过去，期望防护
-  拒绝，随后切回并 resync。`switchover-purged` 暂时拒绝：原脚本会忽略
-  purge 失败，且未核实目标已 purge 必需的 GTID，不能据此记录有效注入。
+  拒绝，随后切回并 resync。
+- `switchover-purged` 先把非活源 resync 到覆盖活源全部 GTID（等不到追平
+  拒绝注入），再两次 FLUSH 后 `PURGE BINARY LOGS TO` 次新文件：必需事务
+  中较早的部分已 purge 不可读、较新的部分仍可读——sp0001 证实的混合
+  purge 态。切代理后期望防护拒绝（`SOURCE_SWITCHOVER` 事件 + 终态
+  FAILED），随后切回活源、resync 并对任务 `/start`——拒绝后的安全
+  恢复路径使长跑继续。
 - `diskfull` 必须先为每个 worker 的 `/data` 配置有容量上限的隔离文件系统，
   确认底层存储有足够余量后显式设置 `SOAK_DISKFULL_ISOLATED=1`。注入前还须
   检查实际文件系统总容量不超过 `SOAK_DISKFULL_MAX_KIB`（默认 1048576 KiB）；

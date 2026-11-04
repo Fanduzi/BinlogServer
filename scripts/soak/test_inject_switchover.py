@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# input: switchover-good injector and simulated source/proxy commands
-# output: checks that the live source is frozen, the opposite source promoted, and unverified purged injection is refused
-# pos: offline regression for repeated clean switchovers
+# input: switchover-good and switchover-purged injectors with simulated source/proxy commands
+# output: checks that the live source is frozen, the opposite source promoted, the stale side purged only after a proven catch-up, and unverified states are refused
+# pos: offline regression for clean and refused source switchovers
 # note: if this file changes, update this header and scripts/soak/README.md.
 import os
 from pathlib import Path
@@ -30,6 +30,7 @@ case "$*" in
       lost) [ "$count" -gt 1 ] || echo 123 ;;
       lost-after-stop) [ "$count" -gt 2 ] || echo 123 ;;
     esac ;;
+  *"SHOW BINARY LOGS"*) printf 'mysql-bin.000001\t154\nmysql-bin.000002\t154\nmysql-bin.000003\t154\n' ;;
 esac
 """)
             docker.chmod(0o755)
@@ -110,12 +111,35 @@ esac
         self.assertNotIn("name=source", curl)
         self.assertEqual(records, "")
 
-    def test_unverified_purged_switch_refuses_before_purging_or_routing(self):
-        result, docker, curl, records = self.inject("a", fault="switchover-purged")
+    def test_purged_switch_purges_then_cuts_then_recovers(self):
+        for current, stale in (("a", "b"), ("b", "a")):
+            with self.subTest(current=current):
+                result, docker, curl, records = self.inject(current, fault="switchover-purged")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"exec soak-src-{stale} mysql -uroot -proot -e STOP REPLICA;", docker)
+                self.assertIn(f"exec soak-src-{stale} mysql -uroot -proot -Nse SELECT GTID_SUBSET", docker)
+                self.assertIn(f"exec soak-src-{stale} mysql -uroot -proot -e FLUSH BINARY LOGS;", docker)
+                self.assertIn(f"exec soak-src-{stale} mysql -uroot -proot -e PURGE BINARY LOGS TO 'mysql-bin.000002';", docker)
+                self.assertIn(f"name=source&to={stale}&cut=1", curl)
+                self.assertIn(f"name=source&to={current}&cut=1", curl)
+                self.assertIn("/start", curl)
+                self.assertIn("\tswitchover-purged\t", records)
+                self.assertEqual(records.split("\t")[2], f"src-{stale}")
+                self.assertIn("SOURCE_SWITCHOVER", records)
+
+    def test_lagging_stale_source_refuses_before_purging_or_routing(self):
+        result, docker, curl, records = self.inject("a", caught_up=False, fault="switchover-purged")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("purged", result.stderr)
-        self.assertEqual(docker, "")
-        self.assertEqual(curl, "")
+        self.assertIn("never caught up", result.stderr)
+        self.assertNotIn("PURGE", docker)
+        self.assertNotIn("name=source", curl)
+        self.assertEqual(records, "")
+
+    def test_unknown_current_source_refuses_before_purging_or_routing(self):
+        result, docker, curl, records = self.inject("unknown", fault="switchover-purged")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("PURGE", docker)
+        self.assertNotIn("name=source", curl)
         self.assertEqual(records, "")
 
 

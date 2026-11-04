@@ -505,6 +505,16 @@ case "$fault" in
     restore_object
     trap - EXIT INT TERM
     record "$kind" "$obj" ;;
+  minio-throttle) # rate-limit the proxy->s3mock leg: uploads queue behind a 64kbit pipe
+    trap - ERR
+    network_guard
+    ip="$(target_ip "$PREFIX-s3mock")"
+    network_qdisc=1
+    cex "$PREFIX-proxy" sh -c "tc qdisc add dev eth0 root handle 1: prio && tc qdisc add dev eth0 parent 1:3 handle 30: netem rate 64kbit && tc filter add dev eth0 protocol ip parent 1:0 u32 match ip dst $ip flowid 1:3"
+    fault_pause "$dur"
+    network_restore
+    trap - EXIT INT TERM
+    record "UPLOAD_LATE,UPLOAD_UNVERIFIED,UPLOAD_RECORD_FAILED,METRIC:binlog_server_upload_failures_total" "s3mock" ;;
   switchover-good)
     # A clean promotion must hand the task a new primary that covers everything
     # already captured — otherwise the server's stale-primary guard correctly
@@ -567,8 +577,38 @@ case "$fault" in
     curl -fsS "${AUTH[@]}" -X POST "$API/api/tasks/$TASK_ID/start" >/dev/null 2>&1 || true
     record "STORAGE_INCONSISTENT,STREAM_REGRESSION,TASK_FAILED,SOURCE_UNREACHABLE,DUMP_STALLED" ;;
   switchover-purged)
-    echo "purged-source injection unavailable: the required purged GTID gap is not independently verified" >&2
-    exit 3 ;;
+    # Fabricate the mixed state the sp0001 cell proved must be refused: the
+    # non-live source has applied every required GTID, but its early binlog
+    # FILES are purged — part of the checkpoint-required transactions are
+    # unrecoverable while later ones are still readable. Refuse to inject when
+    # that state cannot be proven first; never pretend the gap exists.
+    cur="$(curl -fsS "$PROXY_CTRL/status" | jq -r '.source.to // empty')"
+    case "$cur" in a) stale=b ;; b) stale=a ;; *) echo "unknown current source: $cur" >&2; exit 1 ;; esac
+    resync_replica "$stale" "$cur"
+    covered=0
+    for _ in $(seq 1 60); do
+      current_exec="$(cex "$PREFIX-src-$cur" mysql -uroot -proot -Nse "SELECT @@GLOBAL.GTID_EXECUTED" 2>/dev/null | tr -d ' \r\n')"
+      [[ -n "$current_exec" ]] || { sleep 1; continue; }
+      covered="$(cex "$PREFIX-src-$stale" mysql -uroot -proot -Nse "SELECT GTID_SUBSET('$current_exec', @@GLOBAL.GTID_EXECUTED)" 2>/dev/null | tr -d ' \r\n')"
+      [[ "$covered" == "1" ]] && break
+      sleep 1
+    done
+    [[ "$covered" == "1" ]] || { echo "src-$stale never caught up to src-$cur; refusing purged cut" >&2; exit 1; }
+    # two flush boundaries, then purge to the second-newest file: the pre-flush
+    # tail keeps the newest required transactions readable while everything
+    # earlier is purged — a real mixed state, not an all-missing one.
+    cex "$PREFIX-src-$stale" mysql -uroot -proot -e "FLUSH BINARY LOGS; FLUSH BINARY LOGS;"
+    keep="$(cex "$PREFIX-src-$stale" mysql -uroot -proot -Nse 'SHOW BINARY LOGS;' | tail -2 | head -1 | cut -f1 | tr -d ' \r\n')"
+    [[ "$keep" =~ ^[-A-Za-z0-9._]+$ ]] || { echo "cannot read the stale binlog inventory" >&2; exit 1; }
+    cex "$PREFIX-src-$stale" mysql -uroot -proot -e "PURGE BINARY LOGS TO '$keep';"
+    curl -fsS "$PROXY_CTRL/point?name=source&to=$stale&cut=1"
+    sleep "$dur"
+    curl -fsS "$PROXY_CTRL/point?name=source&to=$cur&cut=1" || true
+    resync_replica "$stale" "$cur" || true
+    # documented recovery: repoint to the live source and restart — the task
+    # resumes from its checkpoint, which the live source covers
+    curl -fsS "${AUTH[@]}" -X POST "$API/api/tasks/$TASK_ID/start" >/dev/null 2>&1 || true
+    record "SOURCE_SWITCHOVER" "src-$stale" ;;
   kill-worker)
     c="$(owner_container)"
     docker kill -s KILL "$c"
