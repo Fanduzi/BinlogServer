@@ -98,7 +98,7 @@ PR #471 should not be merged. The one behavior worth keeping (a missing sealed s
 | `tailYieldUntil` | **仅 #471** | `SEGMENT_NOT_ON_WORKER` 让出之后，本进程在 `health.tail_yield_backoff_sec`（缺省 60 秒）内不再认领。操作员 Start 删这一个键 | **丢。重启立刻可以再认领再让出** |
 | 评估器的 `delegated` / `fenced` / `unsaved` | 本进程 | 这一轮委派被拒、健康写失败时的内存账 | 丢 |
 | `worker_registrations` | meta，但是另一把租约 | TTL 取 `cluster.lease_ttl_sec`（`effectiveWorkerRegistrationTTL`）。SIGSTOP 不释放。同一 `worker_id` 的新进程在它过期之前起不来 | 还在。认领 SQL **不**读这张表 |
-| `data_dir` 是否共享 | **没有这个事实** | 代码用 `pathUnderDataDir` 比较绝对路径。读不到或路径不在本节点 `data_dir` 下就是 `SEGMENT_NOT_ON_WORKER`。共享挂载和各节点一份盘，走的是同一条错误 | — |
+| `data_dir` 是否共享 | **没有这个事实** | 代码用 `pathUnderDataDir` 比较绝对路径。读不到或路径不在本节点 `data_dir` 下就是 `SEGMENT_NOT_ON_WORKER`，唯一例外是 `supersededOpen`：不可读 OPEN 行的已提交内容在持久 checkpoint 上可证冗余或不存在（比 checkpoint 更新的源文件、checkpoint 文件本身 pos≤4、或其记录 end 已被同源 `UPLOADED` 封存行覆盖）时让位，否则仍诚实 Missing。共享挂载和各节点一份盘，走的是同一条错误 | — |
 
 宽限（`lease_grace_sec`，缺省 30）只在**本进程的续租循环**里计时。owner 被 `SIGSTOP` 时这个循环一起停，宽限不会在对端生效。对端能用的只有 `lease_expire_at`。
 
