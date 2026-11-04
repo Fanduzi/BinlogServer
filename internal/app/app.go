@@ -280,7 +280,22 @@ func (a *App) Run(ctx context.Context) error {
 		// 先尝试获取 worker_id 注册所有权：
 		// - true: 当前进程成为该 worker_id 的唯一活跃拥有者；
 		// - false: 说明已有其他活跃实例占用，当前进程必须拒绝启动 worker 执行面。
+		// 崩溃/断电的同名 worker 不再续约，其注册在 registrationTTL 后过期并可被接管：
+		// 首次拒绝后在“TTL + 一个续约间隔”的窗口内持续重试，覆盖断电重启路径；
+		// 对仍活跃续约的重复实例，窗口结束后依旧拒绝启动。
 		ok, err := mysqlStore.AcquireWorkerRegistration(ctx, resolvedWorkerID, sessionID, registrationTTL)
+		acquireInterval := effectiveWorkerRegistrationRenewInterval(a.cfg, registrationTTL)
+		deadline := time.Now().Add(registrationTTL + acquireInterval)
+		for err == nil && !ok && time.Now().Before(deadline) {
+			timer := time.NewTimer(acquireInterval)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+			ok, err = mysqlStore.AcquireWorkerRegistration(ctx, resolvedWorkerID, sessionID, registrationTTL)
+		}
 		if err != nil {
 			return err
 		}

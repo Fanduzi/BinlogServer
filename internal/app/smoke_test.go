@@ -32,6 +32,7 @@ type fakeAppMetaStore struct {
 	regMu sync.Mutex
 
 	acquireOK      bool
+	acquireOKAfter int
 	acquireCalls   int
 	renewOK        bool
 	renewErr       error
@@ -168,6 +169,9 @@ func (s *fakeAppMetaStore) AcquireWorkerRegistration(_ context.Context, _, _ str
 	s.regMu.Lock()
 	defer s.regMu.Unlock()
 	s.acquireCalls++
+	if s.acquireOKAfter > 0 && s.acquireCalls > s.acquireOKAfter {
+		return true, nil
+	}
 	return s.acquireOK, nil
 }
 
@@ -1063,8 +1067,46 @@ func TestApp_RunRejectsDuplicateWorkerRegistrationOwnership(t *testing.T) {
 		t.Fatalf("expected duplicate worker_id rejection, got %v", err)
 	}
 	acquireCalls, renewCalls, releaseCalls, _ := store.snapshot()
-	if acquireCalls != 1 || renewCalls != 0 || releaseCalls != 0 {
+	// 有界等待接管窗口内会重试 acquire；窗口结束仍占用则拒绝，且不续约/不释放。
+	if acquireCalls < 1 || renewCalls != 0 || releaseCalls != 0 {
 		t.Fatalf("unexpected registration calls acquire=%d renew=%d release=%d", acquireCalls, renewCalls, releaseCalls)
+	}
+}
+
+// TestApp_RunWorkerRoleWaitsOutExpiredRegistration 验证同名 worker 断电后其注册过期，新进程在窗口内接管而非拒绝启动。
+func TestApp_RunWorkerRoleWaitsOutExpiredRegistration(t *testing.T) {
+	store := &fakeAppMetaStore{
+		acquireOKAfter: 2,
+		renewOK:        false,
+	}
+	restoreMetaStoreFactory := newAppMetaStoreForRun
+	newAppMetaStoreForRun = func(_ config.Config) (appMetaStore, error) {
+		return store, nil
+	}
+	defer func() { newAppMetaStoreForRun = restoreMetaStoreFactory }()
+
+	cfg := config.Config{
+		DataDir:    t.TempDir(),
+		MetaDSN:    "fake-meta",
+		Mode:       "cluster",
+		ListenAddr: "127.0.0.1:0",
+		Cluster: config.ClusterConfig{
+			Role:                  "worker",
+			WorkerID:              "worker-takeover-a",
+			LeaseTTLSec:           5,
+			LeaseRenewIntervalSec: 1,
+			LeaseGraceSec:         2,
+		},
+	}
+
+	err := New(cfg).Run(context.Background())
+	// 接管成功后的失败必须发生在注册之后，绝不能是 already-in-use 拒绝。
+	if err != nil && strings.Contains(err.Error(), "worker_id is already in use") {
+		t.Fatalf("takeover path was refused as duplicate: %v", err)
+	}
+	acquireCalls, _, _, _ := store.snapshot()
+	if acquireCalls < 3 {
+		t.Fatalf("expected acquire retries before takeover, got %d", acquireCalls)
 	}
 }
 
