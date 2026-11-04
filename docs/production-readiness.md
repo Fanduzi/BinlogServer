@@ -81,7 +81,7 @@ CI 现状（`.github/workflows/e2e.yml`，workflow 名叫 `ci`）：
 
 | # | 要求 | 验证 | 状态 | 阻塞 |
 |---|---|---|---|---|
-| H1 | 在约定负载下（ADR 0009 §6：≥500 TPS、24h、注入各类故障）延迟有界，RSS/fd/goroutine 不会单调增长，用独立判定器验收 | `scripts/soak/` 和 `deploy/soak/` 提供编排与独立 GTID/回放判定；`python3 -m unittest discover -s scripts/soak -p 'test_*.py'` 验证注入计划、快照、进程清理和判定器的离线边界，不是生产档验收。旧 24h 尝试因负载重叠、注入失败和共享磁盘 ENOSPC 无效；medium9 未完成 clock 注入，也不是完整故障集证据 | NOT MET | 无有效 24h × ≥500 TPS 全故障集独立证据；需隔离磁盘、实现安全的单 worker 时钟注入、解决源切换锁竞态并实测。现有 full 计划缺对象限速和已 purge 源场景，判定器尚无独立延迟及保留期磁盘增长检查；当前 full 档启动前拒绝，H1 判定也显式失败 |
+| H1 | 在约定负载下（ADR 0009 §6：≥500 TPS、24h、注入各类故障）延迟有界，RSS/fd/goroutine 不会单调增长，用独立判定器验收 | `scripts/soak/` 和 `deploy/soak/` 提供编排与独立 GTID/回放判定；`python3 -m unittest discover -s scripts/soak -p 'test_*.py'` 验证注入计划、快照、进程清理和判定器的离线边界，不是生产档验收。旧 24h 尝试因负载重叠、注入失败和共享磁盘 ENOSPC 无效；medium9 未完成 clock 注入，也不是完整故障集证据。此后各故障子场景在独立 VM/Docker cell 中逐一短跑并经原始审计通过（meta 只读/断连、时钟跳变、磁盘满、meta kill、worker 断电、源半开、对象存储停机、源切换×3、双 worker 空尾接管），均声明 `h1_acceptance: false`，不等于 H1 | NOT MET | 无有效 24h × ≥500 TPS 全故障集独立证据。剩余前置：保留期磁盘增长与源延迟/容量的独立实测（进行中）、把已验证故障原语接入长跑（含对象限速、purge 源、拒绝后的安全恢复路径）。当前 full 档启动前拒绝，H1 判定也显式失败 |
 | H2 | CI 里跑 `go test -race` | `race-and-vet` job 每个 PR 和 push main 跑 `go vet ./...` 和 `go test -race -count=1 ./...`，不再 `-skip`。原先在 -race 下偶发失败的 `TestFailurePathMatrixMetaOutage`、`TestOpenEpochENOENTAfterTakeoverDoesNotFail`（#490），`TestOpenReplayArchive_MissingOpenSegmentIsNotOnProcess`、`TestEvaluator_1500SegmentsNearLinear`（#504），`TestApp_ProductionAuthProtectsRealRoutes`（#439），`TestTaskRecords_StopAndDeleteApplyWhenSaveFails`（#526）都在这个 job 里跑 | MET | #386 没有点名测试，仍开着 |
 
 ## I. 运维文档与 runbook
@@ -109,4 +109,4 @@ CI 现状（`.github/workflows/e2e.yml`，workflow 名叫 `ci`）：
 2. ~~A1，链不变量 cluster 判定~~（已 MET：#462 的「cluster 删封存段没有 finding」有单测（ADR 0011 PR-3）；GTID 内部空洞的豁免链路 `smoke-gtid-hole` 在 quick 档、删封存段 `smoke-cluster-roles` 末格都进了 CI。所有权变化时 finding 单调（C6）已随 PR-5 落地：`OWNER_CHANGED` 关闭路径删除，`pr5_property_test.go` 三条属性跑在生产 `Reconcile` 上。#471 不合并）。
 3. ~~F4，评估器默认关~~（已 MET：`health.evaluator` 开关删除，评估器恒运行，CI 跑的就是生产路径）。
 4. **A4 仍是 PARTIAL，可选还原演练还没有**：standalone 的周期巡检在 CI 里（运行中的工人把缺本地文件和损坏对象报成 finding）。集群仍不巡检（A4，等 ADR 0011 的主人）。真实 MinIO 由 `e2e-verify` 每个 PR 跑。覆盖查询和还原计划已由 `e2e-coverage` 每个 PR 对账（D3 MET）；按保留点做的可选演练还没有。
-5. **H1，上线前提没验**：约定负载下尚无有效长跑证据；隔离磁盘和单 worker 时钟注入仍是前置条件，full 档当前拒绝启动。G2 已由 `e2e-tls` 的 `TestLiveAppTLS`（真实任务路径的 dump 与 meta 池 `CONNECTION_TYPE`）、`TestLiveS3TLS`（私有 CA 的 HTTPS 上传）和 `TestLiveMySQLTLS`，以及 `unit-and-e2e` / `race-and-vet` 里的 TLS 单测盖住。
+5. **H1，上线前提没验**：约定负载下尚无有效长跑证据；各故障子场景已完成隔离短跑与独立审计（均为非验收证据），剩保留期磁盘增长/延迟容量实测与 full 档集成，full 档当前拒绝启动。G2 已由 `e2e-tls` 的 `TestLiveAppTLS`（真实任务路径的 dump 与 meta 池 `CONNECTION_TYPE`）、`TestLiveS3TLS`（私有 CA 的 HTTPS 上传）和 `TestLiveMySQLTLS`，以及 `unit-and-e2e` / `race-and-vet` 里的 TLS 单测盖住。
