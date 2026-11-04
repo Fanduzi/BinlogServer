@@ -105,6 +105,8 @@ if (( CLOCK_IN_SET )); then
     [[ "${!key:-}" =~ ^[1-9][0-9]{0,4}$ ]] || {
       echo "clock injection requires an explicit, valid $key" >&2; exit 1; }
   done
+  [[ "${SOAK_RUN_ID:-}" =~ ^[A-Za-z0-9]{6}$ ]] || {
+    echo "clock injection requires SOAK_RUN_ID matching [A-Za-z0-9]{6}" >&2; exit 1; }
 fi
 [[ "${SOAK_DISKFULL_ISOLATED:-0}" == "1" ]] || {
   echo "diskfull is in the fault set; configure isolated storage and set SOAK_DISKFULL_ISOLATED=1" >&2
@@ -391,7 +393,7 @@ log "task RUNNING owner=$(api "/api/tasks/$TASK_ID" | jq -r .owner_worker_id)"
 # so each clock round only boots, injects, and powers off — artifacts are the
 # verified manifest + pinned base; prepare fails closed before phase3 starts
 if (( CLOCK_IN_SET )); then
-  export SOAK_RUN_ID="${SOAK_RUN_ID:-${SOAK_CONTAINER_PREFIX}-$(ts)}"
+  export SOAK_RUN_ID="${SOAK_RUN_ID:-$(openssl rand -hex 3)}"
   python3 "$ROOT_DIR/scripts/soak/vmworker/vmworker.py" prepare || {
     log "clock VM preparation failed"; exit 1; }
   log "clock VM prepared (run=$SOAK_RUN_ID)"

@@ -36,10 +36,12 @@ Virtualization.framework 下的 Linux/arm64 guest，其全部流量经原生
 ## 接管确定性
 
 两侧接管都要求被弃方的 open 尾可证零事件：`clock_window.seal_boundary`
-在活源 `FLUSH BINARY LOGS` 并冻结 `GTID_EXECUTED`，等到 durable
-checkpoint 覆盖该冻结集后才允许交接——使孤 open 行落在
-`internal/tasks/resume.go` 的 superseded（a576449）路径而非 Missing。
-杀 VM 前重复一次同样边界，compose 收回才确定。
+在活源持锁会话里 `FLUSH TABLES WITH READ LOCK` 冻结写入并
+`FLUSH BINARY LOGS` 轮出全新文件，等到 owner 在最新源文件上落出
+`end_pos<=start_pos` 的零事件 open 行后，才在持锁状态下停
+worker/杀 VM——写冻结使孤 open 行不可能再获得已提交事件，接管落在
+`internal/tasks/resume.go` 的 superseded（a576449 及其空段泛化）
+路径而非 Missing。杀 VM 前重复一次同样边界，compose 收回才确定。
 
 ## 失败语义
 

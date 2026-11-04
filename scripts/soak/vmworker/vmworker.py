@@ -11,6 +11,7 @@
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -25,7 +26,7 @@ HERE = Path(__file__).resolve().parent
 
 # ---- frozen provenance pins -------------------------------------------------
 # initramfs tree digest over sorted "sha256  relpath" lines (base probe assets)
-INITRAMFS_TREE_SHA = "1a8a2aa03d66f4a240ba434d5c0ccee0a3ee8dde8c80b6e36da0b53b89b616a7"
+INITRAMFS_TREE_SHA = "215ea71af92091457e017a900385b215c5d0582585c0a0270b9f2fe78a5f11eb"
 GUEST_ROOT_SHA = "e7a21338231d09230d075696eb02ef721c57ba37c2b422b5914c1bab8ab1b94e"
 TOOLS_IMAGE = "sha256:4be45df0d819d9c27b6d582b77b1ee451cc6ca025e4bb0c40e8050ba9c86a819"
 DISK_BYTES = 128 << 20
@@ -103,6 +104,8 @@ class VMWorker:
 
     # ---------- prepare: rootfs + disks + configs ----------
     def prepare(self, run):
+        if not re.fullmatch(r"[A-Za-z0-9]{6}", run):
+            raise SystemExit(f"run id must match [A-Za-z0-9]{{6}} (GatewayVM contract): {run!r}")
         base = Path(env("SOAK_VM_BASE"))
         artifacts = Path(env("SOAK_VM_ARTIFACTS"))
         manifest = json.loads((artifacts / "manifest.json").read_text())

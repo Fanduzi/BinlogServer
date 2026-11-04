@@ -98,7 +98,7 @@ PR #471 should not be merged. The one behavior worth keeping (a missing sealed s
 | `tailYieldUntil` | **仅 #471** | `SEGMENT_NOT_ON_WORKER` 让出之后，本进程在 `health.tail_yield_backoff_sec`（缺省 60 秒）内不再认领。操作员 Start 删这一个键 | **丢。重启立刻可以再认领再让出** |
 | 评估器的 `delegated` / `fenced` / `unsaved` | 本进程 | 这一轮委派被拒、健康写失败时的内存账 | 丢 |
 | `worker_registrations` | meta，但是另一把租约 | TTL 取 `cluster.lease_ttl_sec`（`effectiveWorkerRegistrationTTL`）。SIGSTOP 不释放。同一 `worker_id` 的新进程在它过期之前起不来 | 还在。认领 SQL **不**读这张表 |
-| `data_dir` 是否共享 | **没有这个事实** | 代码用 `pathUnderDataDir` 比较绝对路径。读不到或路径不在本节点 `data_dir` 下就是 `SEGMENT_NOT_ON_WORKER`，唯一例外是 `supersededOpen`：不可读 OPEN 行只有两种可证冗余才让位——同源文件等于 checkpoint 文件且 cp.Pos==4 且 start=end=4（空行），或整段记录区间被同任务、同源的更高 epoch `SEALED`+`UPLOADED`+checksum=match 行完全覆盖；未知区间和文件名字典序都不是证据。目录行保留作 API 历史，`SelectReplayFiles` 只回放时忽略已被验证覆盖的更老 OPEN；覆盖消失后接管再次拒绝，否则仍诚实 Missing。共享挂载和各节点一份盘，走的是同一条错误 | — |
+| `data_dir` 是否共享 | **没有这个事实** | 代码用 `pathUnderDataDir` 比较绝对路径。读不到或路径不在本节点 `data_dir` 下就是 `SEGMENT_NOT_ON_WORKER`，唯一例外是 `supersededOpen`：不可读 OPEN 行只有两种可证冗余才让位——同源文件等于 checkpoint 文件且 start==end（已记录已提交区间为空，end_pos 本就是持久化 checkpoint 位点；`4..4` 是其特例）且 cp.Pos 不落后于其 end_pos，或整段记录区间被同任务、同源的更高 epoch `SEALED`+`UPLOADED`+checksum=match 行完全覆盖；checkpoint 落在文件中段、该文件所有目录行都是 start>=cp 的空段 OPEN 时，前导可由下一次 dump 的 `pendingFormat` 再生，同样放行（`preambleRegenerable`）；未知区间和文件名字典序都不是证据。目录行保留作 API 历史，`SelectReplayFiles` 只回放时忽略已被验证覆盖的更老 OPEN；覆盖消失后接管再次拒绝，否则仍诚实 Missing。共享挂载和各节点一份盘，走的是同一条错误 | — |
 
 宽限（`lease_grace_sec`，缺省 30）只在**本进程的续租循环**里计时。owner 被 `SIGSTOP` 时这个循环一起停，宽限不会在对端生效。对端能用的只有 `lease_expire_at`。
 

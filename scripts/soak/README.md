@@ -178,9 +178,10 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
   runner error 事件 + LEASE_DEGRADED/接管链。
 - `clock`（需 `SOAK_VM_BASE` + `SOAK_VM_ARTIFACTS` + `SOAK_RUN_ID`）：不在容器
   上执行 `date -s`（共享内核不安全），而是把任务转交给一个私有无网卡
-  Virtualization.framework worker：`vmworker/clock_window.py` 先在活源上
-  FLUSH 并冻结 GTID 集、等 checkpoint 覆盖该冻结集（双 worker 的孤 open 尾
-  因此可证零事件，接管走 a576449 的 superseded 路径），停双 compose
+  Virtualization.framework worker：`vmworker/clock_window.py` 先在活源上持
+  `FLUSH TABLES WITH READ LOCK` 冻结写入并 FLUSH 轮出全新源文件、等 owner
+  在最新文件上落出零事件 open 行后持锁停双 compose worker（孤 open 尾
+  因此可证零事件，接管走 a576449 的 superseded 空段路径），
   worker → 租约过期后 VM worker 认领 → agent `/faults/clock` 在 guest 内跑
   一次性 ±300s `clock-probe`（必须 exit 0、`SOAK_CLOCK_RESULT pass`、
   SET/RESTORE 事件齐全、PID/启动标识不变）→ 再强制一次边界并断电 VM →

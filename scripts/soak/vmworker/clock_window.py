@@ -89,26 +89,49 @@ def lease_bound():
     return ttl + grace + CLAIM_SLACK_SEC
 
 
-def seal_boundary(prefix, src_container, task_id, work):
-    """FLUSH the live source, freeze its executed set, then wait until the
-    durable checkpoint covers that frozen set — the new open tail is then
-    provably zero-event, which is what makes both takeovers deterministic."""
-    docker("exec", src_container, "mysql", "-uroot", "-proot",
-           "-e", "FLUSH BINARY LOGS;")
-    frozen = clean_gtid(mysql(src_container, "SELECT @@GLOBAL.GTID_EXECUTED"))
-    if not frozen:
-        raise SystemExit("could not freeze source GTID_EXECUTED after flush")
+def seal_boundary(prefix, src_container, task_id, work, while_locked):
+    """Deterministic takeover boundary: hold FLUSH TABLES WITH READ LOCK on the
+    live source (writes freeze, so the open tail cannot gain committed events),
+    FLUSH BINARY LOGS to a fresh file, wait until the owning worker has opened a
+    provably zero-event row (end_pos <= start_pos) on that newest file, then run
+    `while_locked` (worker stop / VM kill) before releasing the lock. Without
+    the write freeze the open tail races ahead of the seal and a576449's
+    superseded path honestly reports Missing instead."""
+    lock = subprocess.Popen(
+        ["docker", "exec", "-i", src_container, "mysql", "-uroot", "-proot"],
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        lock.stdin.write(b"FLUSH TABLES WITH READ LOCK;\nFLUSH BINARY LOGS;\n")
+        lock.stdin.flush()
+        time.sleep(1)
+        logs = mysql(src_container, "SHOW BINARY LOGS")
+        newest = logs.splitlines()[-1].split("\t")[0].strip()
+        frozen = clean_gtid(mysql(src_container, "SELECT @@GLOBAL.GTID_EXECUTED"))
+        if not newest or not frozen:
+            raise SystemExit("could not freeze source binlog boundary under lock")
 
-    def covered():
-        cp = api_get(f"/api/tasks/{task_id}/checkpoint")
-        cp_set = clean_gtid((cp or {}).get("gtid_set"))
-        if not cp_set:
+        def zero_tail():
+            rows = mysql(f"{prefix}-meta",
+                         "SELECT file_name,state,start_pos,end_pos FROM soak_meta.binlog_files "
+                         f"WHERE task_id='{task_id}' AND state='OPEN'")
+            for line in rows.splitlines():
+                parts = line.split("\t")
+                if len(parts) == 4 and parts[0] == newest and float(parts[3]) <= float(parts[2]):
+                    return {"file": newest, "open": line, "frozen": frozen}
             return None
-        subset = mysql(src_container,
-                       f"SELECT GTID_SUBSET('{frozen}', '{cp_set}')")
-        return cp_set if subset == "1" else None
-    return wait_for(covered, "checkpoint coverage of the frozen source tail",
-                    180, work)
+        boundary = wait_for(zero_tail, "zero-event open tail on " + newest, 180, work)
+        while_locked()
+        return boundary
+    finally:
+        if lock.stdin:
+            try:
+                lock.stdin.close()
+            except (BrokenPipeError, OSError):
+                pass
+        try:
+            lock.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            lock.kill()
 
 
 def window():
@@ -134,9 +157,8 @@ def window():
 
     cur = src_now(proxy_ctrl)
     src_container = f"{prefix}-{cur}"
-    cp_before = seal_boundary(prefix, src_container, task_id, evidence)
-
-    docker("stop", *compose, timeout=90)
+    cp_before = seal_boundary(prefix, src_container, task_id, evidence,
+                              while_locked=lambda: docker("stop", *compose, timeout=90))
     stopped_at = int(time.time())
     vm.boot()
 
@@ -154,9 +176,8 @@ def window():
 
     # second boundary on the VM stint: the reclaimed open tail on the dead VM
     # disk must be zero-event too, or compose takeover is honestly refused
-    cp_after = seal_boundary(prefix, src_container, task_id, evidence)
-
-    vm.kill()
+    cp_after = seal_boundary(prefix, src_container, task_id, evidence,
+                             while_locked=vm.kill)
     dc = docker("compose", "-f", env("COMPOSE_FILE"), "up", "-d",
                 *COMPOSE_WORKERS, timeout=120, check=False)
     if dc.returncode != 0:

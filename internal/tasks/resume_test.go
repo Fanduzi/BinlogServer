@@ -118,10 +118,24 @@ func TestResolveTakeover_PreambleOpenKeepsAnchor(t *testing.T) {
 		t.Fatalf("stored gtid: %+v", decision)
 	}
 
+	// A gone open row whose recorded committed span is empty on the
+	// checkpoint's own file supersedes: the file held at most regenerable
+	// preamble and the durable checkpoint already reached its recorded end.
 	missing := filepath.Join(taskDir, "gone.open.e1")
 	decision = ResolveTakeover(dir, task, cp, true, row(missing))
+	if decision.Missing != "" || !decision.Apply || decision.Checkpoint != cp {
+		t.Fatalf("gone empty-span row supersedes: %+v", decision)
+	}
+
+	// A gone open row with a recorded committed span still may hold events
+	// that exist nowhere else and stays an honest Missing.
+	goneCommitted := []BinlogFile{{
+		TaskID: "1", FileName: source, FilePath: missing,
+		Epoch: 1, State: "OPEN", StartPos: 197, EndPos: 400, UploadState: "LOCAL_ONLY",
+	}}
+	decision = ResolveTakeover(dir, task, cp, true, goneCommitted)
 	if decision.Apply || decision.Missing == "" {
-		t.Fatalf("missing file: %+v", decision)
+		t.Fatalf("gone committed tail: %+v", decision)
 	}
 
 	other := filepath.Join(taskDir, "mysql-bin.000009.open.e1")
@@ -136,13 +150,26 @@ func TestResolveTakeover_PreambleOpenKeepsAnchor(t *testing.T) {
 		t.Fatalf("different source file: %+v", decision)
 	}
 
+	// A torn open segment whose recorded committed span is empty supersedes
+	// the same way: the corruption can only touch regenerable preamble.
 	torn := append(append([]byte{}, magic...), 1, 2, 3, 4, 5)
 	if err := os.WriteFile(openPath, torn, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	decision = ResolveTakeover(dir, task, cp, true, row(openPath))
-	if decision.Apply || decision.Missing != source {
-		t.Fatalf("torn tail: %+v", decision)
+	if decision.Missing != "" || !decision.Apply || decision.Checkpoint != cp {
+		t.Fatalf("torn empty-span tail supersedes: %+v", decision)
+	}
+
+	// The same torn file with a recorded committed span stays Missing:
+	// catalog bounds cannot prove the committed bytes redundant.
+	tornCommitted := []BinlogFile{{
+		TaskID: "1", FileName: source, FilePath: openPath,
+		Epoch: 1, State: "OPEN", StartPos: 197, EndPos: 400, UploadState: "LOCAL_ONLY",
+	}}
+	decision = ResolveTakeover(dir, task, cp, true, tornCommitted)
+	if decision.Apply || decision.Missing == "" {
+		t.Fatalf("torn committed tail: %+v", decision)
 	}
 }
 
@@ -377,6 +404,70 @@ func TestResolveTakeover_OrphanedOpenTailSuperseded(t *testing.T) {
 		if got.Missing == "" || got.Apply {
 			t.Fatalf("%s must stay missing: %+v", tc.name, got)
 		}
+	}
+}
+
+// TestResolveTakeover_OrphanedOpenTailEmptySpan: an unreachable open row whose
+// recorded committed span is empty (start_pos == end_pos, e.g. the post-header
+// 197..197 boundary a rotated-in segment opens at) on the checkpoint's own file
+// holds at most regenerable preamble once the durable checkpoint reaches its
+// end. It supersedes like the literal 4..4 preamble instead of wedging the
+// lease. The same empty span on another file, or a checkpoint behind the
+// recorded end, stays Missing.
+func TestResolveTakeover_OrphanedOpenTailEmptySpan(t *testing.T) {
+	dir := t.TempDir()
+	foreign := filepath.Join(t.TempDir(), "worker", "1")
+	task := Task{ID: "1", Epoch: 7, OwnerWorkerID: "worker-b"}
+	cp := binlog.Checkpoint{File: "mysql-bin.000010", Pos: 197, GTIDSet: "uuid:1-38317"}
+	sealed := BinlogFile{
+		TaskID: "1", FileName: "mysql-bin.000009", FilePath: filepath.Join(foreign, "mysql-bin.000009"),
+		Epoch: 6, State: "SEALED", StartPos: 4, EndPos: 244,
+		UploadState: "UPLOADED", ObjectKey: "k9",
+	}
+	orphan := BinlogFile{
+		TaskID: "1", FileName: "mysql-bin.000010", FilePath: filepath.Join(foreign, "mysql-bin.000010.open.e6"),
+		Epoch: 6, State: "OPEN", StartPos: 197, EndPos: 197, UploadState: "LOCAL_ONLY",
+	}
+	decision := ResolveTakeover(dir, task, cp, true, []BinlogFile{sealed, orphan})
+	if decision.Missing != "" || !decision.Apply || decision.Checkpoint != cp {
+		t.Fatalf("empty recorded span at the checkpoint boundary supersedes: %+v", decision)
+	}
+
+	// A checkpoint ahead of the empty span cannot prove the skipped region is
+	// preamble: the row's committed span starts below the checkpoint, so the
+	// takeover stays honest Missing.
+	ahead := cp
+	ahead.Pos = 400
+	decision = ResolveTakeover(dir, task, ahead, true, []BinlogFile{sealed, orphan})
+	if decision.Missing == "" || decision.Apply {
+		t.Fatalf("checkpoint ahead of the recorded span start must stay missing: %+v", decision)
+	}
+
+	// An empty span on a file other than the checkpoint's is not proven by
+	// this rule and stays Missing.
+	other := orphan
+	other.FileName = "mysql-bin.000011"
+	other.FilePath = filepath.Join(foreign, "mysql-bin.000011.open.e6")
+	decision = ResolveTakeover(dir, task, cp, true, []BinlogFile{sealed, other})
+	if decision.Missing == "" || decision.Apply {
+		t.Fatalf("empty span on another file must stay missing: %+v", decision)
+	}
+
+	// A checkpoint behind the recorded end cannot prove the span redundant.
+	behind := cp
+	behind.Pos = 4
+	decision = ResolveTakeover(dir, task, behind, true, []BinlogFile{sealed, orphan})
+	if decision.Missing == "" || decision.Apply {
+		t.Fatalf("checkpoint behind the recorded end must stay missing: %+v", decision)
+	}
+
+	// A non-empty recorded span on the checkpoint file still needs an
+	// uploaded cover; the empty-span rule does not help it.
+	nonempty := orphan
+	nonempty.EndPos = 500
+	decision = ResolveTakeover(dir, task, cp, true, []BinlogFile{sealed, nonempty})
+	if decision.Missing == "" || decision.Apply {
+		t.Fatalf("uncovered non-empty tail must stay missing: %+v", decision)
 	}
 }
 

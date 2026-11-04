@@ -1,6 +1,6 @@
 // Package tasks provides module-level functionality for tasks.
 // input: task id, data dir, KeepLocalSegments, epoch, catalog file_path rows, ClassifySegment when state is empty, and an optional stored checkpoint
-// output: the file, pos, and gtid_set the next Start continues from, including a takeover segment directory under this worker's data_dir (ownership compares absolute, symlink-resolved paths, so a relative data_dir owns its own segments), a readable epoch-0 bare OPEN file on this worker, a magic-only or header-only open file resumed from the saved checkpoint, a checkpoint-covered orphaned open tail that is superseded rather than missing, or the name of a segment this worker cannot read; a position-4 rewind omits gtid_set
+// output: the file, pos, and gtid_set the next Start continues from, including a takeover segment directory under this worker's data_dir (ownership compares absolute, symlink-resolved paths, so a relative data_dir owns its own segments), a readable epoch-0 bare OPEN file on this worker, a magic-only or header-only open file resumed from the saved checkpoint, an orphaned open tail superseded by an empty recorded committed span at the durable checkpoint or by a verified uploaded cover, a mid-file checkpoint resumed when every committed byte below it is provably preamble, or the name of a segment this worker cannot read; a position-4 rewind omits gtid_set
 // pos: resume identity shared by the replication runner and GET /api/tasks/{id}/checkpoint
 // note: if this file changes, update this header and module README.md.
 package tasks
@@ -139,6 +139,13 @@ func ResolveTakeover(dataDir string, task Task, checkpoint binlog.Checkpoint, ch
 			}
 			return TakeoverResume{Apply: true, Dir: dir, Checkpoint: checkpoint}
 		}
+		if preambleRegenerable(files, checkpoint) {
+			out := TakeoverResume{Apply: true, Checkpoint: checkpoint}
+			if dir := readableSegmentDir(files); dir != "" && pathUnderDataDir(dir, dataDir) {
+				out.Dir = dir
+			}
+			return out
+		}
 		return TakeoverResume{Missing: checkpoint.File}
 	}
 	if checkpointOK && checkpoint.File != "" && checkpoint.Pos > 0 {
@@ -190,12 +197,16 @@ func unreadableTail(files []BinlogFile, checkpoint binlog.Checkpoint, checkpoint
 	return sealed
 }
 
-// supersededOpen permits an unreadable explicit OPEN row only when it is
-// the empty 4..4 preamble at the checkpoint's own file-start boundary, or
-// uploadedCover proves its entire recorded range is redundant. A later
-// file name, a checkpoint at position 4, and unknown bounds are not proof
-// that an arbitrary OPEN row has no committed transactions. The catalog
-// row is preserved; a later takeover must prove coverage again.
+// supersededOpen permits an unreadable explicit OPEN row only when its
+// recorded committed span is provably empty on the checkpoint's own file, or
+// uploadedCover proves its entire recorded range is redundant. An open row's
+// end_pos is the persisted checkpoint position at the last commit flush, so
+// start_pos == end_pos records an empty committed span: the file holds at
+// most regenerable header bytes, and the durable checkpoint reaching that
+// end proves nothing committed is claimed only there. A later file name and
+// unknown bounds are not proof that an arbitrary OPEN row has no committed
+// transactions. The catalog row is preserved; a later takeover must prove
+// coverage again.
 func supersededOpen(row BinlogFile, checkpoint binlog.Checkpoint, checkpointOK bool, files []BinlogFile) bool {
 	if !checkpointOK || strings.TrimSpace(checkpoint.File) == "" || checkpoint.Pos < 4 ||
 		!strings.EqualFold(strings.TrimSpace(row.State), "OPEN") ||
@@ -206,8 +217,8 @@ func supersededOpen(row BinlogFile, checkpoint binlog.Checkpoint, checkpointOK b
 	if source == "" {
 		return false
 	}
-	if source == strings.TrimSpace(checkpoint.File) && checkpoint.Pos == 4 &&
-		row.StartPos == 4 && row.EndPos == 4 {
+	if source == strings.TrimSpace(checkpoint.File) && row.StartPos == row.EndPos &&
+		uint32(row.EndPos) <= checkpoint.Pos {
 		return true
 	}
 	return uploadedCover(files, row)
@@ -291,6 +302,28 @@ func readablePreambleDir(files []BinlogFile, checkpointFile string) string {
 		}
 	}
 	return best
+}
+
+// preambleRegenerable proves every committed byte below the checkpoint in its
+// own file is file preamble: each catalog row for that source file is an
+// empty-span OPEN whose recorded committed range begins at or after the
+// checkpoint, and at least one such row exists. The dead segment then holds at
+// most header bytes, which the next dump resends (pendingFormat), so the
+// resume may proceed from the durable checkpoint without the dead file.
+func preambleRegenerable(files []BinlogFile, checkpoint binlog.Checkpoint) bool {
+	proved := false
+	for _, row := range files {
+		if segmentSource(row) != checkpoint.File {
+			continue
+		}
+		if catalogOpen(row) && row.StartPos == row.EndPos &&
+			uint32(row.StartPos) >= checkpoint.Pos {
+			proved = true
+			continue
+		}
+		return false
+	}
+	return proved
 }
 
 func segmentSource(row BinlogFile) string {
