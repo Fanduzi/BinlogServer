@@ -1,6 +1,6 @@
 // Package tasks provides module-level functionality for tasks.
 // input: local open segments and stored checkpoints
-// output: proof that NextResumePosition matches the position Start continues from, that a magic-only or header-only open file on this worker is resumed from the saved checkpoint instead of being reported missing, and that a readable catalog path outside this worker's data_dir is Missing (#421 sc1) while a path under data_dir continues, including when data_dir is relative and the catalog path absolute (or the reverse)
+// output: proof that NextResumePosition matches the position Start continues from, that a magic-only or header-only open file on this worker is resumed from the saved checkpoint instead of being reported missing, that a readable catalog path outside this worker's data_dir is Missing (#421 sc1) while a path under data_dir continues including when data_dir is relative and the catalog path absolute (or the reverse), and that a dead worker's unreachable open tail is superseded when the durable checkpoint makes it redundant yet stays Missing when it may hold uncovered committed events
 // pos: regression coverage for the operator-visible resume identity
 // note: if this file changes, update this header and module README.md.
 package tasks
@@ -315,5 +315,110 @@ func TestResolveTakeover_RelativeDataDirOwnSegment(t *testing.T) {
 	decision := ResolveTakeover("data", Task{ID: taskID, Epoch: 2, OwnerWorkerID: "worker-b"}, cp, true, files)
 	if decision.Missing != "" || !decision.Apply || decision.Dir != localDir || decision.Checkpoint != cp {
 		t.Fatalf("relative data_dir, own segment: %+v", decision)
+	}
+}
+
+// TestResolveTakeover_OrphanedOpenTailSuperseded is #tk0001: a dead worker
+// leaves an OPEN catalog row that only lives on its unreachable data dir.
+// When the durable checkpoint is a file-start boundary (pos<=4) the open tail
+// holds no committed events, so lease takeover must continue from the stored
+// checkpoint instead of refusing with SEGMENT_NOT_ON_WORKER.
+func TestResolveTakeover_OrphanedOpenTailSuperseded(t *testing.T) {
+	dir := t.TempDir()
+	foreign := filepath.Join(t.TempDir(), "worker", "1")
+	task := Task{ID: "1", Epoch: 2, OwnerWorkerID: "worker-b"}
+	cp := binlog.Checkpoint{File: "mysql-bin.000005", Pos: 4, GTIDSet: "uuid:1-34"}
+
+	sealed := BinlogFile{
+		TaskID: "1", FileName: "mysql-bin.000004", FilePath: filepath.Join(foreign, "mysql-bin.000004"),
+		Epoch: 1, State: "SEALED", StartPos: 4, EndPos: 8319,
+		UploadState: "UPLOADED", ObjectKey: "k4",
+	}
+	orphan := BinlogFile{
+		TaskID: "1", FileName: "mysql-bin.000005", FilePath: filepath.Join(foreign, "mysql-bin.000005.open.e1"),
+		Epoch: 1, State: "OPEN", StartPos: 4, EndPos: 4, UploadState: "LOCAL_ONLY",
+	}
+	decision := ResolveTakeover(dir, task, cp, true, []BinlogFile{sealed, orphan})
+	if decision.Missing != "" || !decision.Apply || decision.Checkpoint != cp {
+		t.Fatalf("file-start checkpoint: %+v", decision)
+	}
+
+	// A row for a source file newer than the checkpoint file commits nothing.
+	newer := orphan
+	newer.FileName = "mysql-bin.000006"
+	newer.FilePath = filepath.Join(foreign, "mysql-bin.000006.open.e1")
+	decision = ResolveTakeover(dir, task, cp, true, []BinlogFile{sealed, newer})
+	if decision.Missing != "" || !decision.Apply || decision.Checkpoint != cp {
+		t.Fatalf("newer source file: %+v", decision)
+	}
+}
+
+// TestResolveTakeover_OrphanedOpenTailStillMissing is the negative side of
+// #tk0001: an unreachable open tail that may hold committed events which are
+// not covered by an uploaded sealed copy stays an honest Missing.
+func TestResolveTakeover_OrphanedOpenTailStillMissing(t *testing.T) {
+	dir := t.TempDir()
+	foreign := filepath.Join(t.TempDir(), "worker", "1")
+	task := Task{ID: "1", Epoch: 2, OwnerWorkerID: "worker-b"}
+	sealed := BinlogFile{
+		TaskID: "1", FileName: "mysql-bin.000004", FilePath: filepath.Join(foreign, "mysql-bin.000004"),
+		Epoch: 1, State: "SEALED", StartPos: 4, EndPos: 8319,
+		UploadState: "UPLOADED", ObjectKey: "k4",
+	}
+
+	// Checkpoint mid-file with no uploaded sealed cover: the open tail may
+	// hold committed events that exist nowhere else.
+	mid := BinlogFile{
+		TaskID: "1", FileName: "mysql-bin.000005", FilePath: filepath.Join(foreign, "mysql-bin.000005.open.e1"),
+		Epoch: 1, State: "OPEN", StartPos: 4, EndPos: 400, UploadState: "LOCAL_ONLY",
+	}
+	midcp := binlog.Checkpoint{File: "mysql-bin.000005", Pos: 400}
+	decision := ResolveTakeover(dir, task, midcp, true, []BinlogFile{sealed, mid})
+	if decision.Missing == "" || decision.Apply {
+		t.Fatalf("uncovered committed tail must stay missing: %+v", decision)
+	}
+
+	// An older-source open tail without any uploaded sealed copy of its file
+	// is not redundant either.
+	older := BinlogFile{
+		TaskID: "1", FileName: "mysql-bin.000004", FilePath: filepath.Join(foreign, "mysql-bin.000004.open.e0"),
+		Epoch: 1, State: "OPEN", StartPos: 4, EndPos: 9000, UploadState: "LOCAL_ONLY",
+	}
+	cp := binlog.Checkpoint{File: "mysql-bin.000005", Pos: 4}
+	decision = ResolveTakeover(dir, task, cp, true, []BinlogFile{older})
+	if decision.Missing == "" || decision.Apply {
+		t.Fatalf("uncovered older tail must stay missing: %+v", decision)
+	}
+
+	// Without a durable checkpoint no open row can be superseded.
+	decision = ResolveTakeover(dir, task, cp, false, []BinlogFile{sealed, mid})
+	if decision.Missing == "" || decision.Apply {
+		t.Fatalf("no checkpoint stays missing: %+v", decision)
+	}
+}
+
+// TestResolveTakeover_OrphanedOpenTailCoveredByUpload: an unreachable open
+// tail for the checkpoint's own file is superseded when a sealed UPLOADED
+// copy of the same source file reaches the checkpoint position.
+func TestResolveTakeover_OrphanedOpenTailCoveredByUpload(t *testing.T) {
+	dir := t.TempDir()
+	foreign := filepath.Join(t.TempDir(), "worker", "1")
+	task := Task{ID: "1", Epoch: 2, OwnerWorkerID: "worker-b"}
+	cp := binlog.Checkpoint{File: "mysql-bin.000005", Pos: 400}
+	sealed5 := BinlogFile{
+		TaskID: "1", FileName: "mysql-bin.000005", FilePath: filepath.Join(foreign, "mysql-bin.000005"),
+		Epoch: 1, State: "SEALED", StartPos: 4, EndPos: 500,
+		UploadState: "UPLOADED", ObjectKey: "k5",
+	}
+	orphan := BinlogFile{
+		TaskID: "1", FileName: "mysql-bin.000005", FilePath: filepath.Join(foreign, "mysql-bin.000005.open.e1"),
+		Epoch: 1, State: "OPEN", StartPos: 4, EndPos: 400, UploadState: "LOCAL_ONLY",
+	}
+	decision := ResolveTakeover(dir, task, cp, true, []BinlogFile{sealed5, orphan})
+	if decision.Missing != "" || !decision.Apply || decision.Checkpoint != cp {
+		t.Fatalf("covered checkpoint: %+v", decision)
+	}
+	if decision.Covering == nil || decision.Covering.FileName != "mysql-bin.000005" {
+		t.Fatalf("materializes the uploaded cover: %+v", decision.Covering)
 	}
 }

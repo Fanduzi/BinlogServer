@@ -1,6 +1,6 @@
 // Package tasks provides module-level functionality for tasks.
 // input: task id, data dir, KeepLocalSegments, epoch, catalog file_path rows, ClassifySegment when state is empty, and an optional stored checkpoint
-// output: the file, pos, and gtid_set the next Start continues from, including a takeover segment directory under this worker's data_dir (ownership compares absolute, symlink-resolved paths, so a relative data_dir owns its own segments), a readable epoch-0 bare OPEN file on this worker, a magic-only or header-only open file resumed from the saved checkpoint, or the name of a segment this worker cannot read; a position-4 rewind omits gtid_set
+// output: the file, pos, and gtid_set the next Start continues from, including a takeover segment directory under this worker's data_dir (ownership compares absolute, symlink-resolved paths, so a relative data_dir owns its own segments), a readable epoch-0 bare OPEN file on this worker, a magic-only or header-only open file resumed from the saved checkpoint, a checkpoint-covered orphaned open tail that is superseded rather than missing, or the name of a segment this worker cannot read; a position-4 rewind omits gtid_set
 // pos: resume identity shared by the replication runner and GET /api/tasks/{id}/checkpoint
 // note: if this file changes, update this header and module README.md.
 package tasks
@@ -82,9 +82,12 @@ type TakeoverResume struct {
 // under data_dir continues from that file. A readable .open.eN that is only
 // magic, or only a header of events whose end log_pos is 0, continues from
 // the saved checkpoint. An unreadable open segment, or a sealed segment that
-// is not UPLOADED, sets Missing. A checkpoint already inside a sealed
-// UPLOADED object is Apply without a rewind; a local copy outside data_dir
-// is materialized into this worker instead of continuing at that path.
+// is not UPLOADED, sets Missing — except an orphaned open tail whose committed
+// content is provably redundant or absent at the durable checkpoint is
+// superseded instead, so a dead worker's empty or covered open segment cannot
+// wedge the lease forever (see supersededOpen). A checkpoint already inside a
+// sealed UPLOADED object is Apply without a rewind; a local copy outside
+// data_dir is materialized into this worker instead of continuing at that path.
 func ResolveTakeover(dataDir string, task Task, checkpoint binlog.Checkpoint, checkpointOK bool, files []BinlogFile) TakeoverResume {
 	if task.KeepLocalSegments || task.Epoch <= 1 {
 		return TakeoverResume{}
@@ -92,7 +95,7 @@ func ResolveTakeover(dataDir string, task Task, checkpoint binlog.Checkpoint, ch
 	if _, _, ok := binlog.DurableResume(dataDir, task.ID); ok {
 		return TakeoverResume{}
 	}
-	if label := unreadableTail(files); label != "" {
+	if label := unreadableTail(files, checkpoint, checkpointOK); label != "" {
 		return TakeoverResume{Missing: label}
 	}
 	if dir := readableSegmentDir(files); dir != "" {
@@ -157,7 +160,7 @@ func resumeCheckpoint(file string, pos uint32, checkpoint binlog.Checkpoint, che
 	return out
 }
 
-func unreadableTail(files []BinlogFile) string {
+func unreadableTail(files []BinlogFile, checkpoint binlog.Checkpoint, checkpointOK bool) string {
 	sealed := ""
 	for _, row := range files {
 		if catalogUploaded(row) {
@@ -175,6 +178,9 @@ func unreadableTail(files []BinlogFile) string {
 			continue
 		}
 		if catalogOpen(row) {
+			if supersededOpen(row, checkpoint, checkpointOK, files) {
+				continue
+			}
 			return label
 		}
 		if sealed == "" {
@@ -182,6 +188,55 @@ func unreadableTail(files []BinlogFile) string {
 		}
 	}
 	return sealed
+}
+
+// supersededOpen reports an unreadable OPEN row whose committed content is
+// provably redundant or absent at the durable checkpoint, so a dead worker's
+// orphaned open tail cannot block lease takeover forever. Three cases are
+// safe: a row for a source file newer than the checkpoint file holds no
+// committed events at all; a row for the checkpoint's own file holds committed
+// events only at or before the checkpoint position, which is either a
+// file-start boundary (pos<=4) or inside an UPLOADED sealed copy of the same
+// source file; and a row for an older source file is redundant only when an
+// UPLOADED sealed copy of that file covers its recorded end. Any other
+// unreadable open row may hold committed events that exist nowhere else and
+// keeps the honest Missing refusal.
+func supersededOpen(row BinlogFile, checkpoint binlog.Checkpoint, checkpointOK bool, files []BinlogFile) bool {
+	if !checkpointOK || checkpoint.File == "" {
+		return false
+	}
+	source := segmentSource(row)
+	if source == "" {
+		return false
+	}
+	end := checkpoint.Pos
+	switch strings.Compare(source, checkpoint.File) {
+	case 1:
+		return true
+	case 0:
+		if end <= 4 {
+			return true
+		}
+	case -1:
+		end = uint32(row.EndPos)
+		if end == 0 {
+			return false
+		}
+	}
+	return uploadedCover(files, source, end)
+}
+
+// uploadedCover reports a sealed UPLOADED row for source that reaches end.
+func uploadedCover(files []BinlogFile, source string, end uint32) bool {
+	for _, row := range files {
+		if catalogOpen(row) || !catalogUploaded(row) {
+			continue
+		}
+		if strings.TrimSpace(row.FileName) == source && uint32(row.EndPos) >= end {
+			return true
+		}
+	}
+	return false
 }
 
 // readablePlainOpen is an OPEN catalog row stored under the bare source name.
@@ -286,9 +341,13 @@ func coveringUpload(files []BinlogFile, checkpoint binlog.Checkpoint, checkpoint
 		return BinlogFile{}, false, false
 	}
 	for _, row := range files {
-		if !catalogUploaded(row) {
-			return BinlogFile{}, false, false
+		if catalogUploaded(row) {
+			continue
 		}
+		if catalogOpen(row) && supersededOpen(row, checkpoint, checkpointOK, files) {
+			continue
+		}
+		return BinlogFile{}, false, false
 	}
 	if checkpoint.Pos <= 4 {
 		return BinlogFile{}, false, true
