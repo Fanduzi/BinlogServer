@@ -163,7 +163,7 @@ func resumeCheckpoint(file string, pos uint32, checkpoint binlog.Checkpoint, che
 func unreadableTail(files []BinlogFile, checkpoint binlog.Checkpoint, checkpointOK bool) string {
 	sealed := ""
 	for _, row := range files {
-		if catalogUploaded(row) {
+		if !catalogOpen(row) && catalogUploaded(row) {
 			continue
 		}
 		path := strings.TrimSpace(row.FilePath)
@@ -190,49 +190,47 @@ func unreadableTail(files []BinlogFile, checkpoint binlog.Checkpoint, checkpoint
 	return sealed
 }
 
-// supersededOpen reports an unreadable OPEN row whose committed content is
-// provably redundant or absent at the durable checkpoint, so a dead worker's
-// orphaned open tail cannot block lease takeover forever. Three cases are
-// safe: a row for a source file newer than the checkpoint file holds no
-// committed events at all; a row for the checkpoint's own file holds committed
-// events only at or before the checkpoint position, which is either a
-// file-start boundary (pos<=4) or inside an UPLOADED sealed copy of the same
-// source file; and a row for an older source file is redundant only when an
-// UPLOADED sealed copy of that file covers its recorded end. Any other
-// unreadable open row may hold committed events that exist nowhere else and
-// keeps the honest Missing refusal.
+// supersededOpen permits an unreadable explicit OPEN row only when it is
+// the empty 4..4 preamble at the checkpoint's own file-start boundary, or
+// uploadedCover proves its entire recorded range is redundant. A later
+// file name, a checkpoint at position 4, and unknown bounds are not proof
+// that an arbitrary OPEN row has no committed transactions. The catalog
+// row is preserved; a later takeover must prove coverage again.
 func supersededOpen(row BinlogFile, checkpoint binlog.Checkpoint, checkpointOK bool, files []BinlogFile) bool {
-	if !checkpointOK || checkpoint.File == "" {
+	if !checkpointOK || strings.TrimSpace(checkpoint.File) == "" || checkpoint.Pos < 4 ||
+		!strings.EqualFold(strings.TrimSpace(row.State), "OPEN") ||
+		row.StartPos < 4 || row.EndPos < row.StartPos {
 		return false
 	}
 	source := segmentSource(row)
 	if source == "" {
 		return false
 	}
-	end := checkpoint.Pos
-	switch strings.Compare(source, checkpoint.File) {
-	case 1:
+	if source == strings.TrimSpace(checkpoint.File) && checkpoint.Pos == 4 &&
+		row.StartPos == 4 && row.EndPos == 4 {
 		return true
-	case 0:
-		if end <= 4 {
-			return true
-		}
-	case -1:
-		end = uint32(row.EndPos)
-		if end == 0 {
-			return false
-		}
 	}
-	return uploadedCover(files, source, end)
+	return uploadedCover(files, row)
 }
 
-// uploadedCover reports a sealed UPLOADED row for source that reaches end.
-func uploadedCover(files []BinlogFile, source string, end uint32) bool {
+// uploadedCover proves that a later, immutable segment covers the entire
+// recorded range of an older OPEN row. Unknown bounds are not coverage.
+func uploadedCover(files []BinlogFile, target BinlogFile) bool {
+	if !strings.EqualFold(strings.TrimSpace(target.State), "OPEN") ||
+		strings.TrimSpace(target.TaskID) == "" || target.Epoch < 0 ||
+		target.StartPos < 4 || target.EndPos < target.StartPos {
+		return false
+	}
+	source := segmentSource(target)
+	if source == "" {
+		return false
+	}
 	for _, row := range files {
-		if catalogOpen(row) || !catalogUploaded(row) {
-			continue
-		}
-		if strings.TrimSpace(row.FileName) == source && uint32(row.EndPos) >= end {
+		if row.TaskID == target.TaskID && row.Epoch > target.Epoch &&
+			strings.EqualFold(strings.TrimSpace(row.State), "SEALED") &&
+			catalogUploaded(row) && strings.EqualFold(strings.TrimSpace(row.Checksum), "match") &&
+			segmentSource(row) == source && row.StartPos >= 4 &&
+			row.StartPos <= target.StartPos && row.EndPos >= target.EndPos {
 			return true
 		}
 	}
@@ -341,7 +339,7 @@ func coveringUpload(files []BinlogFile, checkpoint binlog.Checkpoint, checkpoint
 		return BinlogFile{}, false, false
 	}
 	for _, row := range files {
-		if catalogUploaded(row) {
+		if !catalogOpen(row) && catalogUploaded(row) {
 			continue
 		}
 		if catalogOpen(row) && supersededOpen(row, checkpoint, checkpointOK, files) {
@@ -353,7 +351,8 @@ func coveringUpload(files []BinlogFile, checkpoint binlog.Checkpoint, checkpoint
 		return BinlogFile{}, false, true
 	}
 	for _, row := range files {
-		if row.FileName == checkpoint.File && uint32(row.EndPos) >= checkpoint.Pos {
+		if !catalogOpen(row) && catalogUploaded(row) && row.FileName == checkpoint.File &&
+			(row.StartPos == 0 || uint32(row.StartPos) <= checkpoint.Pos) && uint32(row.EndPos) >= checkpoint.Pos {
 			return row, true, true
 		}
 	}

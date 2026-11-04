@@ -11,6 +11,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"testing"
 	"time"
@@ -264,6 +265,74 @@ func TestSelectReplayFiles_KeepsSealedWhenOpenHasDifferentObject(t *testing.T) {
 	got = SelectReplayFiles(copied)
 	if len(got) != 1 || got[0].FilePath != "/data/1/mysql-bin.000004.open.e2" {
 		t.Fatalf("copied %+v", got)
+	}
+}
+
+// TestSelectReplayFiles_VerifiedSuccessorCoversOrphan: a stale lower-epoch
+// OPEN row fully covered by a later same-task/source SEALED UPLOADED
+// checksum=match row is left out of the replay set; the catalog row is not
+// mutated, and verifier/retry still see it.
+func TestSelectReplayFiles_VerifiedSuccessorCoversOrphan(t *testing.T) {
+	orphan := BinlogFile{
+		TaskID: "1", FileName: "mysql-bin.000005", FilePath: "/d/mysql-bin.000005.open.e1",
+		Epoch: 1, State: "OPEN", StartPos: 4, EndPos: 400,
+	}
+	seal := BinlogFile{
+		TaskID: "1", FileName: "mysql-bin.000005", FilePath: "/d/mysql-bin.000005.sealed.e2",
+		Epoch: 2, State: "SEALED", StartPos: 4, EndPos: 500,
+		UploadState: "UPLOADED", ObjectKey: "k5", Checksum: "match",
+	}
+	live := BinlogFile{
+		TaskID: "1", FileName: "mysql-bin.000006", FilePath: "/d/mysql-bin.000006.open.e3",
+		Epoch: 3, State: "OPEN", StartPos: 4, EndPos: 600,
+	}
+	for _, files := range [2][]BinlogFile{{orphan, seal, live}, {seal, live, orphan}} {
+		before := append([]BinlogFile(nil), files...)
+		out := SelectReplayFiles(files)
+		if !reflect.DeepEqual(files, before) {
+			t.Fatalf("input mutated: %+v", files)
+		}
+		if len(out) != 2 || out[0].FilePath != seal.FilePath ||
+			out[0].State != "SEALED" || out[1].FilePath != live.FilePath ||
+			out[1].State != "OPEN" {
+			t.Fatalf("sealed+live only: %+v", out)
+		}
+	}
+	// Verified-cover gaps keep the open row in the replay set.
+	for _, tc := range []struct {
+		name string
+		mut  func(s *BinlogFile)
+	}{
+		{"partial end", func(s *BinlogFile) { s.EndPos = 300 }},
+		{"partial start", func(s *BinlogFile) { s.StartPos = 200 }},
+		{"unknown bounds", func(s *BinlogFile) { s.StartPos = 0 }},
+		{"checksum mismatch", func(s *BinlogFile) { s.Checksum = "mismatch" }},
+		{"not uploaded", func(s *BinlogFile) { s.UploadState = "UPLOAD_FAILED" }},
+		{"wrong task", func(s *BinlogFile) { s.TaskID = "2" }},
+		{"wrong source", func(s *BinlogFile) { s.FileName = "mysql-bin.000004.sealed.e2" }},
+		{"wrong source stint", func(s *BinlogFile) {
+			s.FileName = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb.mysql-bin.000005.sealed.e2"
+		}},
+		{"same epoch", func(s *BinlogFile) { s.Epoch = 1 }},
+		{"lower epoch", func(s *BinlogFile) { s.Epoch = 0 }},
+	} {
+		s := seal
+		tc.mut(&s)
+		out := SelectReplayFiles([]BinlogFile{orphan, s, live})
+		var names []string
+		for _, f := range out {
+			names = append(names, f.FileName)
+		}
+		if len(out) != 3 {
+			t.Fatalf("%s keeps the orphan: %v", tc.name, names)
+		}
+	}
+	if isSealedFileForRetry(orphan) {
+		t.Fatal("preserved OPEN row must stay out of retry")
+	}
+	if got := verifyRowsFromCatalog([]BinlogFile{orphan, seal}, nil); len(got) != 1 ||
+		got[0].Name != "mysql-bin.000005.sealed.e2" {
+		t.Fatalf("verifier sees only the seal: %+v", got)
 	}
 }
 

@@ -228,7 +228,10 @@ func ReplayClient(flavor string) (client, hint string) {
 }
 
 // SelectReplayFiles keeps every sealed segment and the highest open epoch of
-// each source index. A later .open.e* does not drop an earlier sealed path:
+// each source index; an OPEN row that a verified higher-epoch same-task
+// SEALED UPLOADED checksum=match row fully covers is omitted (catalog history
+// is preserved — nothing is deleted or mutated).
+// A later .open.e* does not drop an earlier sealed path:
 // events that exist only in that sealed segment stay in the restore list.
 // A lower open epoch of the same index is dropped. A sealed row is omitted
 // only when the kept open row carries the same object key, which means those
@@ -248,6 +251,11 @@ func SelectReplayFiles(files []BinlogFile) []BinlogFile {
 			continue
 		}
 		if segmentIsOpen(file) {
+			if uploadedCover(files, file) {
+				// The OPEN row stays in the catalog for API history, but a
+				// verified higher-epoch sealed cover makes it replay-redundant.
+				continue
+			}
 			id := segmentIndexKey(key)
 			prev, ok := opens[id]
 			if !ok || key.epoch >= binlogSegmentKey(prev).epoch {

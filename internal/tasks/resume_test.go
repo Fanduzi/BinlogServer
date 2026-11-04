@@ -8,6 +8,7 @@ package tasks
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -343,13 +344,39 @@ func TestResolveTakeover_OrphanedOpenTailSuperseded(t *testing.T) {
 		t.Fatalf("file-start checkpoint: %+v", decision)
 	}
 
-	// A row for a source file newer than the checkpoint file commits nothing.
+	// A non-empty open row for a source file newer than the checkpoint file
+	// may hold committed events; file-name ordering alone proves nothing.
 	newer := orphan
 	newer.FileName = "mysql-bin.000006"
 	newer.FilePath = filepath.Join(foreign, "mysql-bin.000006.open.e1")
+	newer.StartPos = 4
+	newer.EndPos = 600
 	decision = ResolveTakeover(dir, task, cp, true, []BinlogFile{sealed, newer})
-	if decision.Missing != "" || !decision.Apply || decision.Checkpoint != cp {
-		t.Fatalf("newer source file: %+v", decision)
+	if decision.Missing == "" || decision.Apply {
+		t.Fatalf("newer file open row must stay missing: %+v", decision)
+	}
+
+	// Same-source checkpoint rows that are not the empty 4..4 case, or whose
+	// recorded range is unknown/reversed, stay Missing.
+	for _, tc := range []struct {
+		name  string
+		cp    binlog.Checkpoint
+		start int64
+		end   int64
+	}{
+		{"mid-file covered range", binlog.Checkpoint{File: "mysql-bin.000005", Pos: 4}, 4, 600},
+		{"zero checkpoint pos", binlog.Checkpoint{File: "mysql-bin.000005", Pos: 0}, 4, 4},
+		{"zero start", binlog.Checkpoint{File: "mysql-bin.000005", Pos: 4}, 0, 4},
+		{"zero end", binlog.Checkpoint{File: "mysql-bin.000005", Pos: 4}, 4, 0},
+		{"reversed range", binlog.Checkpoint{File: "mysql-bin.000005", Pos: 4}, 8, 4},
+	} {
+		row := orphan
+		row.StartPos = FilePos(tc.start)
+		row.EndPos = FilePos(tc.end)
+		got := ResolveTakeover(dir, task, tc.cp, true, []BinlogFile{sealed, row})
+		if got.Missing == "" || got.Apply {
+			t.Fatalf("%s must stay missing: %+v", tc.name, got)
+		}
 	}
 }
 
@@ -403,22 +430,98 @@ func TestResolveTakeover_OrphanedOpenTailStillMissing(t *testing.T) {
 func TestResolveTakeover_OrphanedOpenTailCoveredByUpload(t *testing.T) {
 	dir := t.TempDir()
 	foreign := filepath.Join(t.TempDir(), "worker", "1")
-	task := Task{ID: "1", Epoch: 2, OwnerWorkerID: "worker-b"}
+	task := Task{ID: "1", Epoch: 3, OwnerWorkerID: "worker-b"}
 	cp := binlog.Checkpoint{File: "mysql-bin.000005", Pos: 400}
+	// The sealed cover must be a LATER epoch of the same task and source with
+	// a verified checksum: a same-epoch pair is an impossible catalog shape.
 	sealed5 := BinlogFile{
-		TaskID: "1", FileName: "mysql-bin.000005", FilePath: filepath.Join(foreign, "mysql-bin.000005"),
-		Epoch: 1, State: "SEALED", StartPos: 4, EndPos: 500,
-		UploadState: "UPLOADED", ObjectKey: "k5",
+		TaskID: "1", FileName: "mysql-bin.000005", FilePath: filepath.Join(foreign, "mysql-bin.000005.sealed.e2"),
+		Epoch: 2, State: "SEALED", StartPos: 4, EndPos: 500,
+		UploadState: "UPLOADED", ObjectKey: "k5", Checksum: "match",
 	}
 	orphan := BinlogFile{
 		TaskID: "1", FileName: "mysql-bin.000005", FilePath: filepath.Join(foreign, "mysql-bin.000005.open.e1"),
 		Epoch: 1, State: "OPEN", StartPos: 4, EndPos: 400, UploadState: "LOCAL_ONLY",
 	}
-	decision := ResolveTakeover(dir, task, cp, true, []BinlogFile{sealed5, orphan})
-	if decision.Missing != "" || !decision.Apply || decision.Checkpoint != cp {
-		t.Fatalf("covered checkpoint: %+v", decision)
+	for _, order := range [2][]BinlogFile{{sealed5, orphan}, {orphan, sealed5}} {
+		decision := ResolveTakeover(dir, task, cp, true, order)
+		if decision.Missing != "" || !decision.Apply || decision.Checkpoint != cp {
+			t.Fatalf("covered checkpoint: %+v", decision)
+		}
+		if decision.Covering == nil ||
+			decision.Covering.FileName != "mysql-bin.000005" ||
+			decision.Covering.State != "SEALED" || decision.Covering.Epoch != 2 ||
+			decision.Covering.ObjectKey != sealed5.ObjectKey {
+			t.Fatalf("materializes the sealed cover: %+v", decision.Covering)
+		}
 	}
-	if decision.Covering == nil || decision.Covering.FileName != "mysql-bin.000005" {
-		t.Fatalf("materializes the uploaded cover: %+v", decision.Covering)
+
+	// Every coverage defect keeps the open row honest Missing.
+	neg := []struct {
+		name string
+		mut  func(c, o *BinlogFile)
+	}{
+		{"cover short", func(c, o *BinlogFile) { c.EndPos = 500; o.EndPos = 600 }},
+		{"cover starts late", func(c, o *BinlogFile) { c.StartPos = 200 }},
+		{"checksum empty", func(c, o *BinlogFile) { c.Checksum = "" }},
+		{"checksum mismatch", func(c, o *BinlogFile) { c.Checksum = "mismatch" }},
+		{"not uploaded", func(c, o *BinlogFile) { c.UploadState = "UPLOAD_FAILED" }},
+		{"empty object key", func(c, o *BinlogFile) { c.ObjectKey = "" }},
+		{"wrong task", func(c, o *BinlogFile) { c.TaskID = "2" }},
+		{"wrong source", func(c, o *BinlogFile) { c.FileName = "mysql-bin.000004.sealed.e2" }},
+		{"same epoch", func(c, o *BinlogFile) { c.Epoch = 1 }},
+		{"lower epoch", func(c, o *BinlogFile) { c.Epoch = 0 }},
+		{"cover still open", func(c, o *BinlogFile) { c.State = "OPEN" }},
+	}
+	for _, tc := range neg {
+		c := sealed5
+		o := orphan
+		tc.mut(&c, &o)
+		got := ResolveTakeover(dir, task, cp, true, []BinlogFile{c, o})
+		if got.Missing == "" || got.Apply {
+			t.Fatalf("%s must stay missing: %+v", tc.name, got)
+		}
+	}
+}
+
+// TestResolveTakeover_LaterEpochCoverVerifiedOnly: a verified sealed cover
+// removes an older orphan only while the cover exists; the older row is not
+// permanently retired — losing the cover again refuses takeover.
+func TestResolveTakeover_LaterEpochCoverVerifiedOnly(t *testing.T) {
+	dir := t.TempDir()
+	foreign := filepath.Join(t.TempDir(), "worker", "1")
+	task := Task{ID: "1", Epoch: 4, OwnerWorkerID: "worker-b"}
+	cp := binlog.Checkpoint{File: "mysql-bin.000006", Pos: 4}
+	old5 := BinlogFile{
+		TaskID: "1", FileName: "mysql-bin.000005", FilePath: filepath.Join(foreign, "mysql-bin.000005.open.e1"),
+		Epoch: 1, State: "OPEN", StartPos: 4, EndPos: 4, UploadState: "LOCAL_ONLY",
+	}
+	sealed5 := BinlogFile{
+		TaskID: "1", FileName: "mysql-bin.000005", FilePath: filepath.Join(foreign, "mysql-bin.000005.sealed.e2"),
+		Epoch: 2, State: "SEALED", StartPos: 4, EndPos: 1000,
+		UploadState: "UPLOADED", ObjectKey: "k5", Checksum: "match",
+	}
+	current := BinlogFile{
+		TaskID: "1", FileName: "mysql-bin.000006", FilePath: filepath.Join(foreign, "mysql-bin.000006.open.e3"),
+		Epoch: 3, State: "OPEN", StartPos: 4, EndPos: 4, UploadState: "LOCAL_ONLY",
+	}
+	files := []BinlogFile{old5, sealed5, current}
+	for i := 0; i < 2; i++ {
+		got := ResolveTakeover(dir, task, cp, true, files)
+		if got.Missing != "" || !got.Apply || got.Checkpoint != cp {
+			t.Fatalf("verified cover must apply (iter %d): %+v", i, got)
+		}
+		if got.Covering != nil &&
+			(got.Covering.State != "SEALED" || got.Covering.Epoch != 2) {
+			t.Fatalf("unexpected cover: %+v", got.Covering)
+		}
+	}
+	if !reflect.DeepEqual(files, []BinlogFile{old5, sealed5, current}) {
+		t.Fatalf("input catalog mutated: %+v", files)
+	}
+	// Removing the verified cover returns the honest Missing refusal.
+	got := ResolveTakeover(dir, task, cp, true, []BinlogFile{old5, current})
+	if got.Missing == "" || got.Apply {
+		t.Fatalf("lost coverage must refuse again: %+v", got)
 	}
 }
