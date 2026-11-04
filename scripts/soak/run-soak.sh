@@ -179,7 +179,7 @@ jq -n --arg prefix "$SOAK_CONTAINER_PREFIX" --arg project "$project" \
   --arg s3 "${SOAK_S3_HTTP:-http://127.0.0.1:${SOAK_S3_PORT:-29001}}" \
   '{prefix: $prefix, project: $project, s3_http: $s3}' >"$SOAK_WORK/topology.json"
 : >"$SOAK_WORK/metrics.tsv"; : >"$SOAK_WORK/appmetrics.tsv"; : >"$SOAK_WORK/health.tsv"; : >"$SOAK_WORK/injections.tsv"
-: >"$SOAK_WORK/rotations.tsv"; : >"$SOAK_WORK/snapshots.tsv"; : >"$SOAK_WORK/checksums.tsv"
+: >"$SOAK_WORK/rotations.tsv"; : >"$SOAK_WORK/snapshots.tsv"; : >"$SOAK_WORK/checksums.tsv"; : >"$SOAK_WORK/lag.tsv"
 for f in "${FLIST[@]}"; do printf '%s\t%s\n' "$f" "$FAULT_ROUNDS"; done >"$SOAK_WORK/injection-plan.tsv"
 { for ((i=1; i<=SNAP_N; i++)); do printf 's%s\n' "$i"; done; printf 'latest\nfinal\n'; } >"$SOAK_WORK/snapshot-plan.tsv"
 
@@ -411,6 +411,14 @@ LOAD_PID=$!
     open_crit="$(curl -fsS "${AUTH[@]}" --max-time 4 "$API/api/findings?status=open&severity=CRITICAL&limit=200" 2>/dev/null | jq '[.[] | select(.severity=="CRITICAL")] | length' 2>/dev/null || echo -1)"
     st_now="$(curl -fsS "${AUTH[@]}" --max-time 4 "$API/api/tasks/$TASK_ID" 2>/dev/null | jq -r '.state // "?"' 2>/dev/null || echo '?')"
     printf '%s\t%s\t%s\t%s\n' "$now" "$h" "$open_crit" "$st_now" >>"$SOAK_WORK/health.tsv"
+    # capture lag evidence: source gtid_executed vs durable checkpoint gtid_set.
+    # Independent of the product's own delay_seconds — verdict derives the
+    # catch-up time from this series.
+    lag_src="$(src_now)"
+    lag_sg="$(docker exec "$SOAK_CONTAINER_PREFIX-$lag_src" mysql -uroot -proot -N -B \
+      -e 'SELECT @@GLOBAL.GTID_EXECUTED' 2>/dev/null | tr -d '[:space:]' || true)"
+    lag_cg="$(api "/api/tasks/$TASK_ID/checkpoint" 2>/dev/null | jq -rj '.gtid_set // ""' 2>/dev/null | tr -d '[:space:]' || true)"
+    printf '%s\t%s\t%s\t%s\n' "$now" "$lag_src" "${lag_sg:-?}" "${lag_cg:-?}" >>"$SOAK_WORK/lag.tsv"
     sleep 10
   done
 ) &
@@ -443,7 +451,7 @@ ORCHESTRATOR_PID=$$
       "$SOAK_WORK/baseline/baseline.sql" "$SOAK_WORK/baseline/gtid.txt" \
       "$SOAK_WORK/baseline/source-a-uuid.txt" "$SOAK_WORK/baseline/source-b-uuid.txt" \
       "$SOAK_WORK/baseline/source-b-gtid.txt" "$SOAK_WORK/metrics.tsv" "$SOAK_WORK/appmetrics.tsv" \
-      "$SOAK_WORK/health.tsv" "$SOAK_WORK/injections.tsv" "$SOAK_WORK/rotations.tsv" \
+      "$SOAK_WORK/health.tsv" "$SOAK_WORK/injections.tsv" "$SOAK_WORK/rotations.tsv" "$SOAK_WORK/lag.tsv" \
       "$SOAK_WORK/snapshots.tsv" "$SOAK_WORK/load.log" "$SOAK_WORK/logs/orchestrator.log" \
       "$ROOT_DIR/scripts/soak/run-soak.sh" "$ROOT_DIR/scripts/soak/inject.sh" \
       "$ROOT_DIR/scripts/soak/verdict.py"; do

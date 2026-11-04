@@ -4,6 +4,7 @@
 # pos: independent H1 verifier — reads s3mock objects + worker disk + source/meta
 #      MySQL + mysqlbinlog, never BinlogServer's own window/coverage answers
 # note: if this file changes, update this header and scripts/soak/README.md.
+import glob
 import hashlib
 import json
 import math
@@ -49,6 +50,10 @@ MIN_SNAPSHOTS = int(os.environ.get("SOAK_MIN_SNAPSHOTS", "10"))
 # (same pattern as scripts/e2e/smoke-version-restore.sh)
 BINLOG_IMAGE = os.environ.get("SOAK_BINLOG_IMAGE", "percona/percona-server:8.0")
 GROWTH_MAX = float(os.environ.get("SOAK_GROWTH_MAX", "1.5"))
+LATENCY_MAX_SEC = int(os.environ.get("SOAK_LATENCY_MAX_SEC", "120"))
+DISK_SLACK_BYTES = int(os.environ.get("SOAK_DISK_SLACK_BYTES", str(4 << 30)))
+DISK_PEAK_SLACK_BYTES = int(os.environ.get("SOAK_DISK_PEAK_SLACK", str(4 << 30)))
+LAG_SAMPLE_COVERAGE = 0.8
 CAPS = {"goroutines": 10000, "rss_bytes": 8 << 30, "fds": 65536}
 RESOURCE_NODES = ("cp", "w1", "w2")
 RESOURCE_SAMPLE_INTERVAL_SEC = 10
@@ -935,6 +940,140 @@ def verify_resources():
     check("resource_bounded", not fails, ";".join(fails[:6]) or "all series bounded")
 
 
+def verify_disk_growth():
+    """Retention-bounded disk usage: each worker's sampled du must stay within
+    the bytes the verdict itself copied off that worker plus slack. Anything
+    larger is unexplained growth (leaked temp files, duplicated segments,
+    unbounded catalog/WAL) that retention cannot account for."""
+    try:
+        start, end = read_run_window()
+    except (OSError, ValueError) as err:
+        check("disk_growth_bounded", False, str(err))
+        return
+    fails = []
+    series = defaultdict(dict)
+    for row in tsv(os.path.join(WORK, "metrics.tsv"), 4):
+        if len(row) != 4 or row[1] != "disk":
+            continue
+        try:
+            t, size = int(row[0]), int(row[3])
+        except ValueError:
+            fails.append("malformed disk sample")
+            continue
+        if start <= t < end and size > 0:
+            series[row[2]][t] = size
+    expected = {f"{PREFIX}-w1", f"{PREFIX}-w2"}
+    unknown = set(series) - expected
+    if unknown:
+        fails.append("unknown disk node(s): " + ",".join(sorted(unknown)))
+    worker_bytes = {}
+    for w in sorted(expected):
+        dirs = glob.glob(os.path.join(BINDIR, "collection-*", "workers", w))
+        if len(dirs) != 1:
+            fails.append(f"{w}: copied content unavailable ({len(dirs)} dirs)")
+            continue
+        total = 0
+        for root, _ds, names in os.walk(dirs[0]):
+            for n in names:
+                p = os.path.join(root, n)
+                if os.path.islink(p):
+                    continue
+                try:
+                    total += os.path.getsize(p)
+                except OSError:
+                    fails.append(f"{w}: unreadable copied file")
+        worker_bytes[w] = total
+    minimum = max(RESOURCE_MIN_SAMPLES, math.ceil(
+        (end - start) / RESOURCE_SAMPLE_INTERVAL_SEC * RESOURCE_SAMPLE_COVERAGE))
+    for w in sorted(expected):
+        times = sorted(series.get(w, {}))
+        buckets = {(t - start) // RESOURCE_SAMPLE_INTERVAL_SEC for t in times}
+        if (not times or len(buckets) < minimum
+                or times[0] > start + RESOURCE_EDGE_TOLERANCE_SEC
+                or times[-1] < end - RESOURCE_EDGE_TOLERANCE_SEC):
+            fails.append(f"{w}: incomplete disk samples ({len(buckets)}/{minimum})")
+            continue
+        if w not in worker_bytes:
+            continue
+        vals = [series[w][t] for t in times]
+        bound = worker_bytes[w] + DISK_SLACK_BYTES
+        tail = max(vals[-max(1, len(vals) // 10):])
+        peak = max(vals)
+        if tail > bound:
+            fails.append(f"{w}: end usage {tail} > content {worker_bytes[w]}+slack")
+        if peak > bound + DISK_PEAK_SLACK_BYTES:
+            fails.append(f"{w}: peak {peak} > content bound {bound}")
+    check("disk_growth_bounded", not fails,
+          ";".join(fails[:6]) or "disk usage within copied-content bound")
+
+
+def verify_source_latency():
+    """Capture latency, measured independently of the product's delay_seconds:
+    for every sampled source gtid_executed, the time until a later durable
+    checkpoint gtid_set covers it. Samples inside injection windows are
+    excluded; an uncovered tail sample only fails when its proven lower bound
+    already exceeds the limit."""
+    try:
+        start, end = read_run_window()
+    except (OSError, ValueError) as err:
+        check("source_latency_bounded", False, str(err))
+        return
+    inj = [(int(r[3]), int(r[4]) + GRACE_SEC)
+           for r in tsv(os.path.join(WORK, "injections.tsv"), 6)]
+    fails = []
+    seen = set()
+    samples = []  # (ts, {uuid: max}, {uuid: max})
+    for row in tsv(os.path.join(WORK, "lag.tsv"), 4):
+        try:
+            t = int(row[0])
+        except ValueError:
+            fails.append("malformed lag timestamp")
+            continue
+        if not start <= t < end:
+            continue
+        seen.add(t)
+        if row[2] == "?" or row[3] == "?":
+            continue
+        src, ck = gtid_or_empty(row[2]), gtid_or_empty(row[3])
+        if not src or not ck:
+            fails.append("unparseable lag gtid sample")
+            continue
+        samples.append((t, {u: s.maximum() for u, s in src.items() if len(s)},
+                        {u: s.maximum() for u, s in ck.items() if len(s)}))
+    samples.sort()
+    buckets = {(t - start) // RESOURCE_SAMPLE_INTERVAL_SEC for t in seen}
+    times = sorted(seen)
+    minimum = max(RESOURCE_MIN_SAMPLES, math.ceil(
+        (end - start) / RESOURCE_SAMPLE_INTERVAL_SEC * LAG_SAMPLE_COVERAGE))
+    if (not times or len(buckets) < minimum
+            or times[0] > start + RESOURCE_EDGE_TOLERANCE_SEC
+            or times[-1] < end - RESOURCE_EDGE_TOLERANCE_SEC):
+        fails.append(f"incomplete lag samples ({len(buckets)}/{minimum})")
+    latencies, censored, evaluated = [], 0, 0
+    for i, (t, smax, _ck) in enumerate(samples):
+        if any(a <= t < b for a, b in inj):
+            continue
+        evaluated += 1
+        j = i
+        while j < len(samples) and not all(
+                samples[j][2].get(u, 0) >= m for u, m in smax.items()):
+            j += 1
+        if j < len(samples):
+            latencies.append(samples[j][0] - t)
+        elif end - t >= LATENCY_MAX_SEC:
+            fails.append(f"t={t} not captured within {LATENCY_MAX_SEC}s")
+        else:
+            censored += 1
+    over = [l for l in latencies if l > LATENCY_MAX_SEC]
+    if over:
+        fails.append(f"{len(over)} samples exceeded {LATENCY_MAX_SEC}s (max {max(over)}s)")
+    if evaluated == 0:
+        fails.append("no evaluable lag sample outside fault windows")
+    detail = (f"{len(latencies)} evaluated, max={max(latencies) if latencies else 0}s "
+              f"bound={LATENCY_MAX_SEC}s, {censored} censored near end")
+    check("source_latency_bounded", not fails, ";".join(fails[:4]) or detail)
+
+
 def verify_load_rotate():
     try:
         with open(os.path.join(WORK, "load.log")) as fh:
@@ -983,12 +1122,10 @@ def verify_acceptance_scope():
     gaps = []
     if TPS_MIN < 500 or MIN_DURATION_SEC < 86400:
         gaps.append("load thresholds below H1")
-    if MIN_SNAPSHOTS < 10 or HEALTHY_MIN < 0.999 or ROTATE_MAX > 300 or GROWTH_MAX > 1.5:
+    if (MIN_SNAPSHOTS < 10 or HEALTHY_MIN < 0.999 or ROTATE_MAX > 300 or GROWTH_MAX > 1.5
+            or LATENCY_MAX_SEC > 300 or DISK_SLACK_BYTES > 8 << 30):
         gaps.append("verdict thresholds below H1")
     check("h1_policy", not gaps, "; ".join(gaps) or "H1 thresholds enabled")
-    # These acceptance requirements have no independent measured verdict yet.
-    check("h1_evidence_scope", False,
-          "source latency and retention-bounded disk usage are not independently verified")
 
 
 def verify_topology():
@@ -1024,6 +1161,8 @@ def main():
         verify_injections()
         verify_health()
         verify_resources()
+        verify_disk_growth()
+        verify_source_latency()
         verify_load_rotate()
         verify_acceptance_scope()
     passed = all(c["ok"] for c in checks)

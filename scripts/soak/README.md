@@ -69,6 +69,9 @@ SOAK_CONTAINER_PREFIX=isolated SOAK_WORK=/tmp/binlog-soak-isolated \
 （240，≤5min）、`SOAK_SNAPSHOTS`（10 随机点）、`SOAK_FAULT_ROUNDS`（3）、
 `SOAK_FAULT_DUR_SEC`（60）、`SOAK_INJECT_GAP_SEC`（360，注入结束后的最小间隔）、
 `SOAK_OBJECT_WAIT_SEC`（1800，等待对象 finding 的上限）、
+`SOAK_LATENCY_MAX_SEC`（120，checkpoint 追上源 GTID 的上限）、
+`SOAK_DISK_SLACK_BYTES` / `SOAK_DISK_PEAK_SLACK`（默认各 4GiB，worker
+磁盘用量超出已采内容字节的余量）、
 `SOAK_VERDICT_PROFILE`（默认 `h1`，冒烟须显式设为 `smoke`）、
 `SOAK_WORK`（证据目录，默认 `tmp/soak`）、`SOAK_KEEP_UP=1`（跑完不拆栈）。
 `SOAK_CONTAINER_PREFIX` 默认为 `soak`；使用其他前缀时，Compose 项目固定
@@ -207,10 +210,23 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
 - `injection_plan`：逐项核对 `injection-plan.tsv` 的计划次数与实际成功记录；
   缺计划、计划错误或任何故障未打完时失败。H1 另要求完整故障类各至少三次；
   历史证据没有计划时不能判定完整。
-- `h1_policy` / `h1_evidence_scope`：H1 不允许放宽负载、快照、健康或轮转门槛；
-  延迟和保留期磁盘增长尚无独立检查，故 H1 明确失败。`smoke` 的结论和
-  `verdict.json` 会标注非 H1，即使冒烟测试通过也不能作为验收证据。
-  重跑判定器时保留原 `verdict.json`，新结论和各快照回放日志写入独立文件。
+- `h1_policy`：H1 不允许放宽负载、快照、健康、轮转、延迟或磁盘门槛；
+  `smoke` 的结论和 `verdict.json` 会标注非 H1，即使冒烟测试通过也不能
+  作为验收证据。重跑判定器时保留原 `verdict.json`，新结论和各快照
+  回放日志写入独立文件。
+- `source_latency_bounded`：采样器每 10 秒在 `lag.tsv` 记录当前源的
+  `gtid_executed` 与任务 durable checkpoint 的 `gtid_set`；判定器对每个
+  非故障窗口样本计算"源集被后续 checkpoint 覆盖"的追赶时间，超过
+  `SOAK_LATENCY_MAX_SEC`（默认 120s，H1 上限 300s）即失败。运行尾部不足
+  一个 bound 的未覆盖样本按删失处理不算失败；采样覆盖率要求与
+  `resource_bounded` 相同，缺失证据失败。这是独立测量，不使用产品自身的
+  `delay_seconds`。
+- `disk_growth_bounded`：`metrics.tsv` 的 `disk` 行记录每个 worker
+  `du -sb /data`；判定器要求采样覆盖与 `resource_bounded` 一致，且末段与
+  峰值都不超过判定器自身复制到的该 worker 内容字节 +
+  `SOAK_DISK_SLACK_BYTES`（默认 4GiB，H1 上限 8GiB）与峰值余量
+  `SOAK_DISK_PEAK_SLACK`（默认 4GiB）。超出即保留期解释不了的增长
+  （泄漏临时文件、重复段、失控 catalog/WAL），失败。
 - `injection_findings`：每次注入在 [start-60, end+grace] 内有期望 finding
   开启且在 end+grace 前关闭（或对应事件）；对象故障要求命中目标对象，
   主源切换要求 `SOURCE_SWITCHOVER` 事件，不能用普通 RUNNING 代替。
@@ -222,4 +238,4 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
 - `resource_bounded`：cp/w1/w2 的 goroutine、RSS 和 fd 逐项有效；
   根据 `run-window.tsv` 要求每节点至少 20 个样本、覆盖至少 80% 的十秒
   时段且首尾各在 30 秒内。任意峰值超 cap 或末分位显著增长则失败；
-  旧证据缺少运行窗口时不通过。磁盘 du 记录备查。
+  旧证据缺少运行窗口时不通过。磁盘 `du` 行由 `disk_growth_bounded` 判定。

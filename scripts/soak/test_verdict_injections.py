@@ -152,7 +152,7 @@ class InjectionVerdictTest(unittest.TestCase):
         self.assertFalse(check["ok"])
         self.assertIn("minio-throttle", check["detail"])
 
-    def test_unimplemented_h1_evidence_cannot_pass(self):
+    def test_missing_latency_and_disk_evidence_cannot_pass(self):
         with tempfile.TemporaryDirectory() as directory:
             spec = importlib.util.spec_from_file_location(
                 "soak_verdict", Path(__file__).with_name("verdict.py")
@@ -160,10 +160,12 @@ class InjectionVerdictTest(unittest.TestCase):
             module = importlib.util.module_from_spec(spec)
             with patch.object(sys, "argv", ["verdict.py", directory]):
                 spec.loader.exec_module(module)
-            module.PROFILE = "h1"
+            module.verify_disk_growth()
+            module.verify_source_latency()
             module.verify_acceptance_scope()
             checks = {check["name"]: check for check in module.checks}
-            self.assertFalse(checks["h1_evidence_scope"]["ok"])
+            self.assertFalse(checks["disk_growth_bounded"]["ok"])
+            self.assertFalse(checks["source_latency_bounded"]["ok"])
 
     def test_smoke_pass_is_explicitly_not_h1(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -181,6 +183,7 @@ class InjectionVerdictTest(unittest.TestCase):
                                 verify_replays=lambda *args: None,
                                 verify_injections=lambda: None, verify_health=lambda: None,
                                 verify_resources=lambda: None, verify_load_rotate=lambda: None,
+                                verify_disk_growth=lambda: None, verify_source_latency=lambda: None,
                                 verify_topology=lambda: True):
                 with self.assertRaises(SystemExit) as result:
                     module.main()
@@ -194,6 +197,7 @@ class InjectionVerdictTest(unittest.TestCase):
                                 verify_replays=lambda *args: None,
                                 verify_injections=lambda: None, verify_health=lambda: None,
                                 verify_resources=lambda: None, verify_load_rotate=lambda: None,
+                                verify_disk_growth=lambda: None, verify_source_latency=lambda: None,
                                 verify_topology=lambda: True):
                 with self.assertRaises(SystemExit):
                     module.main()
