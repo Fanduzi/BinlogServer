@@ -66,7 +66,7 @@ else:
                 "FAKE_KIND": ("WRONG_KIND" if finding == "wrong-kind" else
                               ("OBJECT_CORRUPT" if fault == "minio-tamper" else "I6_MISSING_OBJECT")),
                 "FAKE_SUBJECT": ("other#object" if finding == "wrong-subject" else
-                                 KEY.rsplit("/", 1)[-1] + "#object"),
+                                 KEY.rsplit("/", 1)[-1] + ("" if fault == "minio-tamper" else "#object")),
                 "FAKE_FINDING": "1" if finding else "0",
                 "FAKE_CONCURRENT": "1" if concurrent else "0",
                 "SOAK_WORK": str(root),

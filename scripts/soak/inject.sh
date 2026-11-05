@@ -213,8 +213,9 @@ wait_object_finding() {
   earliest=$(( now + dur ))
   while (( $(date +%s) <= deadline )); do
     body="$(curl -fsS "${AUTH[@]}" --max-time 10 "$API/api/findings?limit=500" 2>/dev/null)" || body=""
-    if jq -e --arg task "$TASK_ID" --arg kind "$kind" --arg subject "${obj##*/}#object" \
-      'any(.[]; (.task_id | tostring) == $task and .kind == $kind and .subject == $subject and .resolved_at == null)' \
+    if jq -e --arg task "$TASK_ID" --arg kind "$kind" --arg base "${obj##*/}" \
+      'any(.[]; (.task_id | tostring) == $task and .kind == $kind and
+        (.subject == $base or .subject == $base + "#object") and .resolved_at == null)' \
       <<<"$body" >/dev/null 2>&1; then
       observed=1
     fi

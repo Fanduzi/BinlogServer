@@ -137,7 +137,9 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
 - `minio-tamper` / `minio-delete` 作用于最新 sealed 对象（verify pass
   先哈希 recent 档，最老对象可能在等待窗口内轮不到）；先保存原对象，
   等待目标对象对应的 `OBJECT_CORRUPT` / `I6_MISSING_OBJECT` 打开后
-  恢复原字节；超时或中断不记录成功并尝试恢复。备份留在证据目录，检测到其他版本不覆盖。
+  恢复原字节；超时或中断不记录成功并尝试恢复。持久化 subject 形态
+  因 kind 而异（`OBJECT_CORRUPT` 存裸段名，缺失/尺寸类对象 finding
+  带 `#object` 后缀），等待谓词两种都接受。备份留在证据目录，检测到其他版本不覆盖。
   检查和恢复不是原子操作，必须独占测试桶；这些路径目前只有离线桩测试。
 - 对象存储是 `adobe/s3mock`（不校验签名）：对象枚举/下载/篡改/删除全部
   走宿主机 `$SOAK_S3_HTTP`（默认 `http://127.0.0.1:29001`）的无签名 HTTP，
