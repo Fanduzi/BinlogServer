@@ -191,7 +191,7 @@ services:
       BINLOG_SERVER_CLUSTER_LEASE_GRACE_SEC: "${SOAK_LEASE_GRACE_SEC:-20}"
       BINLOG_SERVER_HEALTH_REFUSAL_RETRY_CAP_SEC: "${SOAK_REFUSAL_CAP_SEC:-60}"
     volumes:
-      - w1-data:/data
+      - "${SOAK_W1_DATA_DIR:-w1-data}:/data"
       - ./config.yaml:/etc/binlog-server/config.yaml:ro
     ports:
       - "127.0.0.1:${SOAK_W1_HEALTH_PORT:-18081}:8081"
@@ -241,7 +241,7 @@ services:
       BINLOG_SERVER_CLUSTER_LEASE_GRACE_SEC: "${SOAK_LEASE_GRACE_SEC:-20}"
       BINLOG_SERVER_HEALTH_REFUSAL_RETRY_CAP_SEC: "${SOAK_REFUSAL_CAP_SEC:-60}"
     volumes:
-      - w2-data:/data
+      - "${SOAK_W2_DATA_DIR:-w2-data}:/data"
       - ./config.yaml:/etc/binlog-server/config.yaml:ro
     ports:
       - "127.0.0.1:${SOAK_W2_HEALTH_PORT:-18082}:8081"

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # input: soak duration, load, fault set, evidence directory, prefix, ports and optional internal forwarder
 # output: a soak evidence bundle or read-only preflight; full H1 runs only when a prepared clock VM
-#         (SOAK_VM_BASE/SOAK_VM_ARTIFACTS) exists; owned background jobs stop on exit; evidence loss
+#         (SOAK_VM_BASE/SOAK_VM_ARTIFACTS) exists and both worker data dirs are dedicated bounded
+#         filesystems (SOAK_W1_DATA_DIR/SOAK_W2_DATA_DIR mount points on distinct devices, required
+#         whenever diskfull is in the fault set); owned background jobs stop on exit; evidence loss
 #         interrupts the run
 # pos: orchestrator for ADR 0009 §6; load/inject/sample/rotate run concurrently, verdict.py scores at the end
 # note: if this file changes, update this header and scripts/soak/README.md.
@@ -110,6 +112,22 @@ if (( CLOCK_IN_SET )); then
 fi
 [[ "${SOAK_DISKFULL_ISOLATED:-0}" == "1" ]] || {
   echo "diskfull is in the fault set; configure isolated storage and set SOAK_DISKFULL_ISOLATED=1" >&2
+  exit 1
+}
+for key in SOAK_W1_DATA_DIR SOAK_W2_DATA_DIR; do
+  dir="${!key:-}"
+  [[ "$dir" == /* && -d "$dir" ]] || {
+    echo "diskfull requires $key as an absolute path to a dedicated bounded filesystem" >&2
+    exit 1
+  }
+done
+diskfull_dev1="$(df -P "$SOAK_W1_DATA_DIR" | awk 'NR==2 {print $1}')"
+diskfull_dev2="$(df -P "$SOAK_W2_DATA_DIR" | awk 'NR==2 {print $1}')"
+diskfull_root_dev="$(df -P / | awk 'NR==2 {print $1}')"
+[[ -n "$diskfull_dev1" && -n "$diskfull_dev2" && -n "$diskfull_root_dev" &&
+   "$diskfull_dev1" != "$diskfull_dev2" &&
+   "$diskfull_dev1" != "$diskfull_root_dev" && "$diskfull_dev2" != "$diskfull_root_dev" ]] || {
+  echo "diskfull data dirs must be mount points on dedicated filesystems distinct from each other and from /" >&2
   exit 1
 }
 

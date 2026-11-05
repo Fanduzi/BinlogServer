@@ -4,7 +4,9 @@ binlog_format = ROW
 gtid_mode = ON
 enforce_gtid_consistency = ON
 binlog_transaction_compression = OFF
-binlog_expire_logs_seconds = 172800
+# 4h bounds the soak binlog footprint (~7GiB at ~76GiB/day); fault stalls are
+# minute-scale, so this stays far above any replay lag the run can produce.
+binlog_expire_logs_seconds = 14400
 max_connections = 512
 wait_timeout = 120
 # Small segments keep the ≤5min rotation cadence cheap; the orchestrator

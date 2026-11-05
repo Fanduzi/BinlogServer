@@ -14,6 +14,29 @@ import time
 import unittest
 
 
+def _diskfull_stub(root):
+    (root / "w1data").mkdir(exist_ok=True)
+    (root / "w2data").mkdir(exist_ok=True)
+    (root / "bin").mkdir(exist_ok=True)
+    df = root / "bin" / "df"
+    df.write_text("""#!/bin/sh
+last=""
+for a in "$@"; do last="$a"; done
+case "$last" in
+  */w1data) dev=/dev/disk91 ;;
+  */w2data) dev=/dev/disk92 ;;
+  *) dev=/dev/disk3 ;;
+esac
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n'
+printf '%s 8388608 1024 8387584 1%% %s\\n' "$dev" "$last"
+""")
+    df.chmod(0o755)
+    return {
+        "SOAK_W1_DATA_DIR": str(root / "w1data"),
+        "SOAK_W2_DATA_DIR": str(root / "w2data"),
+    }
+
+
 class ShutdownTest(unittest.TestCase):
     def test_isolated_compose_config_must_match_names_and_ports(self):
         keys = ("SOAK_SRC_A_PORT", "SOAK_SRC_B_PORT", "SOAK_S3_PORT", "SOAK_PROXY_CTRL_PORT",
@@ -90,6 +113,7 @@ esac
                     "SOAK_FAULT_SET": "smoke", "SOAK_DISKFULL_ISOLATED": "1",
                     "SOAK_PREFLIGHT_ONLY": "1",
                 })
+                env.update(_diskfull_stub(root))
                 if mode.startswith("internal"):
                     env["SOAK_INTERNAL_FORWARD"] = "1"
                     env["SOAK_VERDICT_PROFILE"] = "h1" if mode == "internal_h1" else "smoke"
@@ -122,6 +146,7 @@ esac
                 "SOAK_WORK": str(root / "work"), "SOAK_PREFLIGHT_ONLY": "1",
                 "SOAK_FAULT_SET": "smoke", "SOAK_DISKFULL_ISOLATED": "1",
             })
+            env.update(_diskfull_stub(root))
             result = subprocess.run(["bash", str(script)], env=env,
                                     capture_output=True, text=True, timeout=5)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -147,6 +172,7 @@ esac
                 "SOAK_PROXY_OBJ_PORT": others[8], "SOAK_API_PORT": others[4],
                 "SOAK_W1_HEALTH_PORT": others[5], "SOAK_W2_HEALTH_PORT": others[6],
             })
+            env.update(_diskfull_stub(root))
             result = subprocess.run(["bash", str(script)], env=env,
                                     capture_output=True, text=True, timeout=5)
             self.assertNotEqual(result.returncode, 0)
@@ -186,6 +212,7 @@ esac
                     "SOAK_FAULT_SET": "smoke",
                     "SOAK_DISKFULL_ISOLATED": "1",
                 })
+                env.update(_diskfull_stub(root))
                 env.update(change)
                 result = subprocess.run(["bash", str(script)], env=env,
                                         capture_output=True, text=True, timeout=5)
@@ -227,6 +254,7 @@ esac
                     "SOAK_DISKFULL_ISOLATED": "1",
                     "SOAK_FAULT_SET": "smoke",
                 })
+                env.update(_diskfull_stub(root))
                 result = subprocess.run(
                     ["bash", str(script)], env=env, capture_output=True, text=True, timeout=5
                 )
@@ -282,6 +310,7 @@ esac
                     "SOAK_DISKFULL_ISOLATED": "1",
                     "FAKE_DOCKER_MARKER": str(root / "called"),
                 })
+                env.update(_diskfull_stub(root))
                 env.update(envvars)
                 result = subprocess.run(
                     ["bash", str(script)], env=env, capture_output=True, text=True, timeout=5
@@ -314,6 +343,7 @@ esac
                 "SOAK_VM_ARTIFACTS": str(root / "artifacts"),
                 "FAKE_DOCKER_MARKER": str(root / "called"),
             })
+            env.update(_diskfull_stub(root))
             result = subprocess.run(
                 ["bash", str(script)], env=env, capture_output=True, text=True, timeout=5
             )
@@ -442,6 +472,7 @@ chmod +x "$3"
                 "SOAK_FAULT_ROUNDS": "1",
                 "SOAK_DISKFULL_ISOLATED": "1",
             })
+            env.update(_diskfull_stub(tmp))
             log = (tmp / "runner.log").open("w+")
             proc = subprocess.Popen(
                 ["bash", str(script)],

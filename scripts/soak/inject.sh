@@ -634,12 +634,15 @@ case "$fault" in
     cex "$PREFIX-proxy" iptables -D INPUT -s "$ip" -j DROP || true
     record "META_UNREACHABLE,TASK_PERSIST_FAILED,HEALTH_STORE_UNAVAILABLE" ;;
   clock)
-    # ADR 0009 时钟: a ±5min guest clock jump on the task-owning worker inside
-    # a private no-NIC VM. clock_window.py forces a seal boundary on the live
-    # source, stops both compose workers so the expired-lease takeover lands on
-    # the VM deterministically (superseded zero-event open tail), verifies the
-    # probe and zero CRITICAL findings, then power-kills the VM and the compose
-    # workers reclaim — evidence under $SOAK_WORK/vmclock/.
+    # ADR 0009 时钟: a ±5min guest clock jump on a real running task inside a
+    # private no-NIC VM. clock_window.py boots the VM worker, creates a
+    # dedicated vm-clock-<run> task on the same proxy source with its own
+    # server_id (cross-host takeover of an un-uploaded open tail is honestly
+    # refused by SEGMENT_NOT_ON_WORKER, so the window never moves task 1),
+    # operator-stops task 1 and the compose workers so the claim lands on the
+    # VM deterministically, verifies the probe and zero CRITICAL findings,
+    # then power-kills the VM; the compose workers and task 1 are restarted
+    # afterwards — evidence under $SOAK_WORK/vmclock/.
     [[ -n "${SOAK_VM_BASE:-}" && -n "${SOAK_VM_ARTIFACTS:-}" && -n "${SOAK_RUN_ID:-}" ]] || {
       echo "clock requires SOAK_VM_BASE, SOAK_VM_ARTIFACTS and SOAK_RUN_ID" >&2; exit 3; }
     COMPOSE_FILE="$COMPOSE" python3 "$ROOT_DIR/scripts/soak/vmworker/clock_window.py"

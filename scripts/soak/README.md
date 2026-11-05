@@ -48,8 +48,11 @@ H1 仍 NOT MET，直到一次 ≥24h、≥500 TPS、含全部故障的孤立长�
 ## 接口
 
 ```bash
-# 完整 24h 验收跑（当前会拒绝，须先实现隔离时钟并配置隔离的 worker 数据卷）
-SOAK_DISKFULL_ISOLATED=1 bash scripts/soak/run-soak.sh
+# 完整 24h 验收跑（须配置隔离时钟 VM 与隔离的 worker 数据卷；示例见下）
+SOAK_DISKFULL_ISOLATED=1 \
+  SOAK_W1_DATA_DIR=/Volumes/soakdf-w1 SOAK_W2_DATA_DIR=/Volumes/soakdf-w2 \
+  SOAK_DISKFULL_MAX_KIB=8388608 \
+  bash scripts/soak/run-soak.sh
 
 # 冒烟验证机制本身（30 分钟，不作为生产验收证据；同样要求隔离数据卷）
 SOAK_DISKFULL_ISOLATED=1 SOAK_VERDICT_PROFILE=smoke \
@@ -76,6 +79,9 @@ SOAK_CONTAINER_PREFIX=isolated SOAK_WORK=/tmp/binlog-soak-isolated \
 `SOAK_DISK_SLACK_BYTES` / `SOAK_DISK_PEAK_SLACK`（默认各 4GiB，worker
 磁盘用量超出已采内容字节的余量）、
 `SOAK_VERDICT_PROFILE`（默认 `h1`，冒烟须显式设为 `smoke`）、
+`SOAK_W1_DATA_DIR` / `SOAK_W2_DATA_DIR`（worker `/data` 的独立有界文件系统
+挂载点，diskfull 在故障集时必填，须互不同设备且不同于根文件系统）、
+`SOAK_DISKFULL_MAX_KIB`（worker 数据盘容量上限，默认 1048576 KiB）、
 `SOAK_WORK`（证据目录，默认 `tmp/soak`）、`SOAK_KEEP_UP=1`（跑完不拆栈）。
 `SOAK_CONTAINER_PREFIX` 默认为 `soak`；使用其他前缀时，Compose 项目固定
 为 `binlog-<前缀>`，须显式设置互不相同且未被占用的 `SOAK_SRC_A_PORT`、
@@ -161,7 +167,11 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
   purge 态。切代理后期望防护拒绝（`SOURCE_SWITCHOVER` 事件 + 终态
   FAILED），随后切回活源、resync 并对任务 `/start`——拒绝后的安全
   恢复路径使长跑继续。
-- `diskfull` 必须先为每个 worker 的 `/data` 配置有容量上限的隔离文件系统，
+- `diskfull` 必须先为每个 worker 的 `/data` 配置有容量上限的隔离文件系统：
+  `SOAK_W1_DATA_DIR`/`SOAK_W2_DATA_DIR` 各指向一个独立挂载的有界文件系统
+  （macOS 上可用 sparse dmg，bind 挂载经 virtiofs 呈现独立设备号与限额；
+  未设置时回退 named volume，仅适用于非 diskfull 的故障集）。预检要求
+  两路径为绝对路径且位于互不相同、也不同于根文件系统的设备上，
   确认底层存储有足够余量后显式设置 `SOAK_DISKFULL_ISOLATED=1`。注入前还须
   检查实际文件系统总容量不超过 `SOAK_DISKFULL_MAX_KIB`（默认 1048576 KiB）；
   较大限额须明确配置并先独立核实底层空间和隔离。仅配置 Docker 写层 size

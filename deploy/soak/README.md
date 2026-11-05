@@ -13,7 +13,7 @@
 | `proxy.Dockerfile` | 代理镜像：python + iproute2/iptables/curl（netem/断连/重指需要） |
 | `proxy.py` | TCP 转发 + `/point` 控制 API：重指上游、`cut=1` 断活连接、`/status` 查当前指向；上游连接仅建连限时 10s，建连后解除超时（binlog dump 空闲 >10s 不得被掐断） |
 | `config.yaml` | cp/w1/w2 共用配置：meta DSN、对象端点 `proxy:29000`（无 scheme、`use_ssl:false`）、API auth |
-| `src-a.cnf` / `src-b.cnf` | 源库 GTID+ROW+binlog 参数；src-b 开 `log_replica_updates` |
+| `src-a.cnf` / `src-b.cnf` | 源库 GTID+ROW+binlog 参数；src-b 开 `log_replica_updates`；`binlog_expire_logs_seconds=14400` 限定 binlog 占用 ~4h 窗口 |
 | `meta.cnf` | 元数据库参数（`MYSQL_DATABASE=soak_meta`） |
 
 ## 接口
