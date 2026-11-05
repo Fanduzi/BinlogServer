@@ -153,7 +153,7 @@ project="$(jq -er '.name | select(type == "string" and length > 0)' <<<"$compose
 if [[ "$SOAK_CONTAINER_PREFIX" != "soak" ]]; then
   jq -e --arg prefix "$SOAK_CONTAINER_PREFIX" '
     .services as $services |
-    (["src-a", "src-b", "meta", "s3mock", "http503", "proxy", "cp", "w1", "w2", "restore"] |
+    (["src-a", "src-b", "meta", "s3mock", "http503", "proxy", "proxy-meta", "cp", "w1", "w2", "restore"] |
       all(.[]; $services[.].container_name == ($prefix + "-" + .))) and
     ($services.w1.environment.BINLOG_SERVER_CLUSTER_WORKER_ID == ($prefix + "-w1")) and
     ($services.w2.environment.BINLOG_SERVER_CLUSTER_WORKER_ID == ($prefix + "-w2"))
@@ -181,7 +181,7 @@ if [[ "$SOAK_CONTAINER_PREFIX" != "soak" ]]; then
                                   .host_ip == "127.0.0.1" and .protocol == "tcp")] | length == 1;
     bound("src-a"; 3306; $a) and bound("src-b"; 3306; $b) and bound("s3mock"; 9090; $s3) and
     bound("proxy"; 9999; $ctrl) and bound("proxy"; 23306; $src) and
-    bound("proxy"; 23316; $meta) and bound("proxy"; 29000; $obj) and
+    bound("proxy-meta"; 23316; $meta) and bound("proxy"; 29000; $obj) and
     bound("cp"; 8080; $api) and
     bound("w1"; 8081; $w1) and bound("w2"; 8081; $w2) and
     ([$s[].ports[]? | select(.host_ip != "127.0.0.1")] | length == 0)
@@ -338,7 +338,7 @@ if [[ "$FORWARD_INTERNAL" == "1" ]]; then
   log "internal forwarder ready"
 fi
 log "phase0: compose up (infra)"
-dc up -d --build --wait src-a src-b meta s3mock proxy http503 restore
+dc up -d --build --wait src-a src-b meta s3mock proxy proxy-meta http503 restore
 curl -fsS -X PUT "$S3_HTTP/binlog-soak" >/dev/null 2>&1 || true # create if absent; s3mock ignores auth
 curl -fsS "$S3_HTTP/binlog-soak?list-type=2" >/dev/null || { log "s3mock bucket probe failed"; exit 1; }
 curl -fsS "$SOAK_PROXY_CTRL/status" | tee "$SOAK_WORK/proxy-status.json"

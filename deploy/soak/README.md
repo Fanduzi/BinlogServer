@@ -2,24 +2,27 @@
 
 `scripts/soak/run-soak.sh` 的 compose 拓扑：GTID 双源、meta 库、s3mock
 对象存储、可重指 TCP 代理、控制面 + 两 worker、独立 restore 实例。
-所有源/meta/对象流量都先过代理容器，故障注入才有单一控制点。
+所有源/对象流量过 soak-proxy、meta 流量过专用 soak-proxy-meta，
+故障注入才有各腿的单一控制点；分开承载是因为 bulk 腿在追赶积压时会
+把单进程 proxy 的 GIL 打满，meta 控制面写入随之饿死。
 
 ## 成员
 
 | 文件 | 角色 |
 |---|---|
-| `docker-compose.yml` | 唯一拓扑定义：src-a/src-b（GTID 双源）、meta、s3mock、http503、proxy、cp、w1、w2、restore |
+| `docker-compose.yml` | 唯一拓扑定义：src-a/src-b（GTID 双源）、meta、s3mock、http503、proxy、proxy-meta、cp、w1、w2、restore |
 | `Dockerfile` | binlog-server/migrate 一体化镜像（builder 默认 `golang:1.26-bookworm`，跟随 go.mod） |
 | `proxy.Dockerfile` | 代理镜像：python + iproute2/iptables/curl（netem/断连/重指需要） |
-| `proxy.py` | TCP 转发 + `/point` 控制 API：重指上游、`cut=1` 断活连接、`/status` 查当前指向；上游连接仅建连限时 10s，建连后解除超时（binlog dump 空闲 >10s 不得被掐断） |
+| `proxy.py` | TCP 转发 + `/point` 控制 API：重指上游、`cut=1` 断活连接、`/status` 查当前指向；`PROXY_LINKS` env 限定本进程服务的腿（proxy 跑 `source,minio`，proxy-meta 跑 `meta`）；上游连接仅建连限时 10s，建连后解除超时（binlog dump 空闲 >10s 不得被掐断） |
 | `config.yaml` | cp/w1/w2 共用配置：meta DSN、对象端点 `proxy:29000`（无 scheme、`use_ssl:false`）、API auth |
 | `src-a.cnf` / `src-b.cnf` | 源库 GTID+ROW+binlog 参数；src-b 开 `log_replica_updates`；`binlog_expire_logs_seconds=14400` 限定 binlog 占用 ~4h 窗口 |
 | `meta.cnf` | 元数据库参数（`MYSQL_DATABASE=soak_meta`） |
 
 ## 接口
 
-- 代理对外端口：源 `23306`（宿主 `SOAK_PROXY_SRC_PORT`）、meta `23316`、
-  对象 `29000`；控制 API `SOAK_PROXY_CTRL`（默认 `http://127.0.0.1:29999`）。
+- 代理对外端口：源 `23306`（宿主 `SOAK_PROXY_SRC_PORT`）、meta `23316`
+  （宿主 `SOAK_PROXY_META_PORT`，发布在 proxy-meta 上）、对象 `29000`；
+  控制 API `SOAK_PROXY_CTRL`（默认 `http://127.0.0.1:29999`）。
 - `/point` 在锁内检查 `if=<原目标>` 和 `if_owner=<原注入令牌>`；新目标
   可附 `owner=<注入令牌>`，普通切换清除令牌。不匹配时返回 409。
   `/capabilities` 声明条件和所有者保护，旧代理不能用于 503 注入。

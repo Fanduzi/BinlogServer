@@ -1,8 +1,11 @@
 # Soak topology for ADR 0009 §6 (H1): GTID source pair behind a repointable
-# TCP proxy, meta MySQL behind the same proxy, MinIO behind it too, one
-# control-plane and two workers running the image built from this checkout.
-# The proxy owns every link the servers use, so netem/cut/half-open faults
-# and source switchovers all live in one container.
+# TCP proxy, MinIO behind it too, one control-plane and two workers running
+# the image built from this checkout. The meta leg runs on a dedicated
+# proxy-meta container (same proxy.py, PROXY_LINKS=meta) so the single-GIL
+# bulk forwarder cannot starve control-plane MySQL writes when catch-up
+# binlog traffic saturates it.
+# The proxy containers own every link the servers use, so netem/cut/half-open
+# faults and source switchovers all live on their interfaces.
 name: binlog-soak
 
 services:
@@ -99,11 +102,32 @@ services:
       - NET_ADMIN
     environment:
       PROXY_BIND: 0.0.0.0
+      PROXY_LINKS: "source,minio"
     ports:
       - "127.0.0.1:${SOAK_PROXY_CTRL_PORT:-29999}:9999"
       - "127.0.0.1:${SOAK_PROXY_SRC_PORT:-33316}:23306"
-      - "127.0.0.1:${SOAK_PROXY_META_PORT:-33326}:23316"
       - "127.0.0.1:${SOAK_PROXY_OBJ_PORT:-29002}:29000"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9999/status"]
+      interval: 3s
+      timeout: 2s
+      retries: 40
+
+  # dedicated forwarder for the meta leg: bulk traffic lives on `proxy`, this
+  # process keeps control-plane MySQL latency stable under binlog catch-up
+  # bursts. meta-cut applies iptables here; PROXY_LINKS=meta serves only 23316.
+  proxy-meta:
+    build:
+      context: .
+      dockerfile: proxy.Dockerfile
+    container_name: ${SOAK_CONTAINER_PREFIX:-soak}-proxy-meta
+    cap_add:
+      - NET_ADMIN
+    environment:
+      PROXY_BIND: 0.0.0.0
+      PROXY_LINKS: "meta"
+    ports:
+      - "127.0.0.1:${SOAK_PROXY_META_PORT:-33326}:23316"
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9999/status"]
       interval: 3s
@@ -123,13 +147,15 @@ services:
         condition: service_healthy
       proxy:
         condition: service_healthy
+      proxy-meta:
+        condition: service_healthy
     environment:
       BINLOG_SERVER_MODE: cluster
       BINLOG_SERVER_CLUSTER_ROLE: control-plane
       BINLOG_SERVER_LISTEN_ADDR: "0.0.0.0:8080"
       BINLOG_SERVER_API_AUTH_ENABLED: "true"
       BINLOG_SERVER_API_AUTH_BEARER_TOKEN: soak-token
-      BINLOG_SERVER_META_DSN: "root:root@tcp(proxy:23316)/soak_meta?parseTime=true"
+      BINLOG_SERVER_META_DSN: "root:root@tcp(proxy-meta:23316)/soak_meta?parseTime=true"
       BINLOG_SERVER_DATA_DIR: /data
       BINLOG_SERVER_HEALTH_SWEEP_INTERVAL_SEC: "${SOAK_SWEEP_SEC:-10}"
       BINLOG_SERVER_VERIFY_EVERY_SEC: "${SOAK_VERIFY_SEC:-300}"
@@ -164,6 +190,8 @@ services:
         condition: service_started
       proxy:
         condition: service_healthy
+      proxy-meta:
+        condition: service_healthy
     environment:
       BINLOG_SERVER_MODE: cluster
       BINLOG_SERVER_CLUSTER_ROLE: worker
@@ -172,7 +200,7 @@ services:
       BINLOG_SERVER_LISTEN_ADDR: "0.0.0.0:8080"
       BINLOG_SERVER_API_AUTH_ENABLED: "true"
       BINLOG_SERVER_API_AUTH_BEARER_TOKEN: soak-token
-      BINLOG_SERVER_META_DSN: "root:root@tcp(proxy:23316)/soak_meta?parseTime=true"
+      BINLOG_SERVER_META_DSN: "root:root@tcp(proxy-meta:23316)/soak_meta?parseTime=true"
       BINLOG_SERVER_DATA_DIR: /data
       BINLOG_SERVER_UPLOAD_ENDPOINT: "proxy:29000"
       BINLOG_SERVER_UPLOAD_BUCKET: binlog-soak
@@ -214,6 +242,8 @@ services:
         condition: service_started
       proxy:
         condition: service_healthy
+      proxy-meta:
+        condition: service_healthy
     environment:
       BINLOG_SERVER_MODE: cluster
       BINLOG_SERVER_CLUSTER_ROLE: worker
@@ -222,7 +252,7 @@ services:
       BINLOG_SERVER_LISTEN_ADDR: "0.0.0.0:8080"
       BINLOG_SERVER_API_AUTH_ENABLED: "true"
       BINLOG_SERVER_API_AUTH_BEARER_TOKEN: soak-token
-      BINLOG_SERVER_META_DSN: "root:root@tcp(proxy:23316)/soak_meta?parseTime=true"
+      BINLOG_SERVER_META_DSN: "root:root@tcp(proxy-meta:23316)/soak_meta?parseTime=true"
       BINLOG_SERVER_DATA_DIR: /data
       BINLOG_SERVER_UPLOAD_ENDPOINT: "proxy:29000"
       BINLOG_SERVER_UPLOAD_BUCKET: binlog-soak

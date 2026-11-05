@@ -50,13 +50,13 @@ class ShutdownTest(unittest.TestCase):
         finally:
             for sock in sockets:
                 sock.close()
-        names = ("src-a", "src-b", "meta", "s3mock", "http503", "proxy", "cp", "w1", "w2", "restore")
+        names = ("src-a", "src-b", "meta", "s3mock", "http503", "proxy", "proxy-meta", "cp", "w1", "w2", "restore")
         services = {name: {"container_name": "isolated-" + name} for name in names}
         for worker in ("w1", "w2"):
             services[worker]["environment"] = {"BINLOG_SERVER_CLUSTER_WORKER_ID": "isolated-" + worker}
         for name, target, key in (
             ("src-a", 3306, keys[0]), ("src-b", 3306, keys[1]), ("s3mock", 9090, keys[2]),
-            ("proxy", 9999, keys[3]), ("proxy", 23306, keys[4]), ("proxy", 23316, keys[5]),
+            ("proxy", 9999, keys[3]), ("proxy", 23306, keys[4]), ("proxy-meta", 23316, keys[5]),
             ("proxy", 29000, keys[6]), ("cp", 8080, keys[7]),
             ("w1", 8081, keys[8]), ("w2", 8081, keys[9]),
         ):

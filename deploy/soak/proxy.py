@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-# input: control API on :9999 (GET /point with optional target/owner conditions, /status, /capabilities)
+# input: control API on :9999 (GET /point with optional target/owner conditions, /status, /capabilities), PROXY_LINKS env subsetting which legs this process serves
 # output: TCP forwarding 23306->src-a|src-b:3306, 23316->meta:3306, 29000->minio|http503; repoint switches new connections, cut=1 also resets live ones
-# pos: the single link every soak server path crosses; netem/cut/half-open faults are applied to its eth0 with tc/iptables by scripts/soak/inject.sh
+# pos: the link every soak server path crosses; netem/cut/half-open faults are applied to its eth0 with tc/iptables by scripts/soak/inject.sh; the compose stack splits the meta leg into a dedicated proxy-meta container so bulk binlog/object traffic cannot starve control-plane writes under the GIL
 # note: if this file changes, update this header and scripts/soak/README.md.
 import json
+import os
 import re
 import socket
 import threading
@@ -16,6 +17,9 @@ LINKS = {
     "meta": {"port": 23316, "targets": {"meta": ("meta", 3306), "gone": ("127.0.0.1", 1)}},
     "minio": {"port": 29000, "targets": {"minio": ("s3mock", 9090), "http503": ("http503", 9000), "gone": ("127.0.0.1", 1)}},
 }
+_only = os.environ.get("PROXY_LINKS", "").strip()
+if _only:
+    LINKS = {n: LINKS[n] for n in _only.split(",") if n in LINKS}
 STATE = {name: next(iter(link["targets"])) for name, link in LINKS.items()}
 OWNER = {name: None for name in LINKS}
 LIVE = {name: set() for name in LINKS}

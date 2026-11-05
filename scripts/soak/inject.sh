@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # input: inject <fault> <duration_s>, scoped endpoints, owner API, disk isolation opt-in and capacity limit
-# output: fault applied then reverted and one injections.tsv row; disk-full requires verified low space plus verified reclamation (best-effort truncate, unlink, reclaim poll with privileged cache flush); unverified faults fail closed
+# output: fault applied then reverted and one injections.tsv row; disk-full requires verified low space plus verified reclamation (best-effort truncate, unlink, reclaim poll with privileged cache flush); unverified faults fail closed; meta-side network faults land on the dedicated proxy-meta forwarder, bulk legs on proxy
 # pos: fault-injection layer for scripts/soak/run-soak.sh; every injector logs the finding kinds the verdict should see
 # note: if this file changes, update this header and scripts/soak/README.md.
 set -euo pipefail
@@ -265,9 +265,11 @@ record() { # expect_kinds_csv
 
 START_TS="$(date +%s)"
 # A mid-inject failure must not leak a partial fault into the next window:
-# reset the proxy's netem/iptables state before reporting the error.
+# reset the proxy's netem/iptables state before reporting the error. The
+# meta leg lives on its own forwarder (meta-cut iptables land there).
 restore_proxy() {
   docker exec "$PREFIX-proxy" sh -c 'tc qdisc del dev eth0 root 2>/dev/null; iptables -F 2>/dev/null' || true
+  docker exec "$PREFIX-proxy-meta" sh -c 'iptables -F 2>/dev/null' || true
 }
 trap 'rc=$?; restore_proxy; echo "[inject] $fault failed mid-way (rc=$rc)" >&2; exit $rc' ERR
 
@@ -659,12 +661,14 @@ case "$fault" in
     cex "$PREFIX-meta" mysql -uroot -proot -e "SET GLOBAL super_read_only=OFF; SET GLOBAL read_only=OFF;"
     record "TASK_PERSIST_FAILED,METADATA_WRITE_BLOCKED,FINDINGS_PERSIST_FAILED,EVENT_PERSIST_FAILED,META_UNREACHABLE,HEALTH_STALE,EVT:TASK_RUNNER_ERROR" ;;
   meta-cut)
+    # meta traffic rides the dedicated proxy-meta forwarder — the DROP rules
+    # belong on its eth0, not the bulk proxy's
     ip="$(target_ip "$PREFIX-meta")"
-    cex "$PREFIX-proxy" iptables -A OUTPUT -d "$ip" -j DROP
-    cex "$PREFIX-proxy" iptables -A INPUT -s "$ip" -j DROP
+    cex "$PREFIX-proxy-meta" iptables -A OUTPUT -d "$ip" -j DROP
+    cex "$PREFIX-proxy-meta" iptables -A INPUT -s "$ip" -j DROP
     sleep "$dur"
-    cex "$PREFIX-proxy" iptables -D OUTPUT -d "$ip" -j DROP || true
-    cex "$PREFIX-proxy" iptables -D INPUT -s "$ip" -j DROP || true
+    cex "$PREFIX-proxy-meta" iptables -D OUTPUT -d "$ip" -j DROP || true
+    cex "$PREFIX-proxy-meta" iptables -D INPUT -s "$ip" -j DROP || true
     record "META_UNREACHABLE,TASK_PERSIST_FAILED,HEALTH_STORE_UNAVAILABLE" ;;
   clock)
     # ADR 0009 时钟: a ±5min guest clock jump on a real running task inside a

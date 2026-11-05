@@ -43,7 +43,8 @@ H1 仍 NOT MET，直到一次 ≥24h、≥500 TPS、含全部故障的孤立长�
 | `test_verdict_replays.py` | 离线回放回归：快照证据不完整、有损回放或无有效 GTID/checksum 时失败 |
 
 配套：`deploy/soak/`（compose 拓扑：src-a/src-b GTID 源、meta、s3mock
-对象存储、可重指 TCP 代理 soak-proxy、cp、w1、w2、独立 restore 实例）。
+对象存储、可重指 TCP 代理 soak-proxy 承载源/对象腿、专用 soak-proxy-meta
+承载 meta 腿、cp、w1、w2、独立 restore 实例）。
 
 ## 接口
 
@@ -95,8 +96,8 @@ virtiofs 有界盘时建议设置，否则这些幻影占用会随运行时长�
 `SOAK_SRC_B_PORT`、`SOAK_S3_PORT`、`SOAK_PROXY_CTRL_PORT`、
 `SOAK_PROXY_SRC_PORT`、`SOAK_PROXY_META_PORT`、`SOAK_PROXY_OBJ_PORT`、
 `SOAK_API_PORT`、`SOAK_W1_HEALTH_PORT` 和 `SOAK_W2_HEALTH_PORT`。
-后两者是 proxy 服务的 metadata/object 支路发布端口，供时钟 VM worker 经
-vsock 桥直连 `proxy` 主机名。控制 API、代理、对象存储、负载和 worker 指标
+后两者是 metadata/object 支路发布端口（meta 发布在 proxy-meta 容器上），
+供时钟 VM worker 经 vsock 桥直连 `proxy` 主机名。控制 API、代理、对象存储、负载和 worker 指标
 只能连接这些本机端口；配置不一致时在启动前拒绝。
 `SOAK_INTERNAL_FORWARD=1` 仅用于 `SOAK_VERDICT_PROFILE=smoke` 的隔离项目：
 Compose 必须只含项目独有的 internal 网络且不能发布任何端口；编排器启动
@@ -138,7 +139,10 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
 - `deploy/soak/docker-compose.yml`：唯一拓扑定义；worker 健康口 8081 含
   `/metrics`（go_goroutines/process_*，H1 资源证据源）。
 - `deploy/soak/proxy.py`：soak-proxy 容器内 TCP 转发+`/point` 重指 API；
-  所有源/meta/对象流量唯一通道，netem/iptables 故障都打在它的 eth0。
+  源/对象腿走它，netem/iptables 故障打在它的 eth0。meta 腿单独走
+  soak-proxy-meta（同一 proxy.py，`PROXY_LINKS=meta`)——worker/cp 的
+  META_DSN 指向它；追赶积压时 bulk 腿的 GIL 饱和不会饿死控制面 MySQL
+  写入。meta-cut 的 iptables 打在 proxy-meta 的 eth0。
 - `netem`、`netcut`、`halfopen` 从代理读取当前源并在注入记录中保存目标；
   切到 B 后不会继续只扰动 A，代理目标未知时直接失败。
 - `minio-tamper` / `minio-delete` 作用于最新 sealed 对象（verify pass
