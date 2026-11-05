@@ -82,6 +82,11 @@ SOAK_CONTAINER_PREFIX=isolated SOAK_WORK=/tmp/binlog-soak-isolated \
 `SOAK_W1_DATA_DIR` / `SOAK_W2_DATA_DIR`（worker `/data` 的独立有界文件系统
 挂载点，diskfull 在故障集时必填，须互不同设备且不同于根文件系统）、
 `SOAK_DISKFULL_MAX_KIB`（worker 数据盘容量上限，默认 1048576 KiB）、
+`SOAK_CACHE_FLUSH_SEC`（可选；每隔该秒数在特权容器中执行一次
+`sync; echo 3 > /proc/sys/vm/drop_caches`，让 virtiofs 释放钉在
+guest 已删文件上的宿主机 fd 与块——worker `/data` 挂在 sparse dmg 等
+virtiofs 有界盘时建议设置，否则这些幻影占用会随运行时长累积；
+原生文件系统与 named volume 不需要）、
 `SOAK_WORK`（证据目录，默认 `tmp/soak`）、`SOAK_KEEP_UP=1`（跑完不拆栈）。
 `SOAK_CONTAINER_PREFIX` 默认为 `soak`；使用其他前缀时，Compose 项目固定
 为 `binlog-<前缀>`，须显式设置互不相同且未被占用的 `SOAK_SRC_A_PORT`、
@@ -185,9 +190,22 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
   通过后用 `fallocate` 瞬时占满 owner `/data`（留 ~4MiB），dd 兜底；
   临时填充文件由本次注入创建，填充在只挂载同一 `/data` 的独立、无网络
   容器中执行；失败或中断时先停止并核对该容器，再清理文件，不重启 worker。
+  负载持续写入时填充常先撞到 ENOSPC 而以非零码退出——这是预期终态，
+  助手退出码不裁决成败，填充后 df 低剩余空间检查才是裁决。
   不能共享的直接 tmpfs、无法确认助手容器或挂载时拒绝填充或保留文件并报错。
   注入必须达到预期低剩余空间，清理必须观察到至少一半文件占用空间被回收；
-  仅 unlink 成功而空间未释放时不记录成功。
+  仅 unlink 成功而空间未释放时不记录成功。注意 macOS 上 virtiofs
+  （Virtualization.framework）会为 guest 打开过的文件持有宿主机 fd，
+  guest 内 unlink 只删名字、fd 与块被钉住直到 guest 驱逐该 inode；
+  因此清理先 `truncate -s 0` 再 `rm`：截断在宿主文件系统上即刻归还
+  extents、不留可钉住的块，空文件随后 unlink 安全。回收按 df 轮询验证；
+  轮询不通过时再以特权容器执行一次
+  `sync; echo 3 > /proc/sys/vm/drop_caches`（触发 FUSE forget、释放 fd
+  与块）兜底，最终仍不回收才判失败。原生 Linux 文件系统 unlink 即回收，
+  不会执行该特权调用。同一钉住效应也适用于 worker 正常删除的文件：
+  有删除发生的环境里，卷内空间可能比 du 所见更满，且需要 guest 侧 inode
+  驱逐才归还；拆卸或回收 dmg 前若空间未释放，同样先做一次特权
+  drop_caches。
   集群下证据是
   runner error 事件 + LEASE_DEGRADED/接管链。
 - `clock`（需 `SOAK_VM_BASE` + `SOAK_VM_ARTIFACTS` + `SOAK_RUN_ID`）：不在容器

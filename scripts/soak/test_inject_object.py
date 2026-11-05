@@ -96,7 +96,7 @@ else:
                         os.killpg(proc.pid, signal.SIGKILL)
                         proc.communicate()
             else:
-                result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=10)
+                result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=20)
             records = root / "injections.tsv"
             return (result, store.read_bytes() if store.exists() else None,
                     records.read_text() if records.exists() else "",

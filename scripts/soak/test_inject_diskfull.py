@@ -60,10 +60,12 @@ case "$*" in
   "wait "*)
     case "$FAKE_DEV_MODE" in fill-blocks|identity-changed|stop-fails) exec sleep 60 ;; esac
     echo false > "$FAKE_HELPER_STATE"
-    [ "$FAKE_DEV_MODE" != fill-fails ] && echo 0 || echo 1 ;;
+    [ "$FAKE_DEV_MODE" != enospc-fill ] && echo 0 || echo 1 ;;
+  "run --rm --privileged "*) echo removed > "$FAKE_FILL_STATE" ;;
   "stop -t 5 "*) [ "$FAKE_DEV_MODE" != stop-fails ] || exit 1; echo false > "$FAKE_HELPER_STATE" ;;
   "start "*) echo true > "$FAKE_HELPER_STATE"; echo filled > "$FAKE_FILL_STATE" ;;
-  *"rm -f -- /data/.soak-fill.ABC123") echo removed > "$FAKE_FILL_STATE" ;;
+  *"truncate -s 0"*) [ "$FAKE_DEV_MODE" = flush-reclaims ] || echo removed > "$FAKE_FILL_STATE" ;;
+  *"rm -f -- /data/.soak-fill.ABC123") : ;;
   *"df -Pk /data"*)
     if [ "$FAKE_DEV_MODE" = df-fails ]; then
       printf 'Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/fake 20000 1000 19000 5%% /data\\n'
@@ -115,7 +117,7 @@ esac
                         self.assertLess(time.monotonic(), deadline, "fill did not start")
                         time.sleep(0.01)
                     proc.send_signal(signal.SIGTERM)
-                    stdout, stderr = proc.communicate(timeout=5)
+                    stdout, stderr = proc.communicate(timeout=10)
                     done = True
                     result = subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
                 finally:
@@ -126,7 +128,7 @@ esac
                             pass
                         proc.communicate()
             else:
-                result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=5)
+                result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=30)
             commands = log.read_text() if log.exists() else ""
             records = root / "injections.tsv"
             result.records = records.read_text() if records.exists() else ""
@@ -181,12 +183,24 @@ esac
         self.assertIn("fallocate", commands)
         self.assertIn("mktemp /data/.soak-fill.XXXXXX", commands)
         self.assertIn("rm -f -- /data/.soak-fill.ABC123", commands)
+        self.assertNotIn("run --rm --privileged", commands)
 
-    def test_failed_fill_removes_only_the_created_file(self):
-        result, commands = self.run_injection("fill-fails", "1")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("mktemp /data/.soak-fill.XXXXXX", commands)
+    def test_enospc_terminated_fill_is_recorded(self):
+        # The fill dd commonly ends on ENOSPC because the workload keeps
+        # consuming space; a nonzero helper exit only matters when the
+        # filesystem did not actually fill, which the df check below arbiters.
+        result, commands = self.run_injection("enospc-fill", "1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(result.records, "")
         self.assertIn("rm -f -- /data/.soak-fill.ABC123", commands)
+
+    def test_pinned_space_is_reclaimed_after_cache_flush(self):
+        # virtiofs pins host fds on guest-unlinked files until the guest
+        # evicts the inode; the privileged drop_caches helper must release it.
+        result, commands = self.run_injection("flush-reclaims", "1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("run --rm --privileged", commands)
+        self.assertNotEqual(result.records, "")
 
     def test_interrupted_fill_removes_only_the_created_file(self):
         result, commands = self.run_injection("isolated", "1", interrupt=True)

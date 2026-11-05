@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # input: inject <fault> <duration_s>, scoped endpoints, owner API, disk isolation opt-in and capacity limit
-# output: fault applied then reverted and one injections.tsv row; disk-full requires verified space reclamation; unverified faults fail closed
+# output: fault applied then reverted and one injections.tsv row; disk-full requires verified low space plus verified reclamation (truncate-first, cache flush fallback); unverified faults fail closed
 # pos: fault-injection layer for scripts/soak/run-soak.sh; every injector logs the finding kinds the verdict should see
 # note: if this file changes, update this header and scripts/soak/README.md.
 set -euo pipefail
@@ -133,19 +133,30 @@ diskfull_stop_helper() {
 }
 
 diskfull_release_fill() {
-  local blocks before after
+  local blocks before after attempt
   [[ -n "${diskfull_path:-}" ]] || return 0
   blocks="$(cex "$diskfull_id" stat -c '%b' "$diskfull_path")" || return 1
   before="$(cex "$diskfull_id" df -Pk /data | awk 'NR==2 {print $4}')" || return 1
   [[ "$blocks" =~ ^[0-9]+$ && "$before" =~ ^[0-9]+$ ]] || return 1
+  # Truncate before unlinking: a truncate frees the extents on the host
+  # filesystem immediately, while a bare unlink through virtiofs can leave
+  # host-side fds pinning the space until the guest evicts the inode.
+  cex "$diskfull_id" sh -c "truncate -s 0 -- '$diskfull_path' && sync" || return 1
   cex "$diskfull_id" rm -f -- "$diskfull_path" || return 1
   diskfull_path=""
-  after="$(cex "$diskfull_id" df -Pk /data | awk 'NR==2 {print $4}')" || return 1
-  [[ "$after" =~ ^[0-9]+$ ]] || return 1
-  if (( blocks >= 4 && after < before + blocks / 4 )); then
-    echo "diskfull fill file was unlinked but its space was not reclaimed" >&2
-    return 1
-  fi
+  for attempt in 1 2 3; do
+    after="$(cex "$diskfull_id" df -Pk /data | awk 'NR==2 {print $4}')" || return 1
+    [[ "$after" =~ ^[0-9]+$ ]] || return 1
+    (( blocks < 4 || after >= before + blocks / 4 )) && return 0
+    # virtiofs (Virtualization.framework) may still pin space on guest-unlinked
+    # files until the guest evicts the inode; a privileged cache flush issues
+    # the FUSE forget that frees them. Native filesystems reclaim before this.
+    (( attempt == 2 )) && docker run --rm --privileged --entrypoint sh \
+      "$diskfull_image" -c 'sync; echo 3 > /proc/sys/vm/drop_caches' >/dev/null 2>&1 || true
+    sleep 2
+  done
+  echo "diskfull fill file was unlinked but its space was not reclaimed" >&2
+  return 1
 }
 
 diskfull_cleanup() {
@@ -427,8 +438,13 @@ case "$fault" in
     docker start "$diskfull_helper_id" >/dev/null
     diskfull_exit="$(mktemp "$WORK/diskfill-exit.XXXXXX")"
     docker wait "$diskfull_helper_id" >"$diskfull_exit" &
-    wait "$!"
-    [[ "$(cat "$diskfull_exit")" == "0" ]] || { echo "diskfull helper failed" >&2; exit 1; }
+    wait "$!" || true
+    diskfull_rc="$(cat "$diskfull_exit")"
+    [[ "$diskfull_rc" =~ ^[0-9]+$ ]] || { echo "diskfull helper result is unreadable" >&2; exit 1; }
+    # The workload keeps consuming /data while the helper fills it, so the dd
+    # commonly terminates on ENOSPC before finishing its count; the df check
+    # below is the arbiter of whether the filesystem actually filled.
+    (( diskfull_rc == 0 )) || echo "diskfull helper exited rc=$diskfull_rc; verifying fill via df" >&2
     diskfull_low="$(cex "$diskfull_id" df -Pk /data | awk 'NR==2 {print $4}')"
     diskfull_blocks="$(cex "$diskfull_id" stat -c '%b' "$diskfull_path")"
     [[ "$diskfull_low" =~ ^[0-9]+$ && "$diskfull_blocks" =~ ^[0-9]+$ ]] &&

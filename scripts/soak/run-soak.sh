@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# input: soak duration, load, fault set, evidence directory, prefix, ports and optional internal forwarder
+# input: soak duration, load, fault set, evidence directory, prefix, ports, optional internal forwarder and an optional periodic guest cache flush (SOAK_CACHE_FLUSH_SEC)
 # output: a soak evidence bundle or read-only preflight; full H1 runs only when a prepared clock VM
 #         (SOAK_VM_BASE/SOAK_VM_ARTIFACTS) exists and both worker data dirs are dedicated bounded
 #         filesystems (SOAK_W1_DATA_DIR/SOAK_W2_DATA_DIR mount points on distinct devices, required
@@ -250,10 +250,10 @@ cleanup() {
   fi
   for pid in $(jobs -pr); do
     case "$pid" in
-      "${LOAD_PID:-}"|"${SAMPLE_PID:-}"|"${ROT_PID:-}"|"${INJECT_PID:-}"|"${FORWARD_PID:-}"|"${EVIDENCE_WATCH_PID:-}"|"${PAUSE_PID:-}"|"${VERDICT_PID:-}") kill "$pid" 2>/dev/null || true ;;
+      "${LOAD_PID:-}"|"${SAMPLE_PID:-}"|"${ROT_PID:-}"|"${INJECT_PID:-}"|"${FORWARD_PID:-}"|"${EVIDENCE_WATCH_PID:-}"|"${PAUSE_PID:-}"|"${VERDICT_PID:-}"|"${FLUSH_PID:-}") kill "$pid" 2>/dev/null || true ;;
     esac
   done
-  for pid in "${LOAD_PID:-}" "${SAMPLE_PID:-}" "${ROT_PID:-}" "${INJECT_PID:-}" "${FORWARD_PID:-}" "${EVIDENCE_WATCH_PID:-}" "${PAUSE_PID:-}" "${VERDICT_PID:-}"; do
+  for pid in "${LOAD_PID:-}" "${SAMPLE_PID:-}" "${ROT_PID:-}" "${INJECT_PID:-}" "${FORWARD_PID:-}" "${EVIDENCE_WATCH_PID:-}" "${PAUSE_PID:-}" "${VERDICT_PID:-}" "${FLUSH_PID:-}"; do
     [[ -z "$pid" ]] || wait "$pid" 2>/dev/null || true
   done
   if [[ "${VERDICT_TOKEN:-}" =~ ^[0-9a-f]{32}$ ]]; then
@@ -488,6 +488,23 @@ SAMPLE_PID=$!
   done
 ) &
 ROT_PID=$!
+
+# optional: periodically flush the guest page/inode caches so virtiofs releases
+# the host-side fds it pins on guest-deleted files; without this, worker disks
+# backed by sparse dmgs fill with phantom usage over a long run. Off by
+# default; native filesystems and named volumes do not need it.
+FLUSH_IMAGE="$(docker inspect -f '{{.Image}}' "$SOAK_CONTAINER_PREFIX-w1" 2>/dev/null || true)"
+if [[ "${SOAK_CACHE_FLUSH_SEC:-0}" =~ ^[1-9][0-9]*$ && "$FLUSH_IMAGE" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+  (
+    while (( $(ts) < END_TS )); do
+      sleep "$SOAK_CACHE_FLUSH_SEC"
+      docker run --rm --privileged --entrypoint sh "$FLUSH_IMAGE" \
+        -c 'sync; echo 3 > /proc/sys/vm/drop_caches' >/dev/null 2>&1 || true
+    done
+  ) &
+  FLUSH_PID=$!
+  log "virtiofs cache flusher pid=$FLUSH_PID every ${SOAK_CACHE_FLUSH_SEC}s"
+fi
 log "background load_pid=$LOAD_PID sampler_pid=$SAMPLE_PID rotation_pid=$ROT_PID"
 
 ORCHESTRATOR_PID=$$
