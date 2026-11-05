@@ -4,3 +4,8 @@ binlog_format = ROW
 gtid_mode = ON
 enforce_gtid_consistency = ON
 max_connections = 100
+# soak meta is disposable control-plane state, not evidence data: trading the
+# last second of committed writes on a crash for lock-hold windows that starve
+# every 2s control-plane writer (h1run6 wedged on fsync-bound commits).
+innodb_flush_log_at_trx_commit = 2
+sync_binlog = 0
