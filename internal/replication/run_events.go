@@ -47,6 +47,11 @@ func (l *runLoop) reportProgress(at time.Time) {
 // for TASK_NO_PROGRESS (design 0009 §24.9).
 func (l *runLoop) onHeartbeat(sourceEventAt time.Time) error {
 	if !l.txn.inTxn {
+		// An idle source is the moment to make held commits durable: fsync
+		// first, then write the checkpoint covering them.
+		if err := l.seg.syncCheckpoint(); err != nil {
+			return err
+		}
 		if err := l.seg.flushCheckpoint(); err != nil {
 			return err
 		}

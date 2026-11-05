@@ -670,6 +670,9 @@ func (r *MySQLRunner) run(ctx context.Context, task tasks.Task, onReady func()) 
 		pos:       plan.start.Pos,
 		startPos:  plan.start.Pos,
 		createdAt: time.Now(),
+		// Semi-sync ACKs marked events when the handler returns: their bytes
+		// must be durable first, so this segment keeps per-event fsync.
+		semiSync: task.Source.SemiSync,
 	}
 	l.seg = seg
 	base := r.writerOpener

@@ -1,6 +1,6 @@
 // Package replication provides module-level functionality for replication.
 // input: the run's writer opener, the source session (disk names, resume GTID), the executed GTID set, the checkpoint and catalog stores
-// output: the open segment of a run: its file, writer, cursor and catalog row; an append that flushes every event but writes the checkpoint and the OPEN row only at a transaction boundary, batched by checkpointBatchWindow (a held commit is written by the next commit past the window, a heartbeat, a rotate, a seal, or the run exit; #391); a mid-file format description held until the first copied event; a seal for a source switch; and the rotate that seals (or discards, or releases as covered by an UPLOADED epoch) the old file, records the next-file checkpoint and opens the next file under HoldChain when a chain gate is set, then uploads outside that lock (#441); every append and checkpoint flush first passes the run's write fence (ADR 0009 P2-6b, #417); ENOENT from stat of this epoch's .open.eN after the lease moved is a handoff, not a failed checkpoint (#457)
+// output: the open segment of a run: its file, writer, cursor and catalog row; an append whose fsync is grouped at the commit batch window for async tasks (mid-transaction bytes stay in the page cache; a held commit is flushed by the next commit past the window, a heartbeat, a rotate, a seal, or the run close — the store checkpoint never claims unfsynced bytes) while semi-sync tasks keep per-event fsync for their ACK contract; the checkpoint and the OPEN row still write only at a transaction boundary, batched by checkpointBatchWindow (#391); a mid-file format description held until the first copied event; a seal for a source switch; and the rotate that seals (or discards, or releases as covered by an UPLOADED epoch) the old file, records the next-file checkpoint and opens the next file under HoldChain when a chain gate is set, then uploads outside that lock (#441); every append and checkpoint flush first passes the run's write fence (ADR 0009 P2-6b, #417); ENOENT from stat of this epoch's .open.eN after the lease moved is a handoff, not a failed checkpoint (#457)
 // pos: phase 3 of MySQLRunner.run (ADR 0008): segment append, rotate and seal
 // note: if this file changes, update this header and module README.md.
 package replication
@@ -50,6 +50,13 @@ type openSegment struct {
 	// batch window. It is never ahead of the flushed bytes.
 	unsaved     *binlog.Checkpoint
 	lastSavedAt time.Time
+	// pendingCommit marks a commit the batch window held without an fsync;
+	// the next syncCheckpoint turns it into the checkpoint the store lacks.
+	pendingCommit bool
+	// semiSync keeps per-event fsync: the source ACKs marked events as soon
+	// as the synchronous handler returns, so every copied event must be
+	// durable first. Async runs group fsync at the commit batch window.
+	semiSync bool
 }
 
 // checkpointBatchWindow bounds checkpoint writes on a busy source: a commit
@@ -69,12 +76,15 @@ func (s *openSegment) openAt(name string, pos uint32) error {
 func (s *openSegment) close() {
 	// A commit the batch window held is written before the run lets go,
 	// on a context the run's cancel does not end. It is a flushed
-	// boundary, so it is never ahead of the file.
-	if s.file != nil && s.unsaved != nil {
+	// boundary, so it is never ahead of the file. The fsync comes first:
+	// the held bytes must be durable before close drops the descriptor.
+	if s.file != nil {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), 5*time.Second)
 		runCtx := s.ctx
 		s.ctx = ctx
-		if err := s.flushCheckpoint(); err != nil {
+		if err := s.syncCheckpoint(); err != nil {
+			log.Printf("held bytes not synced task=%s file=%s err=%v", s.task.ID, s.name, err)
+		} else if err := s.flushCheckpoint(); err != nil {
 			log.Printf("held checkpoint not written task=%s file=%s pos=%d err=%v", s.task.ID, s.unsaved.File, s.unsaved.Pos, err)
 		}
 		s.ctx = runCtx
@@ -100,24 +110,53 @@ func (s *openSegment) appendAndPersist(raw []byte, next binlog.Checkpoint, commi
 	if err := s.writer.Append(raw, next); err != nil {
 		return err
 	}
-	// 只有 writer flush 成功后才推进 checkpoint：
-	// “已推进 checkpoint” 在语义上等价于“数据已安全落盘”。
-	if err := s.writer.FlushAndCheckpoint(); err != nil {
-		return err
+	// Fsync is amortized for async runs: a commit inside the batch window
+	// stays in the page cache and the next past-window commit, heartbeat,
+	// rotate, seal, or run close flushes it. The store checkpoint only ever
+	// covers fsynced bytes, so a lost page cache just makes reconcile read
+	// back a shorter tail — it is never claimed. Semi-sync tasks keep the
+	// per-event fsync their ACK contract needs.
+	syncNow := s.semiSync || (commit && (checkpointBatchWindow <= 0 || s.lastSavedAt.IsZero() || time.Since(s.lastSavedAt) >= checkpointBatchWindow))
+	if syncNow {
+		if err := s.writer.FlushAndCheckpoint(); err != nil {
+			return err
+		}
 	}
-
-	checkpoint := s.writer.CurrentCheckpoint()
-	s.pos = checkpoint.Pos
+	// The stream cursor tracks appended bytes, synced or not: a later event
+	// must never be treated as already stored because an fsync is pending.
+	s.pos = next.Pos
 	if !commit {
-		// Inside a transaction: keep the last saved checkpoint, which is
-		// behind these bytes. The open-tail reconcile reads them back.
 		return nil
 	}
+	if !syncNow {
+		s.pendingCommit = true
+		return nil
+	}
+	checkpoint := s.writer.CurrentCheckpoint()
 	s.unsaved = &checkpoint
-	if checkpointBatchWindow > 0 && !s.lastSavedAt.IsZero() && time.Since(s.lastSavedAt) < checkpointBatchWindow {
+	s.pendingCommit = false
+	if s.semiSync && checkpointBatchWindow > 0 && !s.lastSavedAt.IsZero() && time.Since(s.lastSavedAt) < checkpointBatchWindow {
 		return nil
 	}
 	return s.flushCheckpoint()
+}
+
+// syncCheckpoint fsyncs the held bytes and, when a commit was held by the
+// batch window, holds the committed checkpoint for the next store write.
+// Every catalog claim is preceded by it.
+func (s *openSegment) syncCheckpoint() error {
+	if s.writer == nil {
+		return nil
+	}
+	if err := s.writer.FlushAndCheckpoint(); err != nil {
+		return err
+	}
+	if s.pendingCommit {
+		checkpoint := s.writer.CurrentCheckpoint()
+		s.unsaved = &checkpoint
+		s.pendingCommit = false
+	}
+	return nil
 }
 
 // flushCheckpoint writes the held boundary checkpoint and the OPEN row.
@@ -198,7 +237,11 @@ func (s *openSegment) seal(owner string) error {
 		return nil
 	}
 	// The last commit held by the batch window was in the store before
-	// per-event writes stopped (#391); keep it there before sealing.
+	// per-event writes stopped (#391); keep it there before sealing. The
+	// fsync must come first: a sealed row claims durable bytes.
+	if err := s.syncCheckpoint(); err != nil {
+		return err
+	}
 	if err := s.flushCheckpoint(); err != nil {
 		return err
 	}
@@ -224,6 +267,9 @@ func (s *openSegment) rotate(logPos uint32, raw []byte, nextFile string, nextPos
 	// 不属于源文件，留下后 DurableCursor 会丢掉整段的续传位点。
 	sealPos := s.pos
 	if artificial {
+		if err := s.syncCheckpoint(); err != nil {
+			return err
+		}
 		if err := s.flushCheckpoint(); err != nil {
 			return err
 		}
