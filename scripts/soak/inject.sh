@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # input: inject <fault> <duration_s>, scoped endpoints, owner API, disk isolation opt-in and capacity limit
-# output: fault applied then reverted and one injections.tsv row; disk-full requires verified low space plus verified reclamation (truncate-first, cache flush fallback); unverified faults fail closed
+# output: fault applied then reverted and one injections.tsv row; disk-full requires verified low space plus verified reclamation (best-effort truncate, unlink, reclaim poll with privileged cache flush); unverified faults fail closed
 # pos: fault-injection layer for scripts/soak/run-soak.sh; every injector logs the finding kinds the verdict should see
 # note: if this file changes, update this header and scripts/soak/README.md.
 set -euo pipefail
@@ -138,21 +138,23 @@ diskfull_release_fill() {
   blocks="$(cex "$diskfull_id" stat -c '%b' "$diskfull_path")" || return 1
   before="$(cex "$diskfull_id" df -Pk /data | awk 'NR==2 {print $4}')" || return 1
   [[ "$blocks" =~ ^[0-9]+$ && "$before" =~ ^[0-9]+$ ]] || return 1
-  # Truncate before unlinking: a truncate frees the extents on the host
-  # filesystem immediately, while a bare unlink through virtiofs can leave
-  # host-side fds pinning the space until the guest evicts the inode.
-  cex "$diskfull_id" sh -c "truncate -s 0 -- '$diskfull_path' && sync" || return 1
-  cex "$diskfull_id" rm -f -- "$diskfull_path" || return 1
+  # Truncate first when there is headroom: it frees the extents on the host
+  # filesystem immediately and leaves no blocks for a host fd to pin. On a
+  # truly full filesystem the truncate itself gets ENOSPC, so it is best
+  # effort only; the unlink still works (it needs no data blocks) and the
+  # reclaim poll below decides.
+  cex "$diskfull_id" sh -c "truncate -s 0 -- $diskfull_path 2>/dev/null; rm -f -- $diskfull_path" || return 1
   diskfull_path=""
   for attempt in 1 2 3; do
     after="$(cex "$diskfull_id" df -Pk /data | awk 'NR==2 {print $4}')" || return 1
     [[ "$after" =~ ^[0-9]+$ ]] || return 1
     (( blocks < 4 || after >= before + blocks / 4 )) && return 0
-    # virtiofs (Virtualization.framework) may still pin space on guest-unlinked
+    (( attempt == 3 )) && break
+    # virtiofs (Virtualization.framework) pins host fds on guest-unlinked
     # files until the guest evicts the inode; a privileged cache flush issues
     # the FUSE forget that frees them. Native filesystems reclaim before this.
-    (( attempt == 2 )) && docker run --rm --privileged --entrypoint sh \
-      "$diskfull_image" -c 'sync; echo 3 > /proc/sys/vm/drop_caches' >/dev/null 2>&1 || true
+    docker run --rm --privileged --entrypoint sh "$diskfull_image" \
+      -c 'sync; echo 3 > /proc/sys/vm/drop_caches' >/dev/null 2>&1 || true
     sleep 2
   done
   echo "diskfull fill file was unlinked but its space was not reclaimed" >&2
@@ -416,7 +418,10 @@ case "$fault" in
       (( diskfull_capacity <= diskfull_max_kib && avail <= diskfull_capacity )) || {
       echo "diskfull filesystem capacity is invalid or exceeds the configured limit" >&2; exit 1
     }
-    leave=$(( 4 * 1024 ))
+    # verified-full slack: APFS bottoms out near ~32MiB reserved even at
+    # ENOSPC, so "filled" must tolerate a floor well above a few MiB; 64MiB
+    # still leaves the workload only tens of seconds of runway.
+    leave=$(( 64 * 1024 ))
     (( avail > leave + 1024 )) || { echo "not enough space to fill" >&2; exit 1; }
     diskfull_path="$(cex "$diskfull_id" mktemp /data/.soak-fill.XXXXXX)"
     [[ "$diskfull_path" =~ ^/data/\.soak-fill\.[[:alnum:]]{6}$ ]] || {
@@ -445,7 +450,16 @@ case "$fault" in
     # commonly terminates on ENOSPC before finishing its count; the df check
     # below is the arbiter of whether the filesystem actually filled.
     (( diskfull_rc == 0 )) || echo "diskfull helper exited rc=$diskfull_rc; verifying fill via df" >&2
-    diskfull_low="$(cex "$diskfull_id" df -Pk /data | awk 'NR==2 {print $4}')"
+    # statfs through virtiofs can lag the fill by a few seconds; poll briefly
+    # and take the lowest observed avail before judging the fill incomplete.
+    diskfull_low=""
+    for diskfull_poll in 1 2 3; do
+      diskfull_read="$(cex "$diskfull_id" df -Pk /data | awk 'NR==2 {print $4}')"
+      [[ "$diskfull_read" =~ ^[0-9]+$ ]] || { echo "cannot read post-fill space" >&2; exit 1; }
+      [[ -z "$diskfull_low" || "$diskfull_read" -lt "$diskfull_low" ]] && diskfull_low="$diskfull_read"
+      (( diskfull_low <= leave + 1024 )) && break
+      sleep 2
+    done
     diskfull_blocks="$(cex "$diskfull_id" stat -c '%b' "$diskfull_path")"
     [[ "$diskfull_low" =~ ^[0-9]+$ && "$diskfull_blocks" =~ ^[0-9]+$ ]] &&
       (( diskfull_low <= leave + 1024 && diskfull_blocks / 2 >= (avail - leave) / 2 )) || {

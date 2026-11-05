@@ -187,22 +187,26 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
   不证明限额生效。还须
   验证 owner 与另一个 worker、控制面、源库、meta、restore 和对象存储的设备号
   均不同；设备号不同本身不能证明底层空间独立。检查失败时拒绝注入，不计成功。
-  通过后用 `fallocate` 瞬时占满 owner `/data`（留 ~4MiB），dd 兜底；
+  通过后用 `fallocate` 瞬时占满 owner `/data`（目标留 ~64MiB），dd 兜底；
+  注意 APFS 即便在 ENOSPC 时也保留 ~32MiB 显示剩余，故"已填满"的判定
+  阈值必须明显高于几个 MiB，64MiB 余量仍只给负载数十秒的写入窗口。
   临时填充文件由本次注入创建，填充在只挂载同一 `/data` 的独立、无网络
   容器中执行；失败或中断时先停止并核对该容器，再清理文件，不重启 worker。
   负载持续写入时填充常先撞到 ENOSPC 而以非零码退出——这是预期终态，
-  助手退出码不裁决成败，填充后 df 低剩余空间检查才是裁决。
+  助手退出码不裁决成败，填充后 df 低剩余空间检查才是裁决；virtiofs 的
+  statfs 可能滞后数秒，填充后按短暂轮询取最低观测值判定。
   不能共享的直接 tmpfs、无法确认助手容器或挂载时拒绝填充或保留文件并报错。
   注入必须达到预期低剩余空间，清理必须观察到至少一半文件占用空间被回收；
   仅 unlink 成功而空间未释放时不记录成功。注意 macOS 上 virtiofs
   （Virtualization.framework）会为 guest 打开过的文件持有宿主机 fd，
   guest 内 unlink 只删名字、fd 与块被钉住直到 guest 驱逐该 inode；
-  因此清理先 `truncate -s 0` 再 `rm`：截断在宿主文件系统上即刻归还
-  extents、不留可钉住的块，空文件随后 unlink 安全。回收按 df 轮询验证；
-  轮询不通过时再以特权容器执行一次
+  且真·满盘上 `truncate` 自身也会 ENOSPC（需要元数据块），unlink 反而
+  可用。因此清理为"尽力截断 + unlink + df 轮询"：先尝试 `truncate -s 0`
+  （有余量时在宿主文件系统上即刻归还 extents、不留可钉住的块），随后
+  `rm` 删名，再按 df 轮询验证回收；每次轮询不通过即以特权容器执行
   `sync; echo 3 > /proc/sys/vm/drop_caches`（触发 FUSE forget、释放 fd
-  与块）兜底，最终仍不回收才判失败。原生 Linux 文件系统 unlink 即回收，
-  不会执行该特权调用。同一钉住效应也适用于 worker 正常删除的文件：
+  与块）后复测，最终仍不回收才判失败。原生 Linux 文件系统 unlink 即回收，
+  首个轮询即通过、不会执行该特权调用。同一钉住效应也适用于 worker 正常删除的文件：
   有删除发生的环境里，卷内空间可能比 du 所见更满，且需要 guest 侧 inode
   驱逐才归还；拆卸或回收 dmg 前若空间未释放，同样先做一次特权
   drop_caches。

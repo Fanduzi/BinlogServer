@@ -46,7 +46,7 @@ case "$*" in
   *"mktemp /data/.soak-fill.XXXXXX") echo /data/.soak-fill.ABC123 ;;
   *"stat -c %b /data/.soak-fill.ABC123")
     [ "$FAKE_DEV_MODE" != stat-fails ] || exit 1
-    echo 20000 ;;
+    echo 308000000 ;;
   *"stat -c %d"*)
     case "$FAKE_DEV_MODE" in
       shared) echo 10 ;;
@@ -68,18 +68,18 @@ case "$*" in
   *"rm -f -- /data/.soak-fill.ABC123") : ;;
   *"df -Pk /data"*)
     if [ "$FAKE_DEV_MODE" = df-fails ]; then
-      printf 'Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/fake 20000 1000 19000 5%% /data\\n'
+      printf 'Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/fake 167567320 7567256 160000064 5%% /data\\n'
       exit 1
     elif [ "$FAKE_DEV_MODE" = oversized ]; then
       printf 'Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/fake 2000000 1000 1999000 1%% /data\\n'
     elif [ "$FAKE_DEV_MODE" = bad-capacity ]; then
-      printf 'Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/fake unknown 1000 19000 5%% /data\\n'
+      printf 'Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/fake unknown 7567256 160000064 5%% /data\\n'
     elif [ "$FAKE_DEV_MODE" = no-fill ]; then
-      printf 'Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/fake 20000 1000 19000 5%% /data\\n'
+      printf 'Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/fake 167567320 7567256 160000064 5%% /data\\n'
     elif [ -f "$FAKE_FILL_STATE" ] && { [ "$(cat "$FAKE_FILL_STATE")" = filled ] || [ "$FAKE_DEV_MODE" = no-reclaim ]; }; then
-      printf 'Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/fake 20000 15904 4096 80%% /data\\n'
+      printf 'Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/fake 167567320 167534440 32880 100%% /data\\n'
     else
-      printf 'Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/fake 20000 1000 19000 5%% /data\\n'
+      printf 'Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/fake 167567320 7567256 160000064 5%% /data\\n'
     fi ;;
 esac
 """)
@@ -102,6 +102,8 @@ esac
             })
             if max_kib is not None:
                 env["SOAK_DISKFULL_MAX_KIB"] = max_kib
+            else:
+                env["SOAK_DISKFULL_MAX_KIB"] = "170000000"
             log = root / "docker.log"
             command = ["bash", str(Path(__file__).with_name("inject.sh")), "diskfull",
                        "30" if interrupt else "0"]
@@ -158,14 +160,14 @@ esac
     def test_oversized_or_unverifiable_capacity_is_not_filled(self):
         for mode in ("oversized", "bad-capacity", "df-fails"):
             with self.subTest(mode=mode):
-                result, commands = self.run_injection(mode, "1")
+                result, commands = self.run_injection(mode, "1", max_kib="1048576")
                 self.assertNotEqual(result.returncode, 0)
                 self.assertNotIn("mktemp /data/.soak-fill", commands)
                 self.assertNotIn("fallocate", commands)
                 self.assertEqual(result.records, "")
 
     def test_configured_capacity_limit_is_enforced(self):
-        for limit, succeeds in (("30000", True), ("10000", False), ("0", False), ("bad", False)):
+        for limit, succeeds in (("170000000", True), ("160000000", False), ("0", False), ("bad", False)):
             with self.subTest(limit=limit):
                 result, commands = self.run_injection("isolated", "1", max_kib=limit)
                 self.assertEqual(result.returncode == 0, succeeds, result.stderr)
