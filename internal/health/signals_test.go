@@ -103,6 +103,22 @@ func TestP24_ProbeClosesARarelySucceedingSignal(t *testing.T) {
 	}
 }
 
+func TestP24_ProbeClosesASignalStillFailingInTheBook(t *testing.T) {
+	r := DefaultRegistry()
+	key := Key{TaskID: "1", Kind: UploadRecordFailed, Subject: "mysql-bin.000004"}
+	open := []Finding{{TaskID: "1", Kind: UploadRecordFailed, Subject: key.Subject, Severity: Critical,
+		Detail: "upload result (UPLOAD_FAILED) not written to the binlog catalog"}}
+	f := sigFacts(runningTask(), map[SignalKey]SignalState{
+		{Kind: UploadRecordFailed, Subject: key.Subject}: {FailureSeq: 2, Detail: open[0].Detail},
+	})
+	// The row is already UPLOADED, so the retry never sends a success: only
+	// the probe can close this row (S8). It must win over the book's failure.
+	f.Probes = map[Key]bool{key: true}
+	if ts, _ := r.Reconcile(open, f); len(ts) != 1 || ts[0].Op != OpClose {
+		t.Fatalf("probe must close a signal still failing in the book: %+v", ts)
+	}
+}
+
 func TestP24_StaleOpenSignalIsShownAsInfo(t *testing.T) {
 	r := DefaultRegistry()
 	key := Key{TaskID: "1", Kind: RetentionRecordFailed, Subject: "mysql-bin.000001"}

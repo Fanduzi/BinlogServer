@@ -90,7 +90,10 @@ func signalDerive(kind Kind) func(f *Facts) []Instance {
 		var out []Instance
 		seen := map[string]bool{}
 		for k, st := range f.Signals {
-			if k.Kind == kind && failing(st) {
+			// A probe that disproves the reported condition (the row is
+			// already UPLOADED) clears a failure this book still counts:
+			// no success can ever arrive for it (S8).
+			if k.Kind == kind && failing(st) && !f.Probes[Key{TaskID: f.TaskID, Kind: kind, Subject: k.Subject}] {
 				out = append(out, Instance{Key: Key{Subject: k.Subject}, Detail: st.Detail, FactAt: st.FactAt})
 				seen[k.Subject] = true
 			}
