@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # input: inject <fault> <duration_s>, scoped endpoints, owner API, disk isolation opt-in and capacity limit
-# output: fault applied then reverted and one injections.tsv row; disk-full requires verified low space plus verified reclamation (best-effort truncate, unlink, reclaim poll with privileged cache flush); unverified faults fail closed; meta-side network faults land on the dedicated proxy-meta forwarder, bulk legs on proxy
+# output: fault applied then reverted and one injections.tsv row; disk-full requires verified low space plus verified reclamation (best-effort truncate, unlink, reclaim poll with privileged cache flush); unverified faults fail closed; source-switch cuts wait for a checkpoint-covered marker and repoint at the recorded chain tail; meta-side network faults land on the dedicated proxy-meta forwarder, bulk legs on proxy
 # pos: fault-injection layer for scripts/soak/run-soak.sh; every injector logs the finding kinds the verdict should see
 # note: if this file changes, update this header and scripts/soak/README.md.
 set -euo pipefail
@@ -57,6 +57,63 @@ resync_replica() { # resync_replica <stale-side> <live-side>: replicate stale fr
     "CREATE USER IF NOT EXISTS 'repl'@'%' IDENTIFIED BY 'replpass'; GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO 'repl'@'%';" || true
   cex "$PREFIX-src-$stale" mysql -uroot -proot -e \
     "STOP REPLICA; CHANGE REPLICATION SOURCE TO SOURCE_HOST='src-$cur',SOURCE_USER='repl',SOURCE_PASSWORD='replpass',SOURCE_AUTO_POSITION=1,GET_SOURCE_PUBLIC_KEY=1; START REPLICA;" || true
+}
+uuid_of() { # uuid_of <a|b>: @@server_uuid of that source, lower-cased
+  cex "$PREFIX-src-$1" mysql -uroot -proot -Nse "SELECT @@GLOBAL.SERVER_UUID" 2>/dev/null |
+    tr -d ' \r\n' | tr 'A-F' 'a-f'
+}
+gtid_max() { # gtid_max <gtid_set> <uuid>: largest gno recorded for uuid
+  printf '%s' "$1" | tr ',' '\n' | grep -i "^$2:" | tail -1 |
+    sed "s/^$2://" | tr ':' '\n' | tail -1 | grep -o '[0-9]*$'
+}
+checkpoint_covers() { # checkpoint_covers <uuid> <gno>: task checkpoint gtid_set reaches uuid:gno
+  local body max
+  body="$(curl -fsS "${AUTH[@]}" --max-time 5 "$API/api/tasks/$TASK_ID/checkpoint" 2>/dev/null)" || return 1
+  max="$(gtid_max "$(printf '%s' "$body" | jq -r '.gtid_set // empty' 2>/dev/null)" "$1")"
+  [[ "$max" =~ ^[0-9]+$ && "$max" -ge "$2" ]]
+}
+chain_tail() { # last identity the task recorded; workers keep it under /data/<task>
+  local tail
+  for w in "$PREFIX-w1" "$PREFIX-w2"; do
+    tail="$(docker exec "$w" sh -c "tail -1 /data/$TASK_ID/.source-chain 2>/dev/null" 2>/dev/null | tr -d ' \r\n')"
+    [[ -n "$tail" ]] && { printf '%s' "$tail" | tr 'A-F' 'a-f'; return 0; }
+  done
+  return 1
+}
+cut_guard() { # cut_guard <live-side>: commit a marker on the live source and
+              # wait until the task's durable checkpoint covers it, so the
+              # coverage probe on the promoted side must refuse at the cut —
+              # keeping the chain tail on the live side and the recovery real
+  local cur="$1" uuid gno covered=0
+  uuid="$(uuid_of "$cur")"
+  [[ "$uuid" =~ ^[0-9a-f-]+$ ]] || { echo "cannot read src-$cur uuid" >&2; return 1; }
+  cex "$PREFIX-src-$cur" mysql -uroot -proot -e \
+    "INSERT INTO soak.t(v,u) VALUES ('switch-guard-marker',1),('switch-guard-marker',2);" || return 1
+  gno="$(gtid_max "$(cex "$PREFIX-src-$cur" mysql -uroot -proot -Nse \
+      'SELECT @@GLOBAL.GTID_EXECUTED' 2>/dev/null | tr -d ' \r\n')" "$uuid")"
+  [[ "$gno" =~ ^[0-9]+$ ]] || { echo "cannot read src-$cur GTID tip" >&2; return 1; }
+  for _ in $(seq 1 60); do
+    checkpoint_covers "$uuid" "$gno" && { covered=1; break; }
+    sleep 2
+  done
+  [[ "$covered" == "1" ]] || {
+    echo "task checkpoint never covered the switch marker; refusing to cut" >&2; return 1; }
+}
+repoint_chain_tail() { # repoint_chain_tail <cur> <stale>: a task resumes only
+                       # on the identity that wrote its last chain entry — a
+                       # refused cut leaves the tail on <cur>, an accepted
+                       # continue moves it to <stale>; repointing at the
+                       # pre-fault live side after a continue probes coverage
+                       # the other source cannot have and fails permanently
+  local cur="$1" stale="$2" tail_uuid stale_uuid
+  tail_uuid="$(chain_tail || true)"
+  stale_uuid="$(uuid_of "$stale")"
+  if [[ -n "$stale_uuid" && "$tail_uuid" == "$stale_uuid" ]]; then
+    resync_replica "$stale" "$cur" || true
+    return 0   # the promoted side is the new primary; the proxy already points there
+  fi
+  curl -fsS "$PROXY_CTRL/point?name=source&to=$cur&cut=1" || true
+  resync_replica "$stale" "$cur" || true
 }
 unlock_source() { # end only the FTWRL session identified by this injection
   local source="$1" lid="$2" query="$3" found
@@ -602,13 +659,14 @@ case "$fault" in
     stale="b"; [[ "$cur" == "b" ]] && stale="a"
     cex "$PREFIX-src-$stale" mysql -uroot -proot -e "STOP REPLICA;" || true
     sleep 3
-    cex "$PREFIX-src-$cur" mysql -uroot -proot -e "INSERT INTO soak.t(v,u) VALUES ('stale-switch-marker',1),('stale-switch-marker',2);"
+    # a cut before the checkpoint owns a live-side marker lets the stale side
+    # pass the coverage probe (it replicates everything the backup has) — the
+    # task then continues onto the stale side, moves the chain tail there,
+    # and no repoint can ever bring it back. Wait for coverage first.
+    cut_guard "$cur"
     curl -fsS "$PROXY_CTRL/point?name=source&to=$stale&cut=1"
     sleep "$dur"
-    curl -fsS "$PROXY_CTRL/point?name=source&to=$cur&cut=1" || true
-    resync_replica "$stale" "$cur" || true
-    # documented recovery: repoint to the live source and restart — the task
-    # resumes from its checkpoint, which the live source does cover
+    repoint_chain_tail "$cur" "$stale"
     curl -fsS "${AUTH[@]}" -X POST "$API/api/tasks/$TASK_ID/start" >/dev/null 2>&1 || true
     record "STORAGE_INCONSISTENT,STREAM_REGRESSION,TASK_FAILED,SOURCE_UNREACHABLE,DUMP_STALLED" ;;
   switchover-purged)
@@ -629,6 +687,11 @@ case "$fault" in
       sleep 1
     done
     [[ "$covered" == "1" ]] || { echo "src-$stale never caught up to src-$cur; refusing purged cut" >&2; exit 1; }
+    # freeze the stale side, then let the task's checkpoint own one more live
+    # transaction: the coverage probe must refuse the cut itself, so the chain
+    # tail stays on the live side and repointing back is a real recovery.
+    cex "$PREFIX-src-$stale" mysql -uroot -proot -e "STOP REPLICA;" || true
+    cut_guard "$cur"
     # two flush boundaries, then purge to the second-newest file: the pre-flush
     # tail keeps the newest required transactions readable while everything
     # earlier is purged — a real mixed state, not an all-missing one.
@@ -638,10 +701,7 @@ case "$fault" in
     cex "$PREFIX-src-$stale" mysql -uroot -proot -e "PURGE BINARY LOGS TO '$keep';"
     curl -fsS "$PROXY_CTRL/point?name=source&to=$stale&cut=1"
     sleep "$dur"
-    curl -fsS "$PROXY_CTRL/point?name=source&to=$cur&cut=1" || true
-    resync_replica "$stale" "$cur" || true
-    # documented recovery: repoint to the live source and restart — the task
-    # resumes from its checkpoint, which the live source covers
+    repoint_chain_tail "$cur" "$stale"
     curl -fsS "${AUTH[@]}" -X POST "$API/api/tasks/$TASK_ID/start" >/dev/null 2>&1 || true
     record "SOURCE_SWITCHOVER" "src-$stale" ;;
   kill-worker)

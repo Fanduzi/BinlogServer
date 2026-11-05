@@ -173,14 +173,18 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
   窗口内排队积压，拉流不受影响；恢复网络后期望上传恢复。期望证据与
   其他对象故障相同（`UPLOAD_LATE`/`UPLOAD_UNVERIFIED`/`UPLOAD_RECORD_FAILED`
   或上传失败计数器在窗口内上涨）。
-- `switchover-stale` 读取代理当前源，把另一侧做成旧源切过去，期望防护
-  拒绝，随后切回并 resync。
+- `switchover-stale` 读取代理当前源、停非活侧复制，先向活源写一条
+  marker 并**等任务 durable checkpoint 覆盖其 GTID**（等不到拒绝注入）：
+  覆盖探针在切点本身必然拒绝（stale 侧缺 marker），链尾留在活源。
+  恢复段按**实际链尾**回指——拒绝切换时尾在活源则切回活源并 resync；
+  若任务曾合法 continue 到 stale 侧（尾=stale），则承认 stale 升格为新主、
+  只 resync 不回指，再 `/start`。无条件 `to=$cur` 回指在 continue 之后
+  会使覆盖探针永久拒绝（sw0001 实证：任务死亡且 latency 门随之失效）。
 - `switchover-purged` 先把非活源 resync 到覆盖活源全部 GTID（等不到追平
-  拒绝注入），再两次 FLUSH 后 `PURGE BINARY LOGS TO` 次新文件：必需事务
-  中较早的部分已 purge 不可读、较新的部分仍可读——sp0001 证实的混合
-  purge 态。切代理后期望防护拒绝（`SOURCE_SWITCHOVER` 事件 + 终态
-  FAILED），随后切回活源、resync 并对任务 `/start`——拒绝后的安全
-  恢复路径使长跑继续。
+  拒绝注入），停其复制后经同一 marker 覆盖闸保证切点拒绝，再两次
+  FLUSH 后 `PURGE BINARY LOGS TO` 次新文件制造混合 purge 态。切代理后
+  期望防护拒绝（`SOURCE_SWITCHOVER` 事件 + 终态 FAILED），恢复同样
+  按链尾回指、resync 并对任务 `/start`。
 - `diskfull` 必须先为每个 worker 的 `/data` 配置有容量上限的隔离文件系统：
   `SOAK_W1_DATA_DIR`/`SOAK_W2_DATA_DIR` 各指向一个独立挂载的有界文件系统
   （macOS 上可用 sparse dmg；virtiofs 按共享域呈现设备号，两盘必须落在

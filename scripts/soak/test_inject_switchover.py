@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# input: switchover-good and switchover-purged injectors with simulated source/proxy commands
-# output: checks that the live source is frozen, the opposite source promoted, the stale side purged only after a proven catch-up, and unverified states are refused
-# pos: offline regression for clean and refused source switchovers
+# input: switchover-good, switchover-stale and switchover-purged injectors with simulated source/proxy/task commands
+# output: checks that the live source is frozen, the opposite source promoted, a marker must reach the durable checkpoint before a stale or purged cut, the recovery repoints at the recorded chain tail rather than the pre-fault side, and unverified states are refused
+# pos: offline regression for clean, refused and recovered source switchovers
 # note: if this file changes, update this header and scripts/soak/README.md.
 import os
 from pathlib import Path
@@ -9,9 +9,13 @@ import subprocess
 import tempfile
 import unittest
 
+UUID_A = "11111111-1111-1111-1111-111111111111"
+UUID_B = "22222222-2222-2222-2222-222222222222"
+
 
 class SwitchoverTest(unittest.TestCase):
-    def inject(self, current, caught_up=True, lock="held", fault="switchover-good"):
+    def inject(self, current, caught_up=True, lock="held", fault="switchover-good",
+               ckpt=None, chain_tail=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             fakebin = root / "bin"
@@ -20,8 +24,16 @@ class SwitchoverTest(unittest.TestCase):
             docker.write_text("""#!/bin/sh
 echo "$*" >> "$FAKE_DOCKER_LOG"
 case "$*" in
-  *"SELECT @@GLOBAL.GTID_EXECUTED"*) echo "11111111-1111-1111-1111-111111111111:1-10" ;;
+  *"SELECT @@GLOBAL.SERVER_UUID"*)
+    case "$*" in *src-a*) echo "$FAKE_UUID_A" ;; *src-b*) echo "$FAKE_UUID_B" ;; esac ;;
+  *"SELECT @@GLOBAL.GTID_EXECUTED"*)
+    case "$*" in
+      *src-a*) echo "$FAKE_UUID_A:1-10" ;;
+      *src-b*) echo "$FAKE_UUID_B:1-9" ;;
+      *) echo "$FAKE_UUID_A:1-10" ;;
+    esac ;;
   *"SELECT GTID_SUBSET"*) echo "$FAKE_CAUGHT_UP" ;;
+  *.source-chain*) echo "$FAKE_CHAIN_TAIL" ;;
   *"information_schema.PROCESSLIST"*)
     count=0; [ ! -e "$FAKE_LOCK_COUNT" ] || count=$(cat "$FAKE_LOCK_COUNT")
     count=$((count + 1)); echo "$count" > "$FAKE_LOCK_COUNT"
@@ -39,6 +51,7 @@ esac
 echo "$*" >> "$FAKE_CURL_LOG"
 case "$*" in
   */status*) printf '{"source":{"to":"%s"}}\\n' "$FAKE_CURRENT" ;;
+  */checkpoint*) printf '{"gtid_set":"%s"}\\n' "$FAKE_CKPT" ;;
 esac
 """)
             curl.chmod(0o755)
@@ -54,6 +67,11 @@ esac
                 "FAKE_CAUGHT_UP": "1" if caught_up else "0",
                 "FAKE_LOCK": lock,
                 "FAKE_LOCK_COUNT": str(root / "lock-count"),
+                "FAKE_UUID_A": UUID_A,
+                "FAKE_UUID_B": UUID_B,
+                "FAKE_CKPT": ckpt if ckpt is not None else f"{UUID_A}:1-10,{UUID_B}:1-9",
+                "FAKE_CHAIN_TAIL": chain_tail if chain_tail is not None else UUID_A,
+                "SOAK_TASK_ID": "1",
                 "SOAK_WORK": str(root),
                 "SOAK_INJECTIONS": str(root / "injections.tsv"),
             })
@@ -111,13 +129,48 @@ esac
         self.assertNotIn("name=source", curl)
         self.assertEqual(records, "")
 
+    def test_stale_cut_requires_the_checkpoint_to_own_a_marker(self):
+        result, docker, curl, records = self.inject("a", fault="switchover-stale")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("switch-guard-marker", docker)
+        self.assertIn("/checkpoint", curl)
+        self.assertIn("name=source&to=b&cut=1", curl)
+        # refused cut: tail stays on a, so the recovery repoints back to a
+        self.assertIn("name=source&to=a&cut=1", curl)
+        self.assertIn("/start", curl)
+        self.assertIn("\tswitchover-stale\t", records)
+
+    def test_stale_cut_refuses_when_checkpoint_never_covers_the_marker(self):
+        result, docker, curl, records = self.inject(
+            "a", fault="switchover-stale", ckpt=f"{UUID_A}:1-3")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("refusing to cut", result.stderr)
+        self.assertNotIn("name=source", curl)
+        self.assertEqual(records, "")
+
+    def test_stale_recovery_stays_on_the_promoted_side_after_a_continue(self):
+        # an accepted continue moved the chain tail to b: repointing back at a
+        # probes coverage a cannot have and permanently fails the task — the
+        # recovery must leave the proxy on b and resync it from a.
+        result, docker, curl, records = self.inject(
+            "a", fault="switchover-stale", chain_tail=UUID_B)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("name=source&to=b&cut=1", curl)
+        self.assertNotIn("name=source&to=a", curl)
+        self.assertIn("CHANGE REPLICATION SOURCE TO SOURCE_HOST='src-a'", docker)
+        self.assertIn("/start", curl)
+        self.assertIn("\tswitchover-stale\t", records)
+
     def test_purged_switch_purges_then_cuts_then_recovers(self):
         for current, stale in (("a", "b"), ("b", "a")):
             with self.subTest(current=current):
-                result, docker, curl, records = self.inject(current, fault="switchover-purged")
+                tail = UUID_A if current == "a" else UUID_B
+                result, docker, curl, records = self.inject(
+                    current, fault="switchover-purged", chain_tail=tail)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(f"exec soak-src-{stale} mysql -uroot -proot -e STOP REPLICA;", docker)
                 self.assertIn(f"exec soak-src-{stale} mysql -uroot -proot -Nse SELECT GTID_SUBSET", docker)
+                self.assertIn("switch-guard-marker", docker)
                 self.assertIn(f"exec soak-src-{stale} mysql -uroot -proot -e FLUSH BINARY LOGS;", docker)
                 self.assertIn(f"exec soak-src-{stale} mysql -uroot -proot -e PURGE BINARY LOGS TO 'mysql-bin.000002';", docker)
                 self.assertIn(f"name=source&to={stale}&cut=1", curl)
@@ -126,6 +179,15 @@ esac
                 self.assertIn("\tswitchover-purged\t", records)
                 self.assertEqual(records.split("\t")[2], f"src-{stale}")
                 self.assertIn("SOURCE_SWITCHOVER", records)
+
+    def test_purged_cut_refuses_when_checkpoint_never_covers_the_marker(self):
+        result, docker, curl, records = self.inject(
+            "a", fault="switchover-purged", ckpt=f"{UUID_A}:1-3")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("refusing to cut", result.stderr)
+        self.assertNotIn("PURGE", docker)
+        self.assertNotIn("name=source", curl)
+        self.assertEqual(records, "")
 
     def test_lagging_stale_source_refuses_before_purging_or_routing(self):
         result, docker, curl, records = self.inject("a", caught_up=False, fault="switchover-purged")
