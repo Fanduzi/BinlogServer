@@ -3,7 +3,8 @@
 # output: a soak evidence bundle or read-only preflight; full H1 runs only when a prepared clock VM
 #         (SOAK_VM_BASE/SOAK_VM_ARTIFACTS) exists and both worker data dirs are dedicated bounded
 #         filesystems (SOAK_W1_DATA_DIR/SOAK_W2_DATA_DIR mount points on distinct devices, required
-#         whenever diskfull is in the fault set); owned background jobs stop on exit; evidence loss
+#         whenever diskfull is in the fault set; stale contents are wiped so a fresh task id cannot
+#         adopt the previous run's task state); owned background jobs stop on exit; evidence loss
 #         interrupts the run
 # pos: orchestrator for ADR 0009 §6; load/inject/sample/rotate run concurrently, verdict.py scores at the end
 # note: if this file changes, update this header and scripts/soak/README.md.
@@ -130,6 +131,22 @@ diskfull_root_dev="$(df -P / | awk 'NR==2 {print $1}')"
   echo "diskfull data dirs must be mount points on dedicated filesystems distinct from each other and from /" >&2
   exit 1
 }
+# Dedicated scratch disks outlive a run: `dc down` does not clear a bind
+# mount, so a fresh task id can adopt the previous run's task directory,
+# .source-chain and checkpoint and fail closed on a phantom source switch.
+# Wipe both filesystems now that their dedicated-device checks have passed;
+# a read-only preflight only reports the staleness it would clear.
+for key in SOAK_W1_DATA_DIR SOAK_W2_DATA_DIR; do
+  dir="${!key}"
+  if [[ -n "$(ls -A "$dir" 2>/dev/null)" ]]; then
+    if [[ "${SOAK_PREFLIGHT_ONLY:-0}" == "1" ]]; then
+      echo "note: $key=$dir holds stale state that a real run will wipe"
+    else
+      echo "wiping stale state from $key=$dir"
+      find "$dir" -mindepth 1 -delete || { echo "cannot wipe $dir" >&2; exit 1; }
+    fi
+  fi
+done
 
 compose_config="$(docker compose -f "$COMPOSE" config --format json)" || { echo "cannot read compose config" >&2; exit 1; }
 project="$(jq -er '.name | select(type == "string" and length > 0)' <<<"$compose_config")" || { echo "invalid compose project" >&2; exit 1; }

@@ -154,6 +154,46 @@ esac
             self.assertFalse((root / "mutations").exists())
             self.assertFalse((root / "work").exists())
 
+    def test_stale_worker_state_reported_in_preflight_and_wiped_in_runs(self):
+        script = Path(__file__).with_name("run-soak.sh")
+        for preflight in (True, False):
+            with self.subTest(preflight=preflight), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                fakebin = root / "bin"
+                fakebin.mkdir()
+                docker = fakebin / "docker"
+                docker.write_text("""#!/bin/sh
+case "$*" in
+  *"config --format json") printf '{"name":"test-%s","volumes":{},"services":{}}\\n' "$FAKE_ID" ;;
+  "volume ls --format {{.Name}}"|"network ls --format {{.Name}}"|"ps -a --format {{.Names}}"|"ps -aq --filter "*)
+    exit 0 ;;
+  *) echo "$*" >> "$FAKE_MUTATIONS"; exit 55 ;;
+esac
+""")
+                docker.chmod(0o755)
+                env = os.environ.copy()
+                env.update({
+                    "PATH": str(fakebin) + os.pathsep + env["PATH"],
+                    "FAKE_ID": root.name.lower(), "FAKE_MUTATIONS": str(root / "mutations"),
+                    "SOAK_WORK": str(root / "work"),
+                    "SOAK_FAULT_SET": "smoke", "SOAK_DISKFULL_ISOLATED": "1",
+                })
+                if preflight:
+                    env["SOAK_PREFLIGHT_ONLY"] = "1"
+                env.update(_diskfull_stub(root))
+                stale = root / "w2data" / "1" / ".source-chain"
+                stale.parent.mkdir(parents=True)
+                stale.write_text("3ab2b1bd-d8f9-11f1-a313-8aeb7c775970\n")
+                result = subprocess.run(["bash", str(script)], env=env,
+                                        capture_output=True, text=True, timeout=5)
+                if preflight:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("stale state", result.stdout)
+                    self.assertTrue(stale.exists())
+                else:
+                    self.assertIn("wiping stale state", result.stdout + result.stderr)
+                    self.assertFalse(stale.exists())
+
     def test_isolated_project_rejects_an_occupied_port(self):
         script = Path(__file__).with_name("run-soak.sh")
         with tempfile.TemporaryDirectory() as directory, socket.socket() as listener:

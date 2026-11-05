@@ -80,7 +80,9 @@ SOAK_CONTAINER_PREFIX=isolated SOAK_WORK=/tmp/binlog-soak-isolated \
 磁盘用量超出已采内容字节的余量）、
 `SOAK_VERDICT_PROFILE`（默认 `h1`，冒烟须显式设为 `smoke`）、
 `SOAK_W1_DATA_DIR` / `SOAK_W2_DATA_DIR`（worker `/data` 的独立有界文件系统
-挂载点，diskfull 在故障集时必填，须互不同设备且不同于根文件系统）、
+挂载点，diskfull 在故障集时必填，须互不同设备且不同于根文件系统；
+属本轮专用暂存盘——`dc down` 不清 bind mount，预检通过设备核验后
+会清空残留内容，防止新任务 id 继承上一轮的任务目录/.source-chain）、
 `SOAK_DISKFULL_MAX_KIB`（worker 数据盘容量上限，默认 1048576 KiB）、
 `SOAK_CACHE_FLUSH_SEC`（可选；每隔该秒数在特权容器中执行一次
 `sync; echo 3 > /proc/sys/vm/drop_caches`，让 virtiofs 释放钉在
