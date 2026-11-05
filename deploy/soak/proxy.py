@@ -48,6 +48,7 @@ def handle(conn, name):
     host, port = LINKS[name]["targets"][target_name]
     try:
         up = socket.create_connection((host, port), timeout=10)
+        up.settimeout(None)
     except OSError:
         conn.close()
         with LOCK:

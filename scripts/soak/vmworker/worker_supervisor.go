@@ -37,7 +37,7 @@ const (
 	workerDataDir   = mountPoint + "/worker"
 	workerLogPath   = mountPoint + "/worker.stdout.log"
 	listenAddr      = "127.0.0.1:8082"
-	workerHealthURL = "http://127.0.0.1:8080/healthz"
+	workerHealthURL = "http://127.0.0.1:8081/healthz"
 )
 
 var childEnv = []string{"PATH=/bin", "HOME=/", "TZ=UTC", "GOMEMLIMIT=384MiB"}

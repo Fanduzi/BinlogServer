@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 # input: soak env (prefix/project/api/task/work/ports), a prepared vmclock
 #        workdir (vmworker.py prepare), and a live compose-owned task
-# output: one verified clock window — compose workers stopped, private VM
-#         worker takes over via lease expiry, ±300s guest clock jump runs and
-#         self-restores, VM is power-killed, compose workers reclaim; evidence
-#         JSON under $SOAK_WORK/vmclock/round-<ts>/; every gate fails closed
+# output: one verified clock window — a dedicated second task is pinned to the
+#         private VM worker while the soak task keeps running; ±300s guest
+#         clock jump runs and self-restores; evidence JSON under
+#         $SOAK_WORK/vmclock/round-<ts>/; every gate fails closed
 # pos: clock-injection orchestrator; inject.sh clock branch runs exactly this
-# note: claim determinism comes from a forced seal boundary on BOTH sides of
-#       the VM stint — each orphaned open tail is provably zero-event so each
-#       takeover is the superseded path (a576449); never weakens it
+# note: the window does NOT hand the soak task across hosts — an un-uploaded
+#       open tail is only adoptable on the worker that wrote it, so a
+#       cross-worker takeover mid-file is honestly refused by design. The
+#       dedicated task exercises the same retention/health code paths under a
+#       real clock jump without fabricating an impossible handoff.
 import json
 import re
 import subprocess
@@ -24,7 +26,8 @@ from vmworker import VMWorker, env, env_port, save  # noqa: E402
 
 CLAIM_SLACK_SEC = 120
 COMPOSE_WORKERS = ("w1", "w2")
-GTID_SAFE = re.compile(r"^[0-9a-fA-F:,\-\n ]+$")
+GTID_SAFE = re.compile(r"^[0-9a-fA-Z:,\-]+$")
+CLOCK_SERVER_ID = 950002
 
 
 def api_get(path):
@@ -37,8 +40,27 @@ def api_get(path):
     return json.loads(raw) if raw else None
 
 
-def task_row():
-    return api_get(f"/api/tasks/{env('SOAK_TASK_ID')}")
+def api_post(path, body=None):
+    api = env("SOAK_API", f"http://127.0.0.1:{env_port('SOAK_API_PORT', 18080)}")
+    data = None
+    headers = {"Authorization": "Bearer " + env("SOAK_API_TOKEN", "soak-token"),
+               "Connection": "close"}
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers["content-type"] = "application/json"
+    req = urllib.request.Request(api + path, data=data, headers=headers,
+                                 method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw = resp.read(1 << 20)
+        return json.loads(raw) if raw else None
+    except urllib.error.HTTPError as err:
+        detail = err.read(512).decode(errors="replace")
+        raise SystemExit(f"POST {path} -> {err.code}: {detail}")
+
+
+def task_row(task_id=None):
+    return api_get(f"/api/tasks/{task_id or env('SOAK_TASK_ID')}")
 
 
 def docker(*args, timeout=60, check=True):
@@ -77,66 +99,30 @@ def wait_for(predicate, label, bound, evidence):
             value = predicate()
             if value:
                 return value
-        except (OSError, urllib.error.URLError) as err:
+        except (OSError, urllib.error.URLError, SystemExit) as err:
             last = repr(err)
+        time.sleep(3)
     raise SystemExit(f"timed out waiting for {label} (last={last}); "
                      f"evidence preserved under {evidence}")
 
 
-def lease_bound():
-    ttl = int(env("SOAK_LEASE_TTL_SEC", "15"))
-    grace = int(env("SOAK_LEASE_GRACE_SEC", "20"))
-    return ttl + grace + CLAIM_SLACK_SEC
-
-
-def seal_boundary(prefix, src_container, task_id, work, while_locked):
-    """Deterministic takeover boundary: hold FLUSH TABLES WITH READ LOCK on the
-    live source (writes freeze, so the open tail cannot gain committed events),
-    FLUSH BINARY LOGS to a fresh file, wait until the owning worker has opened a
-    provably zero-event row (end_pos <= start_pos) on that newest file, then run
-    `while_locked` (worker stop / VM kill) before releasing the lock. Without
-    the write freeze the open tail races ahead of the seal and a576449's
-    superseded path honestly reports Missing instead."""
-    lock = subprocess.Popen(
-        ["docker", "exec", "-i", src_container, "mysql", "-uroot", "-proot"],
-        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    try:
-        lock.stdin.write(b"FLUSH TABLES WITH READ LOCK;\nFLUSH BINARY LOGS;\n")
-        lock.stdin.flush()
-        time.sleep(1)
-        logs = mysql(src_container, "SHOW BINARY LOGS")
-        newest = logs.splitlines()[-1].split("\t")[0].strip()
-        frozen = clean_gtid(mysql(src_container, "SELECT @@GLOBAL.GTID_EXECUTED"))
-        if not newest or not frozen:
-            raise SystemExit("could not freeze source binlog boundary under lock")
-
-        def zero_tail():
-            rows = mysql(f"{prefix}-meta",
-                         "SELECT file_name,state,start_pos,end_pos FROM soak_meta.binlog_files "
-                         f"WHERE task_id='{task_id}' AND state='OPEN'")
-            for line in rows.splitlines():
-                parts = line.split("\t")
-                if len(parts) == 4 and parts[0] == newest and float(parts[3]) <= float(parts[2]):
-                    return {"file": newest, "open": line, "frozen": frozen}
-            return None
-        boundary = wait_for(zero_tail, "zero-event open tail on " + newest, 180, work)
-        while_locked()
-        return boundary
-    finally:
-        if lock.stdin:
-            try:
-                lock.stdin.close()
-            except (BrokenPipeError, OSError):
-                pass
-        try:
-            lock.wait(timeout=15)
-        except subprocess.TimeoutExpired:
-            lock.kill()
+def findings_since(meta, task_id, since_ts):
+    rows = mysql(meta,
+                 "SELECT kind,severity,UNIX_TIMESTAMP(first_seen),"
+                 "COALESCE(UNIX_TIMESTAMP(resolved_at),0) FROM soak_meta.task_findings "
+                 f"WHERE task_id='{task_id}' AND first_seen >= FROM_UNIXTIME({since_ts})")
+    opened = []
+    for line in rows.splitlines():
+        parts = line.split("\t")
+        if len(parts) == 4:
+            opened.append({"task": task_id, "kind": parts[0], "severity": parts[1],
+                           "first": int(float(parts[2])), "resolved": int(float(parts[3]))})
+    return opened
 
 
 def window():
     prefix = env("SOAK_CONTAINER_PREFIX")
-    task_id = env("SOAK_TASK_ID")
+    main_task = env("SOAK_TASK_ID")
     work = Path(env("SOAK_WORK")) / "vmclock"
     base_vm = VMWorker(work)
     if not base_vm.state.get("prepared"):
@@ -145,78 +131,110 @@ def window():
     proxy_ctrl = env("SOAK_PROXY_CTRL",
                      f"http://127.0.0.1:{env_port('SOAK_PROXY_CTRL_PORT', 29999)}")
     meta = f"{prefix}-meta"
+    run = env("SOAK_RUN_ID")
 
-    row = task_row()
+    row = task_row(main_task)
     owner = row.get("owner_worker_id") or ""
     if owner not in compose or row.get("state") != "RUNNING":
-        raise SystemExit(f"task {task_id} not owned by a compose worker "
+        raise SystemExit(f"task {main_task} not owned by a compose worker "
                          f"(state={row.get('state')} owner={owner}); refusing clock window")
+    main_source = row.get("source") or {}
+    if main_source.get("host") != "proxy":
+        raise SystemExit("clock task needs the proxy source address the VM route maps")
+
     start = int(time.time())
     evidence = work / f"round-{start}"
     vm = VMWorker(work, evidence)
-
-    cur = src_now(proxy_ctrl)
-    src_container = f"{prefix}-{cur}"
-    cp_before = seal_boundary(prefix, src_container, task_id, evidence,
-                              while_locked=lambda: docker("stop", *compose, timeout=90))
-    stopped_at = int(time.time())
-    vm.boot()
-
     vm_id = vm.state["worker_id"]
 
-    def claimed():
-        row = task_row()
-        if row.get("owner_worker_id") == vm_id and row.get("state") == "RUNNING":
-            return row
-        return None
-    wait_for(claimed, f"expired-lease claim by {vm_id}", lease_bound(), evidence)
-    claimed_at = int(time.time())
+    # Dedicated clock task: same live source through the same proxy link, GTID
+    # start at the frozen executed set, distinct server_id and cluster_key.
+    src_container = f"{prefix}-{src_now(proxy_ctrl)}"
+    frozen = clean_gtid(mysql(src_container, "SELECT @@GLOBAL.GTID_EXECUTED"))
+    if not frozen:
+        raise SystemExit("could not read frozen GTID_EXECUTED for clock task")
+    clock_task = ""
+    try:
+        created = api_post("/api/tasks", {
+            "name": f"vm-clock-{run}",
+            "cluster_key": f"vm-clock-{run}",
+            "source": {"host": "proxy", "port": 23306, "user": "repl",
+                       "password": "replpass", "flavor": "mysql",
+                       "server_id": CLOCK_SERVER_ID},
+            "storage": {"retention_days": 7},
+            "start": {"mode": "GTID", "gtid_set": frozen},
+        }) or {}
+        clock_task = str(created.get("id") or "")
+        save(evidence, "clock-task.json", {"created": created, "frozen_gtid": frozen})
+    except SystemExit as err:
+        if "cluster_key already exists" not in str(err):
+            raise
+        # Idempotent retry: a previous window round already created this task.
+        items = api_get("/api/tasks")
+        items = items if isinstance(items, list) else items.get("tasks", items.get("items", []))
+        for item in items:
+            if item.get("name") == f"vm-clock-{run}":
+                clock_task = str(item.get("id"))
+                break
+    if not clock_task:
+        raise SystemExit("clock task id unresolved")
 
-    probe = vm.inject_clock()
-
-    # second boundary on the VM stint: the reclaimed open tail on the dead VM
-    # disk must be zero-event too, or compose takeover is honestly refused
-    cp_after = seal_boundary(prefix, src_container, task_id, evidence,
-                             while_locked=vm.kill)
+    # Boot the VM while the soak task keeps running, then pin the claim: stop
+    # the soak task via the operator path (it stays desired-STOP, unclaimable),
+    # stop the compose workers, start the clock task — the VM is the only
+    # claimant. Compose workers are brought back immediately after the claim.
+    vm.boot()
+    api_post(f"/api/tasks/{main_task}/stop")
+    docker("stop", *compose, timeout=90)
+    api_post(f"/api/tasks/{clock_task}/start")
     dc = docker("compose", "-f", env("COMPOSE_FILE"), "up", "-d",
                 *COMPOSE_WORKERS, timeout=120, check=False)
     if dc.returncode != 0:
         docker("start", *compose, timeout=90)
 
-    def reclaimed():
-        row = task_row()
-        if row.get("owner_worker_id") in compose and row.get("state") == "RUNNING":
+    def claimed():
+        row = task_row(clock_task)
+        if row.get("owner_worker_id") == vm_id and row.get("state") == "RUNNING":
             return row
         return None
-    row = wait_for(reclaimed, "compose reclaim after VM power loss", lease_bound(), evidence)
+    wait_for(claimed, f"clock task claim by {vm_id}", CLAIM_SLACK_SEC, evidence)
+    claimed_at = int(time.time())
+
+    def main_running():
+        row = task_row(main_task)
+        if row.get("state") == "RUNNING" and (row.get("owner_worker_id") or "") in compose:
+            return row
+        return None
+    api_post(f"/api/tasks/{main_task}/start")
+    wait_for(main_running, "soak task back on a compose worker", CLAIM_SLACK_SEC, evidence)
+    main_back_at = int(time.time())
+
+    probe = vm.inject_clock()
+
+    # Close the window: stop the clock task through the operator path, then
+    # power-kill the VM. The stopped task is left desired-STOP so no worker
+    # races its orphaned tail; its catalog debris is scoped to this window.
+    api_post(f"/api/tasks/{clock_task}/stop")
+    vm.kill()
     end = int(time.time())
 
-    # ADR 0009 时钟 row: no false findings. Any CRITICAL row opened inside the
-    # window fails the injection — transient WARNINGs are recorded, not hidden.
-    findings = mysql(meta,
-                     "SELECT kind,severity,UNIX_TIMESTAMP(first_seen),"
-                     "COALESCE(UNIX_TIMESTAMP(resolved_at),0) FROM soak_meta.task_findings "
-                     f"WHERE task_id='{task_id}' AND first_seen >= FROM_UNIXTIME({start - 5})")
-    opened = []
-    for line in findings.splitlines():
-        parts = line.split("\t")
-        if len(parts) == 4:
-            opened.append({"kind": parts[0], "severity": parts[1],
-                           "first": int(float(parts[2])), "resolved": int(float(parts[3]))})
-    critical = [f["kind"] for f in opened if f["severity"] == "CRITICAL"]
+    # ADR 0009 时钟 row: no false findings on either task inside the window.
+    opened = findings_since(meta, main_task, start - 5) + \
+        findings_since(meta, clock_task, start - 5)
+    critical = [f"{f['task']}:{f['kind']}" for f in opened if f["severity"] == "CRITICAL"]
 
-    result = {"task_id": task_id, "window": {"start": start, "end": end},
+    result = {"main_task_id": main_task, "clock_task_id": clock_task,
+              "window": {"start": start, "end": end},
               "compose_workers": compose, "vm_worker": vm_id,
-              "boundary_before": cp_before, "boundary_after": cp_after,
-              "compose_stopped_at": stopped_at, "claimed_at": claimed_at,
-              "reclaimed_owner": row.get("owner_worker_id"),
+              "frozen_gtid": frozen, "claimed_at": claimed_at,
+              "main_task_back_at": main_back_at,
               "clock_probe": probe, "window_findings": opened,
               "critical_findings": critical}
     save(evidence, "window.json", result)
     if critical:
         raise SystemExit("CRITICAL findings opened during clock window: " +
                          ",".join(critical))
-    print(f"[clock-window] probe ok; reclaim={row.get('owner_worker_id')} "
+    print(f"[clock-window] probe ok; clock_task={clock_task} "
           f"window={end - start}s findings={len(opened)}")
 
 

@@ -179,7 +179,8 @@ class VMWorker:
             "cluster": {"role": "worker", "worker_id": worker_id,
                         "lease_ttl_sec": int(lease_ttl),
                         "lease_renew_interval_sec": int(lease_renew),
-                        "lease_grace_sec": int(lease_grace)},
+                        "lease_grace_sec": int(lease_grace),
+                        "worker_health_listen_addr": "127.0.0.1:8081"},
             "api": {"auth": {"enabled": True, "mode": "bearer",
                              "bearer_token": api_token,
                              "protect_api": True, "protect_metrics": True}},
@@ -192,10 +193,9 @@ class VMWorker:
                        "upload_late_critical_after_sec": int(env("SOAK_UPLOAD_LATE_SEC", "300"))},
             "verify": {"every_sec": int(env("SOAK_VERIFY_SEC", "300")),
                        "rotation_periods": int(env("SOAK_VERIFY_ROT", "4"))},
-            "cluster_worker_health_listen_addr": "127.0.0.1:8081",
         }
         vsock = {"run": run, "outbound": {p: v for p, v in GUEST_PORTS.items()},
-                 "inbound": {str(AGENT_VSOCK): 8082, str(API_VSOCK): 8080},
+                 "inbound": {str(AGENT_VSOCK): 8082, str(API_VSOCK): 8081},
                  "max_connections": 64}
         routes = {"outbound": {"40001": src_port, "40002": meta_port, "40003": obj_port},
                   "inbound": {str(agent_port): AGENT_VSOCK, str(api_port): API_VSOCK},
@@ -349,7 +349,7 @@ class VMWorker:
     # ---------- clock fault ----------
     def inject_clock(self):
         status = self.agent_http("GET", "/faults/clock")
-        if status and status.get("job") is not None:
+        if status and (status.get("started") or status.get("running")):
             raise SystemExit("clock fault already armed; refusing second jump")
         self.agent_http("POST", "/faults/clock")
         deadline = time.monotonic() + 300
@@ -362,21 +362,20 @@ class VMWorker:
             except (OSError, urllib.error.URLError):
                 time.sleep(2)
                 continue
-            job = (status or {}).get("job") or {}
-            if job.get("exit_code") is not None:
+            if (status or {}).get("exit_code") is not None:
                 final = status
                 break
             time.sleep(2)
         if final is None:
             raise SystemExit("clock probe did not finish within 300s")
-        job = final["job"]
-        if job.get("exit_code") != 0:
-            raise SystemExit(f"clock probe failed: {json.dumps(job)[:400]}")
+        if final.get("exit_code") != 0 or final.get("error"):
+            raise SystemExit(f"clock probe failed: {json.dumps(final)[:400]}")
         guest = (self.evidence / "guest.log").read_text(errors="replace")
-        passed = "SOAK_CLOCK_RESULT" in guest and '"pass":true' in guest.replace(" ", "")
-        events_ok = all(marker in guest for marker in
-                        ("SOAK_CLOCK_SET", "SOAK_CLOCK_RESTORE"))
-        evidence = {"job": job, "probe_pass": passed, "events": events_ok}
+        passed = "SOAK_CLOCK_RESULT" in guest and \
+            '"passed":true' in guest.replace(" ", "")
+        events_ok = "SOAK_CLOCK_EVENT" in guest and \
+            '"stage":"restored"' in guest.replace(" ", "")
+        evidence = {"job": final, "probe_pass": passed, "events": events_ok}
         save(self.evidence, "clock-fault.json", evidence)
         if not passed or not events_ok:
             raise SystemExit("clock probe markers missing: " + json.dumps(evidence))

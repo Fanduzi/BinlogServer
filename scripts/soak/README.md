@@ -177,17 +177,16 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
   集群下证据是
   runner error 事件 + LEASE_DEGRADED/接管链。
 - `clock`（需 `SOAK_VM_BASE` + `SOAK_VM_ARTIFACTS` + `SOAK_RUN_ID`）：不在容器
-  上执行 `date -s`（共享内核不安全），而是把任务转交给一个私有无网卡
-  Virtualization.framework worker：`vmworker/clock_window.py` 先在活源上持
-  `FLUSH TABLES WITH READ LOCK` 冻结写入并 FLUSH 轮出全新源文件、等 owner
-  在最新文件上落出零事件 open 行后持锁停双 compose worker（孤 open 尾
-  因此可证零事件，接管走 a576449 的 superseded 空段路径），
-  worker → 租约过期后 VM worker 认领 → agent `/faults/clock` 在 guest 内跑
-  一次性 ±300s `clock-probe`（必须 exit 0、`SOAK_CLOCK_RESULT pass`、
-  SET/RESTORE 事件齐全、PID/启动标识不变）→ 再强制一次边界并断电 VM →
-  compose worker 认领回任务。窗口内新开的 CRITICAL finding 使注入失败；
-  所有超时/认领失败/探针异常都不记录成功注入。`SOAK_VM_AGENT_PORT`、
-  `SOAK_VM_API_PORT` 是宿主机上 agent/worker-API 的唯一入向端口，孤立运行
+  上执行 `date -s`（共享内核不安全），而是让一个私有无网卡
+  Virtualization.framework worker 运行专属第二任务：`vmworker/clock_window.py`
+  创建 `vm-clock-<run>`（同一 proxy 源、GTID start 于冻结的 GTID_EXECUTED、
+  独立 server_id）→ boot VM → operator `/stop` 主任务并停双 compose
+  worker 钉死认领 → `/start` 时钟任务由 VM 认领 → 恢复 compose 与主任务 →
+  agent `/faults/clock` 在 guest 内跑一次性 ±300s `clock-probe`（必须
+  exit 0、`SOAK_CLOCK_RESULT passed`、RESTORE 事件齐全、启动标识不变）→
+  `/stop` 时钟任务并断电 VM。窗口内任一任务新开 CRITICAL finding 使注入
+  失败；所有超时/认领失败/探针异常都不记录成功注入。`SOAK_VM_AGENT_PORT`、
+  `SOAK_VM_API_PORT` 是宿主机上 agent/worker-health 的唯一入向端口，孤立运行
   必须显式指定互不相同端口。快照槽位在 VM 持任务期间延期（不消耗、不伪造）。
 
 ## verdict 判项（ADR §6）
