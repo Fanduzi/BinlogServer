@@ -272,12 +272,20 @@ func oneTxn(db *sql.DB, r *rand.Rand) error {
 			return sql.ErrNoRows
 		}
 	case n < 95:
-		var id sql.NullInt64
-		if err := tx.QueryRow("SELECT MIN(id) FROM soak.t").Scan(&id); err != nil {
+		var maxID sql.NullInt64
+		if err := tx.QueryRow("SELECT MAX(id) FROM soak.t").Scan(&maxID); err != nil {
 			return err
 		}
-		if !id.Valid {
+		if !maxID.Valid || maxID.Int64 <= 0 {
 			return sql.ErrNoRows
+		}
+		start := maxID.Int64 - r.Int63n(min(maxID.Int64, int64(*maxRows))) - 10
+		if start < 1 {
+			start = 1
+		}
+		var id sql.NullInt64
+		if err := tx.QueryRow("SELECT id FROM soak.t WHERE id >= ? ORDER BY id LIMIT 1", start).Scan(&id); err != nil {
+			return err
 		}
 		result, err := tx.Exec("DELETE FROM soak.t WHERE id >= ? ORDER BY id LIMIT 10", id.Int64)
 		if err != nil {

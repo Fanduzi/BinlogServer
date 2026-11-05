@@ -461,7 +461,7 @@ LOAD_PID=$!
     # capture lag evidence: source gtid_executed vs durable checkpoint gtid_set.
     # Independent of the product's own delay_seconds — verdict derives the
     # catch-up time from this series.
-    lag_src="$(src_now)"
+    lag_src="$(src_now || true)"
     lag_sg="$(docker exec "$SOAK_CONTAINER_PREFIX-$lag_src" mysql -uroot -proot -N -B \
       -e 'SELECT @@GLOBAL.GTID_EXECUTED' 2>/dev/null | tr -d '[:space:]' || true)"
     lag_cg="$(api "/api/tasks/$TASK_ID/checkpoint" 2>/dev/null | jq -rj '.gtid_set // ""' 2>/dev/null | tr -d '[:space:]' || true)"

@@ -50,8 +50,8 @@ H1 仍 NOT MET，直到一次 ≥24h、≥500 TPS、含全部故障的孤立长�
 ```bash
 # 完整 24h 验收跑（须配置隔离时钟 VM 与隔离的 worker 数据卷；示例见下）
 SOAK_DISKFULL_ISOLATED=1 \
-  SOAK_W1_DATA_DIR=/Volumes/soakdf-w1 SOAK_W2_DATA_DIR=/Volumes/soakdf-w2 \
-  SOAK_DISKFULL_MAX_KIB=8388608 \
+  SOAK_W1_DATA_DIR=/Volumes/soakdf-w1 SOAK_W2_DATA_DIR=/tmp/soakdf-w2 \
+  SOAK_DISKFULL_MAX_KIB=136314880 \
   bash scripts/soak/run-soak.sh
 
 # 冒烟验证机制本身（30 分钟，不作为生产验收证据；同样要求隔离数据卷）
@@ -134,9 +134,10 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
   所有源/meta/对象流量唯一通道，netem/iptables 故障都打在它的 eth0。
 - `netem`、`netcut`、`halfopen` 从代理读取当前源并在注入记录中保存目标；
   切到 B 后不会继续只扰动 A，代理目标未知时直接失败。
-- `minio-tamper` / `minio-delete` 先保存原对象，等待目标对象对应的
-  `OBJECT_CORRUPT` / `I6_MISSING_OBJECT` 打开后恢复原字节；超时或中断
-  不记录成功并尝试恢复。备份留在证据目录，检测到其他版本不覆盖。
+- `minio-tamper` / `minio-delete` 作用于最新 sealed 对象（verify pass
+  先哈希 recent 档，最老对象可能在等待窗口内轮不到）；先保存原对象，
+  等待目标对象对应的 `OBJECT_CORRUPT` / `I6_MISSING_OBJECT` 打开后
+  恢复原字节；超时或中断不记录成功并尝试恢复。备份留在证据目录，检测到其他版本不覆盖。
   检查和恢复不是原子操作，必须独占测试桶；这些路径目前只有离线桩测试。
 - 对象存储是 `adobe/s3mock`（不校验签名）：对象枚举/下载/篡改/删除全部
   走宿主机 `$SOAK_S3_HTTP`（默认 `http://127.0.0.1:29001`）的无签名 HTTP，
@@ -169,7 +170,8 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
   恢复路径使长跑继续。
 - `diskfull` 必须先为每个 worker 的 `/data` 配置有容量上限的隔离文件系统：
   `SOAK_W1_DATA_DIR`/`SOAK_W2_DATA_DIR` 各指向一个独立挂载的有界文件系统
-  （macOS 上可用 sparse dmg，bind 挂载经 virtiofs 呈现独立设备号与限额；
+  （macOS 上可用 sparse dmg；virtiofs 按共享域呈现设备号，两盘必须落在
+  不同共享域如 /Volumes 与 /tmp，同一域内的两个 dmg 在容器内 st_dev 相同；
   未设置时回退 named volume，仅适用于非 diskfull 的故障集）。预检要求
   两路径为绝对路径且位于互不相同、也不同于根文件系统的设备上，
   确认底层存储有足够余量后显式设置 `SOAK_DISKFULL_ISOLATED=1`。注入前还须

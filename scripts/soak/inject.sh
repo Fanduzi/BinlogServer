@@ -471,11 +471,13 @@ case "$fault" in
     trap - EXIT INT TERM
     record "UPLOAD_LATE,UPLOAD_UNVERIFIED,UPLOAD_RECORD_FAILED,METRIC:binlog_server_upload_failures_total" ;;
   minio-tamper|minio-delete)
+    # newest sealed object: the verify pass hashes the recent tier first, so an
+    # old object may sit beyond the wait budget; a corrupt newest object is
+    # still an honest OBJECT_CORRUPT signal on uploaded data.
+    obj="$(s3_keys | awk '{k=$0; sub(/\.(open|sealed)\.e[0-9]+$/,"",k); n=k; sub(/.*\./,"",n); if(n+0>m){m=n+0; line=$0}} END{print line}')"
     if [[ "$fault" == "minio-tamper" ]]; then
-      obj="$(s3_keys | awk 'NR==1 {first=$0} END {print first}')"
       kind="OBJECT_CORRUPT"
     else
-      obj="$(s3_keys | awk '{k=$0; sub(/\.(open|sealed)\.e[0-9]+$/,"",k); n=k; sub(/.*\./,"",n); if(n+0>m){m=n+0; line=$0}} END{print line}')"
       kind="I6_MISSING_OBJECT"
     fi
     [[ -n "$obj" ]] || { echo "no object for $fault" >&2; exit 1; }
