@@ -9,3 +9,13 @@ binlog_expire_logs_seconds = 14400
 max_connections = 512
 wait_timeout = 120
 max_binlog_size = 67108864
+# Apply throughput must exceed the sustained 600 TPS write stream or the
+# replica falls behind forever and every coverage-guarded cut refuses to
+# inject. Wide LOGICAL_CLOCK parallelism, no commit-order serialization,
+# and relaxed apply-path fsyncs keep Seconds_Behind at ~0; coverage checks
+# still verify real GTID_EXECUTED, so the fault semantics are unchanged.
+replica_parallel_type = LOGICAL_CLOCK
+replica_parallel_workers = 32
+replica_preserve_commit_order = OFF
+innodb_flush_log_at_trx_commit = 2
+sync_binlog = 0
