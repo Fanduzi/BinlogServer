@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # input: inject <fault> <duration_s>, scoped endpoints, owner API, disk isolation opt-in and capacity limit
-# output: fault applied then reverted and one injections.tsv row; disk-full requires verified low space plus verified reclamation (best-effort truncate, unlink, reclaim poll with privileged cache flush); unverified faults fail closed; source-switch cuts wait for a checkpoint-covered marker and repoint at the recorded chain tail; meta-side network faults land on the dedicated proxy-meta forwarder, bulk legs on proxy
+# output: fault applied then reverted and one injections.tsv row; disk-full requires verified low space plus verified reclamation (best-effort truncate, unlink, reclaim poll with privileged cache flush); unverified faults fail closed; source-switch cuts wait for a checkpoint-covered marker and repoint at the recorded chain tail; meta-side network faults land on the dedicated proxy-meta forwarder, bulk legs on proxy; timing uses the bash builtin %T printf so a transient spawn failure cannot feed an empty value into (( ))
 # pos: fault-injection layer for scripts/soak/run-soak.sh; every injector logs the finding kinds the verdict should see
 # note: if this file changes, update this header and scripts/soak/README.md.
 set -euo pipefail
@@ -34,6 +34,21 @@ fi
 
 dc() { docker compose -f "$COMPOSE" "$@"; }
 cex() { docker exec "$@"; }
+if printf '%(%s)T' -1 >/dev/null 2>&1; then
+  ts() { printf '%(%s)T\n' -1; }
+else
+  ts() {
+    # bash <4.2 has no %T: retry date briefly so a transient spawn failure never
+    # feeds an empty expansion into (( )) — a fatal arithmetic error that would
+    # kill the injector mid-fault; 0 degrades the timestamp, not the run
+    local t i
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      t="$(date +%s 2>/dev/null)" && [[ "$t" =~ ^[0-9]+$ ]] && { printf '%s\n' "$t"; return 0; }
+      sleep 0.2
+    done
+    printf '0\n'
+  }
+fi
 S3_HTTP="${SOAK_S3_HTTP:-http://127.0.0.1:${SOAK_S3_PORT:-29001}}"
 BUCKET="binlog-soak"
 s3_keys() { # s3mock ignores signatures; unsigned list-type=2 is fine for tooling
@@ -278,10 +293,10 @@ wait_object_finding() {
     echo "invalid object finding wait or poll interval" >&2; return 1
   }
   (( wait_sec >= dur )) || { echo "object finding wait is shorter than fault duration" >&2; return 1; }
-  now="$(date +%s)"
+  now="$(ts)"
   deadline=$(( now + wait_sec ))
   earliest=$(( now + dur ))
-  while (( $(date +%s) <= deadline )); do
+  while (( $(ts) <= deadline )); do
     body="$(curl -fsS "${AUTH[@]}" --max-time 10 "$API/api/findings?limit=500" 2>/dev/null)" || body=""
     if jq -e --arg task "$TASK_ID" --arg kind "$kind" --arg base "${obj##*/}" \
       'any(.[]; (.task_id | tostring) == $task and .kind == $kind and
@@ -289,7 +304,7 @@ wait_object_finding() {
       <<<"$body" >/dev/null 2>&1; then
       observed=1
     fi
-    (( observed && $(date +%s) >= earliest )) && return 0
+    (( observed && $(ts) >= earliest )) && return 0
     sleep "$poll_sec" &
     object_wait_pid=$!
     wait "$object_wait_pid"
@@ -315,12 +330,12 @@ target_ip() {
 
 record() { # expect_kinds_csv
   local seq=1 end_ts
-  end_ts="$(date +%s)"
+  end_ts="$(ts)"
   [[ -s "$INJECTIONS" ]] && seq=$(( $(tail -1 "$INJECTIONS" | cut -f1) + 1 ))
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$seq" "$fault" "${2:-}" "$START_TS" "$end_ts" "$1" >>"$INJECTIONS"
 }
 
-START_TS="$(date +%s)"
+START_TS="$(ts)"
 # A mid-inject failure must not leak a partial fault into the next window:
 # reset the proxy's netem/iptables state before reporting the error. The
 # meta leg lives on its own forwarder (meta-cut iptables land there).
@@ -747,5 +762,5 @@ case "$fault" in
   *)
     echo "unknown fault: $fault" >&2; exit 2 ;;
 esac
-END_TS="$(date +%s)"
+END_TS="$(ts)"
 printf '[inject] %s applied ts=%s..%s\n' "$fault" "$START_TS" "$END_TS"

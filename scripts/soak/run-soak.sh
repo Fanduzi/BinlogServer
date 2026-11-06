@@ -5,7 +5,8 @@
 #         filesystems (SOAK_W1_DATA_DIR/SOAK_W2_DATA_DIR mount points on distinct devices, required
 #         whenever diskfull is in the fault set; stale contents are wiped so a fresh task id cannot
 #         adopt the previous run's task state); owned background jobs stop on exit; evidence loss
-#         interrupts the run
+#         interrupts the run; timestamps come from the bash builtin %T printf so a transient
+#         spawn failure can never feed an empty value into (( )) and kill a sampler mid-run
 # pos: orchestrator for ADR 0009 §6; load/inject/sample/rotate run concurrently, verdict.py scores at the end
 # note: if this file changes, update this header and scripts/soak/README.md.
 set -euo pipefail
@@ -247,7 +248,21 @@ src_now() { # the MySQL container the source link currently points at
   curl -fsS "$SOAK_PROXY_CTRL/status" | jq -r '.source.to' | sed 's/^a$/src-a/;s/^b$/src-b/'
 }
 sql_meta() { docker exec "$SOAK_CONTAINER_PREFIX-meta" mysql -uroot -proot -N -B -e "$1"; }
-ts() { date +%s; }
+if printf '%(%s)T' -1 >/dev/null 2>&1; then
+  ts() { printf '%(%s)T\n' -1; }
+else
+  ts() {
+    # bash <4.2 has no %T: retry date briefly so a transient spawn failure never
+    # feeds an empty expansion into (( )) — a fatal arithmetic error that would
+    # silently kill a sampler and abort the run; 0 degrades the row, not the run
+    local t i
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      t="$(date +%s 2>/dev/null)" && [[ "$t" =~ ^[0-9]+$ ]] && { printf '%s\n' "$t"; return 0; }
+      sleep 0.2
+    done
+    printf '0\n'
+  }
+fi
 log() { printf '[soak %s] %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$SOAK_WORK/logs/orchestrator.log"; }
 TOKEN="${SOAK_API_TOKEN:-soak-token}"
 AUTH=(-H "Authorization: Bearer $TOKEN")
