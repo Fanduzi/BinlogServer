@@ -7,6 +7,7 @@ package tasks
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -238,5 +239,28 @@ func TestOwnedTaskNotProxied(t *testing.T) {
 	_ = e1.SweepNow(ctx)
 	if _, _, writes := f.hs.snapshot(f.taskID); writes != 0 {
 		t.Fatalf("the _health holder evaluated a task n2 owns")
+	}
+}
+
+// h1run9 attempt-8: a _cluster health write that failed while this node
+// held _health stayed latched after the lease moved to a peer — the
+// ex-holder could never write or prune it again and served
+// FINDINGS_PERSIST_FAILED forever (meta writable, peer holding _health).
+// The unsaved entry is dropped once the lease is lost, the same way a task
+// id is dropped when another owner evaluates it.
+func TestPersistFailure_DropsClusterUnsavedAfterHealthLeaseLost(t *testing.T) {
+	e := NewEvaluator(NewScheduler(WithDataDir(t.TempDir())), EvaluatorConfig{Cluster: true, NodeID: "n", Instance: "i", Sweep: time.Minute})
+	e.noteUnsaved(ClusterFindingTask, nil, errors.New("super-read-only"))
+	e.healthHeld.Store(true)
+
+	ids, err, _ := e.persistFailure()
+	if err == nil || len(ids) != 1 || ids[0] != ClusterFindingTask {
+		t.Fatalf("persistFailure ids=%v err=%v, want the latched _cluster failure while holding _health", ids, err)
+	}
+
+	e.healthHeld.Store(false)
+	ids, err, _ = e.persistFailure()
+	if err != nil || len(ids) != 0 {
+		t.Fatalf("persistFailure ids=%v err=%v, want the stale _cluster entry dropped after losing _health", ids, err)
 	}
 }
