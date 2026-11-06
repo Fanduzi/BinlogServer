@@ -307,7 +307,7 @@ wait_object_finding() {
     (( observed && $(ts) >= earliest )) && return 0
     sleep "$poll_sec" &
     object_wait_pid=$!
-    wait "$object_wait_pid"
+    wait "$object_wait_pid" 2>/dev/null || true
     object_wait_pid=""
   done
   echo "$kind for $obj was not observed in time" >&2
@@ -392,7 +392,7 @@ network_guard() {
 fault_pause() {
   sleep "$1" &
   local pid=$!
-  wait "$pid"
+  wait "$pid" || true
 }
 
 minio_target() {

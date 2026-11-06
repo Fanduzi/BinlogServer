@@ -6,7 +6,8 @@
 #         whenever diskfull is in the fault set; stale contents are wiped so a fresh task id cannot
 #         adopt the previous run's task state); owned background jobs stop on exit; evidence loss
 #         interrupts the run; timestamps come from the bash builtin %T printf so a transient
-#         spawn failure can never feed an empty value into (( )) and kill a sampler mid-run
+#         spawn failure can never feed an empty value into (( )) and kill a sampler mid-run;
+#         background loops run set +e so one bad tick degrades to a row, never to an exit
 # pos: orchestrator for ADR 0009 §6; load/inject/sample/rotate run concurrently, verdict.py scores at the end
 # note: if this file changes, update this header and scripts/soak/README.md.
 set -euo pipefail
@@ -270,7 +271,7 @@ api() { curl -fsS "${AUTH[@]}" "$API$1"; }
 pause_run() {
   sleep "$1" &
   PAUSE_PID=$!
-  wait "$PAUSE_PID"
+  wait "$PAUSE_PID" || true
   PAUSE_PID=""
 }
 
@@ -462,8 +463,10 @@ EVIDENCE_MARKER="$(mktemp "$SOAK_WORK/.soak-evidence.XXXXXX")"
   >"$SOAK_WORK/load.log" 2>&1 &
 LOAD_PID=$!
 
-# resource + health sampler, 10s cadence.
-(
+# resource + health sampler, 10s cadence. set +e: a single failed tick (empty
+# grep result, exec failure under load) must degrade to a bad row, not exit —
+# the watchdog reads any subshell death as lost evidence and aborts the run.
+( set +e
   while (( $(ts) < END_TS )); do
     now="$(ts)"
     for node in "cp:$API/metrics" "w1:${SOAK_W1_METRICS:-http://127.0.0.1:${SOAK_W1_HEALTH_PORT:-18081}}/metrics" "w2:${SOAK_W2_METRICS:-http://127.0.0.1:${SOAK_W2_HEALTH_PORT:-18082}}/metrics"; do
@@ -503,8 +506,8 @@ LOAD_PID=$!
 ) &
 SAMPLE_PID=$!
 
-# binlog rotation <= every 5 min per ADR.
-(
+# binlog rotation <= every 5 min per ADR. set +e for the same reason as the sampler.
+( set +e
   while (( $(ts) < END_TS )); do
     # retry inside the period: a transient FLUSH failure (e.g. ERROR 1040 under
     # connection pressure) must not fabricate a rotation gap — only a full
@@ -527,7 +530,7 @@ ROT_PID=$!
 # default; native filesystems and named volumes do not need it.
 FLUSH_IMAGE="$(docker inspect -f '{{.Image}}' "$SOAK_CONTAINER_PREFIX-w1" 2>/dev/null || true)"
 if [[ "${SOAK_CACHE_FLUSH_SEC:-0}" =~ ^[1-9][0-9]*$ && "$FLUSH_IMAGE" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-  (
+  ( set +e
     while (( $(ts) < END_TS )); do
       sleep "$SOAK_CACHE_FLUSH_SEC"
       docker run --rm --privileged --entrypoint sh "$FLUSH_IMAGE" \
@@ -540,7 +543,7 @@ fi
 log "background load_pid=$LOAD_PID sampler_pid=$SAMPLE_PID rotation_pid=$ROT_PID"
 
 ORCHESTRATOR_PID=$$
-(
+( set +e
   while (( $(ts) < END_TS )); do
     for path in "$EVIDENCE_MARKER" "$SOAK_WORK/topology.json" "$SOAK_WORK/restore-container.id" \
       "$SOAK_WORK/run-window.tsv" "$SOAK_WORK/injection-plan.tsv" "$SOAK_WORK/snapshot-plan.tsv" \
