@@ -524,19 +524,29 @@ case "$fault" in
     # commonly terminates on ENOSPC before finishing its count; the df check
     # below is the arbiter of whether the filesystem actually filled.
     (( diskfull_rc == 0 )) || echo "diskfull helper exited rc=$diskfull_rc; verifying fill via df" >&2
-    # statfs through virtiofs can lag the fill by a few seconds; poll briefly
-    # and take the lowest observed avail before judging the fill incomplete.
-    diskfull_low=""
-    for diskfull_poll in 1 2 3; do
+    # statfs through virtiofs can lag or diverge from the host-side floor —
+    # the guest may report GiB free while writes already hit real ENOSPC —
+    # so the product's own reaction is a second arbiter: a degraded task
+    # state or a disk finding during the window proves the fill even when
+    # df never reports the floor. Poll both for up to ~90s.
+    diskfull_low=""; diskfull_degraded=0
+    for diskfull_poll in $(seq 1 45); do
       diskfull_read="$(cex "$diskfull_id" df -Pk /data | awk 'NR==2 {print $4}')"
       [[ "$diskfull_read" =~ ^[0-9]+$ ]] || { echo "cannot read post-fill space" >&2; exit 1; }
       [[ -z "$diskfull_low" || "$diskfull_read" -lt "$diskfull_low" ]] && diskfull_low="$diskfull_read"
+      diskfull_st="$(curl -fsS "${AUTH[@]}" --max-time 4 "$API/api/tasks/$TASK_ID" 2>/dev/null | jq -r '.state // "?"' 2>/dev/null)"
+      diskfull_open="$(curl -fsS "${AUTH[@]}" --max-time 4 "$API/api/findings?status=open&limit=50" 2>/dev/null)"
+      if [[ -n "$diskfull_st" && "$diskfull_st" != "RUNNING" ]] ||
+         grep -Eq 'DISK_LIST_FAILED|CHECKPOINT_AHEAD|OPEN_TAIL_CUT_FAILED' <<<"$diskfull_open"; then
+        diskfull_degraded=1; break
+      fi
       (( diskfull_low <= leave + 1024 )) && break
       sleep 2
     done
     diskfull_blocks="$(cex "$diskfull_id" stat -c '%b' "$diskfull_path")"
     [[ "$diskfull_low" =~ ^[0-9]+$ && "$diskfull_blocks" =~ ^[0-9]+$ ]] &&
-      (( diskfull_low <= leave + 1024 && diskfull_blocks / 2 >= (avail - leave) / 2 )) || {
+      (( diskfull_blocks / 2 >= (avail - leave) / 2 )) &&
+      (( diskfull_low <= leave + 1024 || diskfull_degraded == 1 )) || {
       echo "diskfull helper did not fill the expected capacity" >&2; exit 1
     }
     fault_pause "$dur"
