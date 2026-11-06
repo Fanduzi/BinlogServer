@@ -470,3 +470,77 @@ func asPermanent(err error, pe **tasks.PermanentError) bool {
 	*pe = got
 	return true
 }
+
+// A switch can cut the stream inside a transaction: its GTID event reached
+// the open segment but the checkpoint the next dump requests only covers
+// complete transactions, so the new source sends that transaction again.
+// Sealing must cut the torn tail or the sealed segment counts the GTID as
+// stored and the re-sent copy raises a permanent SEGMENT_OVERLAP (h1run9
+// attempt-7: a-side mysql-bin.000127 sealed with GTID 3970180's header and
+// a cut Table_map; the b-side segment then stored the same GTID again).
+func TestSealOpenSegmentFile_CutsUnfinishedTailBeforeSealing(t *testing.T) {
+	dir := t.TempDir()
+	seg := newDiskSegment()
+	seg.txn(10)
+	cut := int64(len(seg.buf))
+	seg.gtid(sampleGTID, 11)
+	seg.begin()
+	seg.rows()
+	path := filepath.Join(dir, "task-1", "mysql-bin.000001.open.e1")
+	seg.write(t, path)
+
+	runner := newDiskRunner(dir, &fakeSyncer{}, &fakeRunnerCheckpointStore{})
+	task := epochTask(tasks.StartConfig{Mode: tasks.StartModeGTID, GTIDSet: sampleGTID + ":1-10"})
+	if err := runner.sealOpenSegmentFile(context.Background(), task, path, "owner"); err != nil {
+		t.Fatalf("seal: %v", err)
+	}
+	sealed := filepath.Join(dir, "task-1", "mysql-bin.000001")
+	info, err := os.Stat(sealed)
+	if err != nil {
+		t.Fatalf("sealed file: %v", err)
+	}
+	if info.Size() != cut {
+		t.Fatalf("sealed size %d, want the file cut at %d", info.Size(), cut)
+	}
+	fh, err := os.Open(sealed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fh.Close()
+	contents, err := binlog.ReadSealedSegmentContents(fh)
+	if err != nil {
+		t.Fatalf("sealed contents: %v", err)
+	}
+	assertGTID(t, "mysql", contents.GTIDs.String(), sampleGTID+":10")
+}
+
+// A failed cut is loud, not silent: the runner raises
+// OPEN_TAIL_CUT_FAILED and still seals the segment.
+func TestSealOpenSegmentFile_SignalsWhenCutFails(t *testing.T) {
+	dir := t.TempDir()
+	seg := newDiskSegment()
+	seg.txn(10)
+	seg.gtid(sampleGTID, 11)
+	seg.begin()
+	seg.rows()
+	path := filepath.Join(dir, "task-1", "mysql-bin.000001.open.e1")
+	seg.write(t, path)
+
+	prev := truncateFile
+	truncateFile = func(string, int64) error { return errors.New("cut denied") }
+	defer func() { truncateFile = prev }()
+
+	var findings []tasks.Finding
+	runner := newDiskRunner(dir, &fakeSyncer{}, &fakeRunnerCheckpointStore{})
+	runner.BindFindings(func(f tasks.Finding) { findings = append(findings, f) }, nil)
+	task := epochTask(tasks.StartConfig{Mode: tasks.StartModeGTID, GTIDSet: sampleGTID + ":1-10"})
+	if err := runner.sealOpenSegmentFile(context.Background(), task, path, "owner"); err != nil {
+		t.Fatalf("seal: %v", err)
+	}
+	if len(findings) != 1 || findings[0].Kind != tasks.FindingOpenTailCutFailed || findings[0].Severity != tasks.FindingCritical {
+		t.Fatalf("findings %+v, want one critical OPEN_TAIL_CUT_FAILED", findings)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "task-1", "mysql-bin.000001")); err != nil {
+		t.Fatalf("the segment still seals: %v", err)
+	}
+}
