@@ -13,7 +13,7 @@ Virtualization.framework 下的 Linux/arm64 guest，其全部流量经原生
 | `clock_window.py` | 编排：`inject.sh clock` 的实际执行体——创建专属 `vm-clock-<run>` 任务（同 proxy 源、GTID start、独立 server_id）→ boot VM → operator `/stop` 主任务 + 停双 compose worker 钉死认领 → `/start` 时钟任务由 VM 认领 → compose worker 恢复主任务 → agent `/faults/clock` ±300s 跳变 → `/stop` 时钟任务 → 断电 VM；证据写 `$SOAK_WORK/vmclock/` |
 | `GatewayVM.swift` | macOS VM 宿主：VZLinuxBootLoader + 三块 virtio 盘 + vsock 设备，无网络设备；按 `gateway-routes.json` 起 `vsock-bridge` 路由 |
 | `vsock_bridge.go` | 原生 Go vsock↔TCP 双向桥（guest 出向到宿主发布端口、宿主入向到 guest agent/worker API） |
-| `worker_supervisor.go` | guest 内 agent：`/status`、`/shutdown`、`/faults/clock`；bearer 令牌 + run 身份 + 盘序列 + 只读根校验，时钟任务一次性、有界 |
+| `worker_supervisor.go` | guest 内 agent：`/status`、`/shutdown`、`/faults/clock`；bearer 令牌 + run 身份 + 盘序列/容量(112MiB..2GiB) + 只读根校验，时钟任务一次性、有界 |
 | `supervisor_core.go` | agent 共用的生命周期/配置/子进程与启动标识、序列校验基础 |
 | `fault_core.go` | 故障任务一次性 job 生命周期（GET 状态 / POST 启动，exit_code 只在 child 完成后出现） |
 | `clock_probe.go` | guest 内一次性探针：记录 `CLOCK_REALTIME/MONOTONIC`，`clock_settime(+300s)` → 等待 → 恢复，输出 `SOAK_CLOCK_*` 事件与 `passed` 结果，自校验 |

@@ -195,8 +195,13 @@ func prepareMount(run string, onMounted func()) (string, error) {
 		return "", errors.New("data A is not ext4")
 	}
 	capBytes := uint64(datafs.Blocks) * uint64(datafs.Bsize)
-	if capBytes < 112<<20 || capBytes > 128<<20 {
-		return "", fmt.Errorf("data A capacity %d outside 112-128MiB", capBytes)
+	// The floor keeps the provenance role (a fresh ext4 of the smallest
+	// prepared image); the ceiling must cover whatever size prepare makes —
+	// the clock task ingests at the live soak rate, so prepare now uses the
+	// host requireImage maximum (attempt-13: 128MiB ENOSPC'd ~100s in at
+	// 600 tps; attempt-15: this bound rejected the larger disk at boot).
+	if capBytes < 112<<20 || capBytes > 2048<<20 {
+		return "", fmt.Errorf("data A capacity %d outside 112MiB-2GiB", capBytes)
 	}
 	entries, err := os.ReadDir(mountPoint)
 	if err != nil {
