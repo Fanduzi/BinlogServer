@@ -384,7 +384,7 @@ sql_meta "CREATE DATABASE IF NOT EXISTS soak_meta;"
 curl -fsS -X PUT "${SOAK_S3_HTTP:-http://127.0.0.1:${SOAK_S3_PORT:-29001}}/binlog-soak" >/dev/null 2>&1 || true
 dc run --rm -T --entrypoint migrate -v "$ROOT_DIR/migrations:/migrations:ro" cp up --path /migrations --dsn "root:root@tcp(meta:3306)/soak_meta?parseTime=true" >>"$SOAK_WORK/logs/migrate.log" 2>&1
 log "phase1b: servers up"
-dc up -d --wait cp w1 w2
+dc up -d --build --wait cp w1 w2
 restore_id="$(docker inspect -f '{{.Id}}' "$SOAK_CONTAINER_PREFIX-restore")"
 [[ "$restore_id" =~ ^[[:xdigit:]]{64}$ ]] || { log "invalid restore container identity"; exit 1; }
 src_a_id="$(docker inspect -f '{{.Id}}' "$SOAK_CONTAINER_PREFIX-src-a")"
