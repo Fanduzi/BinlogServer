@@ -412,7 +412,7 @@ done
 [[ "$(cat "$SOAK_WORK/baseline/source-a-uuid.txt")" != "$(cat "$SOAK_WORK/baseline/source-b-uuid.txt")" ]] || {
   log "source UUIDs are not distinct"; exit 1
 }
-docker exec "$SOAK_CONTAINER_PREFIX-src-b" mysql -uroot -proot -Nse "SELECT @@GLOBAL.GTID_EXECUTED" \
+docker exec "$SOAK_CONTAINER_PREFIX-src-b" mysql -uroot -proot -r -Nse "SELECT @@GLOBAL.GTID_EXECUTED" \
   >"$SOAK_WORK/baseline/source-b-gtid.txt"
 
 # GTID start at the baseline point: the task captures every transaction the
@@ -497,7 +497,7 @@ LOAD_PID=$!
     # Independent of the product's own delay_seconds — verdict derives the
     # catch-up time from this series.
     lag_src="$(src_now || true)"
-    lag_sg="$(docker exec "$SOAK_CONTAINER_PREFIX-$lag_src" mysql -uroot -proot -N -B \
+    lag_sg="$(docker exec "$SOAK_CONTAINER_PREFIX-$lag_src" mysql -uroot -proot -r -N -B \
       -e 'SELECT @@GLOBAL.GTID_EXECUTED' 2>/dev/null | tr -d '[:space:]' || true)"
     lag_cg="$(api "/api/tasks/$TASK_ID/checkpoint" 2>/dev/null | jq -rj '.gtid_set // ""' 2>/dev/null | tr -d '[:space:]' || true)"
     printf '%s\t%s\t%s\t%s\n' "$now" "$lag_src" "${lag_sg:-?}" "${lag_cg:-?}" >>"$SOAK_WORK/lag.tsv"

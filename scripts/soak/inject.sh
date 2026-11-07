@@ -104,12 +104,15 @@ cut_guard() { # cut_guard <live-side>: commit a marker on the live source and
   [[ "$uuid" =~ ^[0-9a-f-]+$ ]] || { echo "cannot read src-$cur uuid" >&2; return 1; }
   cex "$PREFIX-src-$cur" mysql -uroot -proot -e \
     "INSERT INTO soak.t(v,u) VALUES ('switch-guard-marker',1),('switch-guard-marker',2);" || return 1
-  gno="$(gtid_max "$(cex "$PREFIX-src-$cur" mysql -uroot -proot -Nse \
+  gno="$(gtid_max "$(cex "$PREFIX-src-$cur" mysql -uroot -proot -r -Nse \
       'SELECT @@GLOBAL.GTID_EXECUTED' 2>/dev/null | tr -d ' \r\n')" "$uuid")"
   [[ "$gno" =~ ^[0-9]+$ ]] || { echo "cannot read src-$cur GTID tip" >&2; return 1; }
-  for _ in $(seq 1 60); do
+  # after a high-TPS switchover the task replays the promoted source's binlog
+  # backlog before its checkpoint reaches the marker — that can take tens of
+  # minutes, so poll sparsely and long
+  for _ in $(seq 1 300); do
     checkpoint_covers "$uuid" "$gno" && { covered=1; break; }
-    sleep 2
+    sleep 10
   done
   [[ "$covered" == "1" ]] || {
     echo "task checkpoint never covered the switch marker; refusing to cut" >&2; return 1; }
@@ -653,12 +656,12 @@ case "$fault" in
     done
     [[ "$lid" =~ ^[0-9]+$ ]] || { echo "source lock was not confirmed; refusing to cut" >&2; exit 1; }
     covered=0
-    for _ in $(seq 1 60); do
-      current_exec="$(docker exec "$PREFIX-src-$cur" mysql -uroot -proot -Nse "SELECT @@GLOBAL.GTID_EXECUTED" 2>/dev/null | tr -d ' \r\n')"
+    for _ in $(seq 1 120); do
+      current_exec="$(docker exec "$PREFIX-src-$cur" mysql -uroot -proot -r -Nse "SELECT @@GLOBAL.GTID_EXECUTED" 2>/dev/null | tr -d ' \r\n')"
       [[ -n "$current_exec" ]] || { sleep 1; continue; }
       covered="$(docker exec "$PREFIX-src-$next" mysql -uroot -proot -Nse "SELECT GTID_SUBSET('$current_exec', @@GLOBAL.GTID_EXECUTED)" 2>/dev/null | tr -d ' \r\n')"
       [[ "$covered" == "1" ]] && break
-      sleep 1
+      sleep 2
     done
     if [[ "$covered" != "1" ]]; then
       echo "src-$next never caught up to src-$cur; refusing to cut" >&2
@@ -704,12 +707,12 @@ case "$fault" in
     case "$cur" in a) stale=b ;; b) stale=a ;; *) echo "unknown current source: $cur" >&2; exit 1 ;; esac
     resync_replica "$stale" "$cur"
     covered=0
-    for _ in $(seq 1 60); do
-      current_exec="$(cex "$PREFIX-src-$cur" mysql -uroot -proot -Nse "SELECT @@GLOBAL.GTID_EXECUTED" 2>/dev/null | tr -d ' \r\n')"
+    for _ in $(seq 1 300); do
+      current_exec="$(cex "$PREFIX-src-$cur" mysql -uroot -proot -r -Nse "SELECT @@GLOBAL.GTID_EXECUTED" 2>/dev/null | tr -d ' \r\n')"
       [[ -n "$current_exec" ]] || { sleep 1; continue; }
       covered="$(cex "$PREFIX-src-$stale" mysql -uroot -proot -Nse "SELECT GTID_SUBSET('$current_exec', @@GLOBAL.GTID_EXECUTED)" 2>/dev/null | tr -d ' \r\n')"
       [[ "$covered" == "1" ]] && break
-      sleep 1
+      sleep 2
     done
     [[ "$covered" == "1" ]] || { echo "src-$stale never caught up to src-$cur; refusing purged cut" >&2; exit 1; }
     # freeze the stale side, then let the task's checkpoint own one more live
