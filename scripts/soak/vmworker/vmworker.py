@@ -32,8 +32,9 @@ TOOLS_IMAGE = "sha256:4be45df0d819d9c27b6d582b77b1ee451cc6ca025e4bb0c40e8050ba9c
 ROOT_DISK_BYTES = 128 << 20
 # data partitions must absorb the clock task's live ingest (the soak rate) for
 # the whole window plus takeover copies, across every round in a run — a
-# 128 MiB disk ENOSPCs ~100 s into a 600 tps claim (attempt-13, round-1794051488)
-DATA_DISK_BYTES = 4 << 30
+# 128 MiB disk ENOSPCs ~100 s into a 600 tps claim (attempt-13, round-1794051488).
+# GatewayVM requireImage bounds DISK_A/B at 128 MiB..2 GiB — 2 GiB is the max.
+DATA_DISK_BYTES = 2 << 30
 VM_MEMORY_BYTES = 512 << 20
 VM_CPUS = 1
 CLOCK_OFFSET_SEC = 300

@@ -34,7 +34,8 @@ Virtualization.framework 下的 Linux/arm64 guest，其全部流量经原生
   孤立运行必须显式互不相同。
 - VM worker 出向经 `proxy` 主机名映射到 `SOAK_PROXY_SRC_PORT`、
   `SOAK_PROXY_META_PORT`、`SOAK_PROXY_OBJ_PORT` 三条 localhost 发布腿。
-- 数据盘 `data-a/b.ext4` 为 4 GiB sparse 镜像（root 盘 128 MiB）：时钟任务
+- 数据盘 `data-a/b.ext4` 为 2 GiB sparse 镜像（root 盘 128 MiB）——
+  `GatewayVM.requireImage` 硬性界 128 MiB..2 GiB，2 GiB 即上限：时钟任务
   以 soak 速率实时摄入并跨轮次复用同一目录，takeover 还要临时双写，
   128 MiB 约 100 s 即 ENOSPC（attempt-13 round-1794051488）。
 
