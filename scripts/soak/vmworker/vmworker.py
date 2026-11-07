@@ -29,7 +29,11 @@ HERE = Path(__file__).resolve().parent
 INITRAMFS_TREE_SHA = "215ea71af92091457e017a900385b215c5d0582585c0a0270b9f2fe78a5f11eb"
 GUEST_ROOT_SHA = "e7a21338231d09230d075696eb02ef721c57ba37c2b422b5914c1bab8ab1b94e"
 TOOLS_IMAGE = "sha256:4be45df0d819d9c27b6d582b77b1ee451cc6ca025e4bb0c40e8050ba9c86a819"
-DISK_BYTES = 128 << 20
+ROOT_DISK_BYTES = 128 << 20
+# data partitions must absorb the clock task's live ingest (the soak rate) for
+# the whole window plus takeover copies, across every round in a run — a
+# 128 MiB disk ENOSPCs ~100 s into a 600 tps claim (attempt-13, round-1794051488)
+DATA_DISK_BYTES = 4 << 30
 VM_MEMORY_BYTES = 512 << 20
 VM_CPUS = 1
 CLOCK_OFFSET_SEC = 300
@@ -212,8 +216,9 @@ class VMWorker:
         stage = self.workdir / "staging"
         stage.mkdir(exist_ok=True)
         for name in ("root.ext4", "data-a.ext4", "data-b.ext4"):
+            size = ROOT_DISK_BYTES if name == "root.ext4" else DATA_DISK_BYTES
             with open(stage / name, "wb") as fh:
-                fh.truncate(DISK_BYTES)
+                fh.truncate(size)
             os.chmod(stage / name, 0o666)
         fmt = ("for img in root; do /usr/sbin/mke2fs -q -F -t ext4 -m 0 "
                "-E lazy_itable_init=0,lazy_journal_init=0 -d /rootfs /stage/root.ext4; done; "
@@ -230,7 +235,9 @@ class VMWorker:
                     "--entrypoint", "/bin/sh", TOOLS_IMAGE, "-eu", "-c", fmt])
         for name in ("root.ext4", "data-a.ext4", "data-b.ext4"):
             os.chmod(stage / name, 0o600)
-            shutil.copy2(stage / name, self.workdir / name)
+            # Same-filesystem rename: a copy would realise every hole and
+            # store DATA_DISK_BYTES of zeros as evidence.
+            os.replace(stage / name, self.workdir / name)
         self.state.update({"run": run, "token": token, "worker_id": worker_id,
                            "agent_port": agent_port, "api_port": api_port,
                            "prepared": True})

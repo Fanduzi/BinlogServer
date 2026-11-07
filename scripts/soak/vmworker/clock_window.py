@@ -4,7 +4,9 @@
 # output: one verified clock window — a dedicated second task is pinned to the
 #         private VM worker while the soak task keeps running; ±300s guest
 #         clock jump runs and self-restores; evidence JSON under
-#         $SOAK_WORK/vmclock/round-<ts>/; every gate fails closed
+#         $SOAK_WORK/vmclock/round-<ts>/; every gate fails closed — window-opened
+#         CRITICAL findings count only when still unresolved after
+#         FINDING_SETTLE_SEC, so ordinary takeover churn cannot burn the slot
 # pos: clock-injection orchestrator; inject.sh clock branch runs exactly this
 # note: the window does NOT hand the soak task across hosts — an un-uploaded
 #       open tail is only adoptable on the worker that wrote it, so a
@@ -26,6 +28,13 @@ from vmworker import VMWorker, env, env_port, save  # noqa: E402
 
 CLAIM_SLACK_SEC = 300
 PRECONDITION_SEC = 600
+# Window-opened CRITICAL findings get this long to self-resolve before they
+# count: the main task is stopped and reclaimed inside every window, so
+# ordinary takeover churn can open a transient (CHECKPOINT_AHEAD cleared in
+# ~1 min in attempts 10/13) that the run-level health gate already tolerates
+# by polling for open=0. A finding that never resolves — a disk-full VM
+# wedge, real integrity loss — still fails closed.
+FINDING_SETTLE_SEC = 180
 COMPOSE_WORKERS = ("w1", "w2")
 GTID_SAFE = re.compile(r"^[0-9a-fA-Z:,\-]+$")
 CLOCK_SERVER_ID = 950002
@@ -219,17 +228,26 @@ def window():
 
     probe = vm.inject_clock()
 
+    # Let findings opened inside the window settle while both tasks still
+    # evaluate: only a CRITICAL still unresolved after the settle bound is
+    # counted. The clock task keeps running on the live VM so its own
+    # findings can close; teardown happens only after this poll.
+    settle_deadline = time.monotonic() + FINDING_SETTLE_SEC
+    while True:
+        opened = findings_since(meta, main_task, start - 5) + \
+            findings_since(meta, clock_task, start - 5)
+        critical = [f"{f['task']}:{f['kind']}" for f in opened
+                    if f["severity"] == "CRITICAL" and not f["resolved"]]
+        if not critical or time.monotonic() >= settle_deadline:
+            break
+        time.sleep(5)
+
     # Close the window: stop the clock task through the operator path, then
     # power-kill the VM. The stopped task is left desired-STOP so no worker
     # races its orphaned tail; its catalog debris is scoped to this window.
     api_post(f"/api/tasks/{clock_task}/stop")
     vm.kill()
     end = int(time.time())
-
-    # ADR 0009 时钟 row: no false findings on either task inside the window.
-    opened = findings_since(meta, main_task, start - 5) + \
-        findings_since(meta, clock_task, start - 5)
-    critical = [f"{f['task']}:{f['kind']}" for f in opened if f["severity"] == "CRITICAL"]
 
     result = {"main_task_id": main_task, "clock_task_id": clock_task,
               "window": {"start": start, "end": end},

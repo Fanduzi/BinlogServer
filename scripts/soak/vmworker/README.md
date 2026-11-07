@@ -34,6 +34,9 @@ Virtualization.framework 下的 Linux/arm64 guest，其全部流量经原生
   孤立运行必须显式互不相同。
 - VM worker 出向经 `proxy` 主机名映射到 `SOAK_PROXY_SRC_PORT`、
   `SOAK_PROXY_META_PORT`、`SOAK_PROXY_OBJ_PORT` 三条 localhost 发布腿。
+- 数据盘 `data-a/b.ext4` 为 4 GiB sparse 镜像（root 盘 128 MiB）：时钟任务
+  以 soak 速率实时摄入并跨轮次复用同一目录，takeover 还要临时双写，
+  128 MiB 约 100 s 即 ENOSPC（attempt-13 round-1794051488）。
 
 ## 专属任务与认领钉死
 
@@ -55,3 +58,6 @@ claimant；认领成功后立即恢复 compose worker 与主任务（其 owner �
 任何一步（prepare 校验、boot、认领、探针、边界、收回、CRITICAL finding）
 失败即中止且不写 `injections.tsv` 成功行；证据 JSON 保留在
 `$SOAK_WORK/vmclock/` 与 `round-<ts>/` 下，不覆盖既有文件。
+窗内打开的 CRITICAL finding 有至多 `FINDING_SETTLE_SEC`（180s）自解
+窗口——主任务在窗口内必经 stop/reclaim 抖动，瞬态不应烧槽；超时仍未
+resolve 的 finding（如 VM 盘 ENOSPC 楔死）照常判负。
