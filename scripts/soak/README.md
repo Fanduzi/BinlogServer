@@ -186,6 +186,10 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
   若任务曾合法 continue 到 stale 侧（尾=stale），则承认 stale 升格为新主、
   只 resync 不回指，再 `/start`。无条件 `to=$cur` 回指在 continue 之后
   会使覆盖探针永久拒绝（sw0001 实证：任务死亡且 latency 门随之失效）。
+  拒切窗口内负载经代理真实写进 stale 侧（陈旧主承接客户端写即发散）；
+  `resync_replica` 因此以 `replica_exec_mode=IDEMPOTENT` 重连——回放冲突
+  行被活源流覆盖收敛，而非 1062 卡死 applier（dv0001 实证：发散未处理
+  时 purged 追平探测必超时）。
 - `switchover-purged` 先把非活源 resync 到覆盖活源全部 GTID（等不到追平
   拒绝注入），停其复制后经同一 marker 覆盖闸保证切点拒绝，再两次
   FLUSH 后 `PURGE BINARY LOGS TO` 次新文件制造混合 purge 态。切代理后

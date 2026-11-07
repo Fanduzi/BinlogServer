@@ -4,6 +4,10 @@ binlog_format = ROW
 gtid_mode = ON
 enforce_gtid_consistency = ON
 binlog_transaction_compression = OFF
+# relayed transactions must stay in this source's own binlog too: after a
+# refused-cut rejoin, a later promotion must still serve every GTID it has
+# applied — symmetric with src-b.cnf
+log_replica_updates = ON
 # 4h bounds the soak binlog footprint (~7GiB at ~76GiB/day); fault stalls are
 # minute-scale, so this stays far above any replay lag the run can produce.
 binlog_expire_logs_seconds = 14400
@@ -12,3 +16,11 @@ wait_timeout = 120
 # Small segments keep the ≤5min rotation cadence cheap; the orchestrator
 # also FLUSHes on a schedule.
 max_binlog_size = 67108864
+# Same apply-throughput posture as src-b.cnf: either side can end up the
+# replica after a switchover round, and the 600 TPS stream must not
+# outrun the applier or every coverage-guarded cut refuses to inject.
+replica_parallel_type = LOGICAL_CLOCK
+replica_parallel_workers = 32
+replica_preserve_commit_order = ON
+innodb_flush_log_at_trx_commit = 2
+sync_binlog = 0

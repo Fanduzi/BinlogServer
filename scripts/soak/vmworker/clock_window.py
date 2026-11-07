@@ -25,6 +25,7 @@ sys.path.insert(0, str(HERE))
 from vmworker import VMWorker, env, env_port, save  # noqa: E402
 
 CLAIM_SLACK_SEC = 120
+PRECONDITION_SEC = 600
 COMPOSE_WORKERS = ("w1", "w2")
 GTID_SAFE = re.compile(r"^[0-9a-fA-Z:,\-]+$")
 CLOCK_SERVER_ID = 950002
@@ -133,11 +134,15 @@ def window():
     meta = f"{prefix}-meta"
     run = env("SOAK_RUN_ID")
 
-    row = task_row(main_task)
-    owner = row.get("owner_worker_id") or ""
-    if owner not in compose or row.get("state") != "RUNNING":
-        raise SystemExit(f"task {main_task} not owned by a compose worker "
-                         f"(state={row.get('state')} owner={owner}); refusing clock window")
+    def main_owned():
+        r = task_row(main_task)
+        if (r.get("owner_worker_id") or "") in compose and r.get("state") == "RUNNING":
+            return r
+        return None
+    # kill-worker/kill-meta leave the lease degraded for minutes — that is
+    # ordinary recovery, not a refusal state; wait before giving up the slot
+    row = wait_for(main_owned, f"task {main_task} RUNNING on a compose worker",
+                   PRECONDITION_SEC, work)
     main_source = row.get("source") or {}
     if main_source.get("host") != "proxy":
         raise SystemExit("clock task needs the proxy source address the VM route maps")

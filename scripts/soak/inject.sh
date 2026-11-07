@@ -70,8 +70,11 @@ resync_replica() { # resync_replica <stale-side> <live-side>: replicate stale fr
   # the live side needs a replication account too; create idempotently
   cex "$PREFIX-src-$cur" mysql -uroot -proot -e \
     "CREATE USER IF NOT EXISTS 'repl'@'%' IDENTIFIED BY 'replpass'; GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO 'repl'@'%';" || true
+  # IDEMPOTENT: a refused cut leaks live-side traffic onto the stale source, so
+  # its rows collide with the live stream on replay — overwrite them like a real
+  # stale-primary rejoin instead of stalling the applier on 1062 forever
   cex "$PREFIX-src-$stale" mysql -uroot -proot -e \
-    "STOP REPLICA; CHANGE REPLICATION SOURCE TO SOURCE_HOST='src-$cur',SOURCE_USER='repl',SOURCE_PASSWORD='replpass',SOURCE_AUTO_POSITION=1,GET_SOURCE_PUBLIC_KEY=1; START REPLICA;" || true
+    "STOP REPLICA; SET GLOBAL replica_exec_mode=IDEMPOTENT; CHANGE REPLICATION SOURCE TO SOURCE_HOST='src-$cur',SOURCE_USER='repl',SOURCE_PASSWORD='replpass',SOURCE_AUTO_POSITION=1,GET_SOURCE_PUBLIC_KEY=1; START REPLICA;" || true
 }
 uuid_of() { # uuid_of <a|b>: @@server_uuid of that source, lower-cased
   cex "$PREFIX-src-$1" mysql -uroot -proot -Nse "SELECT @@GLOBAL.SERVER_UUID" 2>/dev/null |

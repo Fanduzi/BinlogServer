@@ -90,7 +90,7 @@ esac
                 result, docker, curl, records = self.inject(current)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(f"exec -d soak-src-{current} mysql", docker)
-                self.assertIn(f"exec soak-src-{current} mysql -uroot -proot -Nse SELECT @@GLOBAL.GTID_EXECUTED", docker)
+                self.assertIn(f"exec soak-src-{current} mysql -uroot -proot -r -Nse SELECT @@GLOBAL.GTID_EXECUTED", docker)
                 self.assertIn(f"exec soak-src-{target} mysql -uroot -proot -Nse SELECT GTID_SUBSET", docker)
                 self.assertIn(f"exec soak-src-{target} mysql -uroot -proot -e STOP REPLICA;", docker)
                 self.assertIn(f"exec soak-src-{current} mysql -uroot -proot -e KILL 123", docker)
@@ -158,6 +158,8 @@ esac
         self.assertIn("name=source&to=b&cut=1", curl)
         self.assertNotIn("name=source&to=a", curl)
         self.assertIn("CHANGE REPLICATION SOURCE TO SOURCE_HOST='src-a'", docker)
+        # a rejoin after leaked client writes must absorb row conflicts, not stall
+        self.assertIn("replica_exec_mode=IDEMPOTENT", docker)
         self.assertIn("/start", curl)
         self.assertIn("\tswitchover-stale\t", records)
 
@@ -170,6 +172,7 @@ esac
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(f"exec soak-src-{stale} mysql -uroot -proot -e STOP REPLICA;", docker)
                 self.assertIn(f"exec soak-src-{stale} mysql -uroot -proot -Nse SELECT GTID_SUBSET", docker)
+                self.assertIn("replica_exec_mode=IDEMPOTENT", docker)
                 self.assertIn("switch-guard-marker", docker)
                 self.assertIn(f"exec soak-src-{stale} mysql -uroot -proot -e FLUSH BINARY LOGS;", docker)
                 self.assertIn(f"exec soak-src-{stale} mysql -uroot -proot -e PURGE BINARY LOGS TO 'mysql-bin.000002';", docker)
