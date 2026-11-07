@@ -24,7 +24,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from vmworker import VMWorker, env, env_port, save  # noqa: E402
 
-CLAIM_SLACK_SEC = 120
+CLAIM_SLACK_SEC = 300
 PRECONDITION_SEC = 600
 COMPOSE_WORKERS = ("w1", "w2")
 GTID_SAFE = re.compile(r"^[0-9a-fA-Z:,\-]+$")
@@ -72,7 +72,7 @@ def docker(*args, timeout=60, check=True):
 
 
 def mysql(container, sql):
-    proc = docker("exec", container, "mysql", "-uroot", "-proot", "-Nse", sql)
+    proc = docker("exec", container, "mysql", "-uroot", "-proot", "-r", "-Nse", sql)
     return proc.stdout.strip()
 
 
@@ -86,7 +86,10 @@ def src_now(proxy_ctrl):
 
 
 def clean_gtid(value):
-    value = (value or "").replace("\r", "").replace("\n", "").replace(" ", "")
+    # -r keeps GTID_EXECUTED's real newline; strip the escaped form too so a
+    # batch-mode read elsewhere can never poison the set with a literal \n
+    value = (value or "").replace("\\n", "").replace("\r", "") \
+                        .replace("\n", "").replace(" ", "")
     if not value or not GTID_SAFE.match(value):
         return None
     return value
@@ -192,7 +195,7 @@ def window():
     api_post(f"/api/tasks/{main_task}/stop")
     docker("stop", *compose, timeout=90)
     api_post(f"/api/tasks/{clock_task}/start")
-    dc = docker("compose", "-f", env("COMPOSE_FILE"), "up", "-d",
+    dc = docker("compose", "-f", env("COMPOSE_FILE"), "up", "-d", "--no-deps",
                 *COMPOSE_WORKERS, timeout=120, check=False)
     if dc.returncode != 0:
         docker("start", *compose, timeout=90)
