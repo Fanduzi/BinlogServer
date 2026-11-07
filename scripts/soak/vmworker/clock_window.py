@@ -209,44 +209,57 @@ def window():
     if dc.returncode != 0:
         docker("start", *compose, timeout=90)
 
-    def claimed():
-        row = task_row(clock_task)
-        if row.get("owner_worker_id") == vm_id and row.get("state") == "RUNNING":
-            return row
-        return None
-    wait_for(claimed, f"clock task claim by {vm_id}", CLAIM_SLACK_SEC, evidence)
-    claimed_at = int(time.time())
+    def cleanup():
+        # A mid-window abort must not strand the clock task desired-RUN — an
+        # orphaned claim has no runner, opens TASK_NO_PROGRESS forever, and
+        # stalls the whole fault gate (blocker ck0006 follow-up). Always
+        # release the claim, kill the VM, and restore the compose workers +
+        # soak task; every op is idempotent on the success path too.
+        for op in (lambda: api_post(f"/api/tasks/{clock_task}/stop"),
+                   lambda: vm.kill(),
+                   lambda: docker("compose", "-f", env("COMPOSE_FILE"), "up",
+                                  "-d", "--no-deps", *COMPOSE_WORKERS,
+                                  timeout=120, check=False),
+                   lambda: api_post(f"/api/tasks/{main_task}/start")):
+            try:
+                op()
+            except Exception:
+                pass
+    try:
+        def claimed():
+            row = task_row(clock_task)
+            if row.get("owner_worker_id") == vm_id and row.get("state") == "RUNNING":
+                return row
+            return None
+        wait_for(claimed, f"clock task claim by {vm_id}", CLAIM_SLACK_SEC, evidence)
+        claimed_at = int(time.time())
 
-    def main_running():
-        row = task_row(main_task)
-        if row.get("state") == "RUNNING" and (row.get("owner_worker_id") or "") in compose:
-            return row
-        return None
-    api_post(f"/api/tasks/{main_task}/start")
-    wait_for(main_running, "soak task back on a compose worker", CLAIM_SLACK_SEC, evidence)
-    main_back_at = int(time.time())
+        def main_running():
+            row = task_row(main_task)
+            if row.get("state") == "RUNNING" and (row.get("owner_worker_id") or "") in compose:
+                return row
+            return None
+        api_post(f"/api/tasks/{main_task}/start")
+        wait_for(main_running, "soak task back on a compose worker", CLAIM_SLACK_SEC, evidence)
+        main_back_at = int(time.time())
 
-    probe = vm.inject_clock()
+        probe = vm.inject_clock()
 
-    # Let findings opened inside the window settle while both tasks still
-    # evaluate: only a CRITICAL still unresolved after the settle bound is
-    # counted. The clock task keeps running on the live VM so its own
-    # findings can close; teardown happens only after this poll.
-    settle_deadline = time.monotonic() + FINDING_SETTLE_SEC
-    while True:
-        opened = findings_since(meta, main_task, start - 5) + \
-            findings_since(meta, clock_task, start - 5)
-        critical = [f"{f['task']}:{f['kind']}" for f in opened
-                    if f["severity"] == "CRITICAL" and not f["resolved"]]
-        if not critical or time.monotonic() >= settle_deadline:
-            break
-        time.sleep(5)
-
-    # Close the window: stop the clock task through the operator path, then
-    # power-kill the VM. The stopped task is left desired-STOP so no worker
-    # races its orphaned tail; its catalog debris is scoped to this window.
-    api_post(f"/api/tasks/{clock_task}/stop")
-    vm.kill()
+        # Let findings opened inside the window settle while both tasks still
+        # evaluate: only a CRITICAL still unresolved after the settle bound is
+        # counted. The clock task keeps running on the live VM so its own
+        # findings can close; teardown happens only after this poll.
+        settle_deadline = time.monotonic() + FINDING_SETTLE_SEC
+        while True:
+            opened = findings_since(meta, main_task, start - 5) + \
+                findings_since(meta, clock_task, start - 5)
+            critical = [f"{f['task']}:{f['kind']}" for f in opened
+                        if f["severity"] == "CRITICAL" and not f["resolved"]]
+            if not critical or time.monotonic() >= settle_deadline:
+                break
+            time.sleep(5)
+    finally:
+        cleanup()
     end = int(time.time())
 
     result = {"main_task_id": main_task, "clock_task_id": clock_task,
