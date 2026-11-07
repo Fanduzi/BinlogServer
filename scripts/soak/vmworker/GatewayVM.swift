@@ -902,8 +902,12 @@ loader.commandLine = "console=hvc0 root=/dev/vda ro init=/init soak_run=\(runID)
 let configuration = VZVirtualMachineConfiguration()
 configuration.platform = VZGenericPlatformConfiguration()
 configuration.bootLoader = loader
-configuration.cpuCount = 1
-configuration.memorySize = 512 * 1024 * 1024
+// 600tps ingest plus checkpoint/verify/upload inside one guest needs real
+// headroom: at 512MiB/1CPU the binlog-server was oom-killed ~2min into a
+// round-2 window (blocker ck0006). 2GiB/2CPU stays tiny for the host and
+// the VM is power-killed after each probe.
+configuration.cpuCount = 2
+configuration.memorySize = 2 * 1024 * 1024 * 1024
 let serial = VZVirtioConsoleDeviceSerialPortConfiguration()
 serial.attachment = VZFileHandleSerialPortAttachment(
     fileHandleForReading: nil, fileHandleForWriting: FileHandle.standardOutput)
