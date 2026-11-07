@@ -682,6 +682,11 @@ case "$fault" in
     lid=""
     trap - EXIT INT TERM
     sleep "$dur"
+    # mutual resync: each side keeps pulling the other so no committed GTID
+    # ever sits uncovered on one source — otherwise a later promotion meets a
+    # primary whose purged set the backup cannot span and is rightly refused
+    resync_replica "$cur" "$next" || true
+    resync_replica "$next" "$cur" || true
     record "SOURCE_SWITCHOVER" ;;
   switchover-stale)
     # the stale side is whichever backend is NOT live: it lacks the live side's
@@ -698,6 +703,7 @@ case "$fault" in
     curl -fsS "$PROXY_CTRL/point?name=source&to=$stale&cut=1"
     sleep "$dur"
     repoint_chain_tail "$cur" "$stale"
+    resync_replica "$cur" "$stale" || true
     curl -fsS "${AUTH[@]}" -X POST "$API/api/tasks/$TASK_ID/start" >/dev/null 2>&1 || true
     record "STORAGE_INCONSISTENT,STREAM_REGRESSION,TASK_FAILED,SOURCE_UNREACHABLE,DUMP_STALLED" ;;
   switchover-purged)
@@ -733,6 +739,7 @@ case "$fault" in
     curl -fsS "$PROXY_CTRL/point?name=source&to=$stale&cut=1"
     sleep "$dur"
     repoint_chain_tail "$cur" "$stale"
+    resync_replica "$cur" "$stale" || true
     curl -fsS "${AUTH[@]}" -X POST "$API/api/tasks/$TASK_ID/start" >/dev/null 2>&1 || true
     record "SOURCE_SWITCHOVER" "src-$stale" ;;
   kill-worker)
