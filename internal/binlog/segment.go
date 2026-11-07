@@ -1,11 +1,12 @@
 // Package binlog provides module-level functionality for binlog.
 // input: an on-disk binlog segment basename
-// output: the source file, numeric index, epoch, and whether the name is an open segment, plus OpenName and SealedName; a rejected name including .takeover-* is neither
+// output: the source file, numeric index, epoch, and whether the name is an open segment, plus OpenName, SealedName and SealedRenameCandidates (the names an open file may already hold after a seal); a rejected name including .takeover-* is neither
 // pos: the one segment-name classifier shared by the runner, durable resume, and the tasks disk scan
 // note: if this file changes, update this header and module README.md.
 package binlog
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 )
@@ -67,6 +68,22 @@ func ClassifySegment(name string) (SegmentName, bool) {
 func OpenName(name string) bool {
 	named, ok := ClassifySegment(name)
 	return ok && named.Open
+}
+
+// SealedRenameCandidates is the basenames an open segment may already hold
+// on disk when a seal renamed it after an order snapshot was taken: the
+// epoch-marked sealed name first, then the plain source name, matching the
+// runner's seal target rule. It is nil for a name that is not an open
+// segment.
+func SealedRenameCandidates(name string) []string {
+	named, ok := ClassifySegment(name)
+	if !ok || !named.Open {
+		return nil
+	}
+	if named.Epoch <= 0 {
+		return []string{named.Source}
+	}
+	return []string{fmt.Sprintf("%s%s%d", named.Source, sealedEpochMark, named.Epoch), named.Source}
 }
 
 // SealedName reports that basename is a sealed segment.
