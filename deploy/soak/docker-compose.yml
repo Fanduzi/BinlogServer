@@ -8,10 +8,33 @@
 # faults and source switchovers all live on their interfaces.
 name: binlog-soak
 
+# Intra-stack name resolution is pinned: Docker's embedded DNS answers with
+# TTL=0, so every reconnect in a fault churn bursts a query at the resolver,
+# and under sustained load those UDP reads intermittently time out — lease
+# renewals fail, tasks bounce, checkpoint coverage stalls (ck0010). Static
+# hosts entries on a fixed subnet keep the resolver off the hot path and
+# survive container restarts, which regenerate /etc/hosts from this config.
+x-soak-hosts: &soak-hosts
+  - "src-a:10.99.88.11"
+  - "src-b:10.99.88.12"
+  - "meta:10.99.88.13"
+  - "s3mock:10.99.88.14"
+  - "http503:10.99.88.15"
+  - "proxy:10.99.88.16"
+  - "proxy-meta:10.99.88.17"
+  - "cp:10.99.88.18"
+  - "w1:10.99.88.19"
+  - "w2:10.99.88.20"
+  - "restore:10.99.88.21"
+
 services:
   src-a:
     image: mysql:8.0
     container_name: ${SOAK_CONTAINER_PREFIX:-soak}-src-a
+    networks:
+      soaknet:
+        ipv4_address: 10.99.88.11
+    extra_hosts: *soak-hosts
     environment:
       MYSQL_ROOT_PASSWORD: root
       TZ: UTC
@@ -30,6 +53,10 @@ services:
   src-b:
     image: mysql:8.0
     container_name: ${SOAK_CONTAINER_PREFIX:-soak}-src-b
+    networks:
+      soaknet:
+        ipv4_address: 10.99.88.12
+    extra_hosts: *soak-hosts
     environment:
       MYSQL_ROOT_PASSWORD: root
       TZ: UTC
@@ -48,6 +75,10 @@ services:
   meta:
     image: mysql:8.0
     container_name: ${SOAK_CONTAINER_PREFIX:-soak}-meta
+    networks:
+      soaknet:
+        ipv4_address: 10.99.88.13
+    extra_hosts: *soak-hosts
     environment:
       MYSQL_ROOT_PASSWORD: root
       MYSQL_DATABASE: soak_meta
@@ -68,6 +99,10 @@ services:
   s3mock:
     image: adobe/s3mock:latest
     container_name: ${SOAK_CONTAINER_PREFIX:-soak}-s3mock
+    networks:
+      soaknet:
+        ipv4_address: 10.99.88.14
+    extra_hosts: *soak-hosts
     # the CNB app runs as a non-root user that cannot write the root-owned
     # volume — it is a test mock, run it as root
     user: "0"
@@ -91,6 +126,10 @@ services:
   http503:
     image: python:3.12-slim
     container_name: ${SOAK_CONTAINER_PREFIX:-soak}-http503
+    networks:
+      soaknet:
+        ipv4_address: 10.99.88.15
+    extra_hosts: *soak-hosts
     command: python3 -c "from http.server import *; s=HTTPServer(('',9000),type('H',(BaseHTTPRequestHandler,),{'do_GET':lambda s:s.send_error(503),'do_PUT':lambda s:s.send_error(503),'do_POST':lambda s:s.send_error(503),'do_HEAD':lambda s:s.send_error(503),'do_DELETE':lambda s:s.send_error(503),'log_message':lambda *a:None})); s.serve_forever()"
 
   proxy:
@@ -98,6 +137,10 @@ services:
       context: .
       dockerfile: proxy.Dockerfile
     container_name: ${SOAK_CONTAINER_PREFIX:-soak}-proxy
+    networks:
+      soaknet:
+        ipv4_address: 10.99.88.16
+    extra_hosts: *soak-hosts
     cap_add:
       - NET_ADMIN
     environment:
@@ -121,6 +164,10 @@ services:
       context: .
       dockerfile: proxy.Dockerfile
     container_name: ${SOAK_CONTAINER_PREFIX:-soak}-proxy-meta
+    networks:
+      soaknet:
+        ipv4_address: 10.99.88.17
+    extra_hosts: *soak-hosts
     cap_add:
       - NET_ADMIN
     environment:
@@ -141,6 +188,10 @@ services:
       args:
         GO_IMAGE: "${SOAK_GO_IMAGE:-golang:1.26-bookworm}"
     container_name: ${SOAK_CONTAINER_PREFIX:-soak}-cp
+    networks:
+      soaknet:
+        ipv4_address: 10.99.88.18
+    extra_hosts: *soak-hosts
     restart: unless-stopped
     depends_on:
       meta:
@@ -184,6 +235,10 @@ services:
       args:
         GO_IMAGE: "${SOAK_GO_IMAGE:-golang:1.26-bookworm}"
     container_name: ${SOAK_CONTAINER_PREFIX:-soak}-w1
+    networks:
+      soaknet:
+        ipv4_address: 10.99.88.19
+    extra_hosts: *soak-hosts
     restart: unless-stopped
     depends_on:
       cp:
@@ -236,6 +291,10 @@ services:
       args:
         GO_IMAGE: "${SOAK_GO_IMAGE:-golang:1.26-bookworm}"
     container_name: ${SOAK_CONTAINER_PREFIX:-soak}-w2
+    networks:
+      soaknet:
+        ipv4_address: 10.99.88.20
+    extra_hosts: *soak-hosts
     restart: unless-stopped
     depends_on:
       cp:
@@ -284,6 +343,10 @@ services:
   restore:
     image: mysql:8.0
     container_name: ${SOAK_CONTAINER_PREFIX:-soak}-restore
+    networks:
+      soaknet:
+        ipv4_address: 10.99.88.21
+    extra_hosts: *soak-hosts
     environment:
       MYSQL_ROOT_PASSWORD: root
       TZ: UTC
@@ -304,3 +367,9 @@ volumes:
   cp-data:
   w1-data:
   w2-data:
+
+networks:
+  soaknet:
+    ipam:
+      config:
+        - subnet: 10.99.88.0/24

@@ -10,7 +10,7 @@
 
 | 文件 | 角色 |
 |---|---|
-| `docker-compose.yml` | 唯一拓扑定义：src-a/src-b（GTID 双源）、meta、s3mock、http503、proxy、proxy-meta、cp、w1、w2、restore |
+| `docker-compose.yml` | 唯一拓扑定义：src-a/src-b（GTID 双源）、meta、s3mock、http503、proxy、proxy-meta、cp、w1、w2、restore；固定子网 `10.99.88.0/24` + 每服务静态 IP + 每服务 `extra_hosts` 全量栈内映射——内嵌 DNS 的 TTL=0 应答在重连风暴下间歇超时、拖死租约续期与 checkpoint 覆盖（ck0010），静态化后栈内解析不再走 DNS，且容器重启重生成 `/etc/hosts` 仍带条目 |
 | `Dockerfile` | binlog-server/migrate 一体化镜像（builder 默认 `golang:1.26-bookworm`，跟随 go.mod） |
 | `proxy.Dockerfile` | 代理镜像：python + iproute2/iptables/curl（netem/断连/重指需要） |
 | `proxy.py` | TCP 转发 + `/point` 控制 API：重指上游、`cut=1` 断活连接、`/status` 查当前指向；`PROXY_LINKS` env 限定本进程服务的腿（proxy 跑 `source,minio`，proxy-meta 跑 `meta`）；上游连接仅建连限时 10s，建连后解除超时（binlog dump 空闲 >10s 不得被掐断） |
