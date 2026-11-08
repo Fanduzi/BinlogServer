@@ -112,8 +112,13 @@ cut_guard() { # cut_guard <live-side>: commit a marker on the live source and
   [[ "$gno" =~ ^[0-9]+$ ]] || { echo "cannot read src-$cur GTID tip" >&2; return 1; }
   # after a high-TPS switchover the task replays the promoted source's binlog
   # backlog before its checkpoint reaches the marker — that can take tens of
-  # minutes, so poll sparsely and long
-  for _ in $(seq 1 300); do
+  # minutes, so poll sparsely and long. The worst case is stacked: the stale
+  # leg itself burns up to this bound while the task sits on the other side,
+  # so the purged leg inherits a coverage debt ≈ the stale window duration
+  # plus lease-bounce replay drag — attempt-18 R2 needed >50 min here and the
+  # slot refused at the old 300×10s bound. 540×10s = 90 min covers the stale
+  # window (~55 min) plus replay margin; refusal still fails closed.
+  for _ in $(seq 1 540); do
     checkpoint_covers "$uuid" "$gno" && { covered=1; break; }
     sleep 10
   done
