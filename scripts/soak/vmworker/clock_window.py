@@ -27,6 +27,14 @@ sys.path.insert(0, str(HERE))
 from vmworker import VMWorker, env, env_port, save  # noqa: E402
 
 CLAIM_SLACK_SEC = 300
+# The soak task's return to a compose worker needs a wider bound than the
+# VM-claim slack: the open tail is local to the writer worker, so a claim on
+# the other worker yields SEGMENT_NOT_ON_WORKER and the lease must bounce —
+# after stacked kill-worker/switchover churn that recovery took ~6 min in
+# attempt-17 R2, past the 300 s budget, and burned the slot. 900 s covers
+# the observed worst case with headroom; correctness still fails closed via
+# wait_for's error reporting.
+MAIN_BACK_SEC = 900
 PRECONDITION_SEC = 600
 # Window-opened CRITICAL findings get this long to self-resolve before they
 # count: the main task is stopped and reclaimed inside every window, so
@@ -240,7 +248,7 @@ def window():
                 return row
             return None
         api_post(f"/api/tasks/{main_task}/start")
-        wait_for(main_running, "soak task back on a compose worker", CLAIM_SLACK_SEC, evidence)
+        wait_for(main_running, "soak task back on a compose worker", MAIN_BACK_SEC, evidence)
         main_back_at = int(time.time())
 
         probe = vm.inject_clock()
