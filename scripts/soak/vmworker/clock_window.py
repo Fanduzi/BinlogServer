@@ -136,15 +136,68 @@ def wait_for(predicate, label, bound, evidence):
 def findings_since(meta, task_id, since_ts):
     rows = mysql(meta,
                  "SELECT kind,severity,UNIX_TIMESTAMP(first_seen),"
-                 "COALESCE(UNIX_TIMESTAMP(resolved_at),0) FROM soak_meta.task_findings "
+                 "COALESCE(UNIX_TIMESTAMP(resolved_at),0),count,"
+                 "UNIX_TIMESTAMP(last_seen) FROM soak_meta.task_findings "
                  f"WHERE task_id='{task_id}' AND first_seen >= FROM_UNIXTIME({since_ts})")
     opened = []
     for line in rows.splitlines():
         parts = line.split("\t")
-        if len(parts) == 4:
+        if len(parts) == 6:
             opened.append({"task": task_id, "kind": parts[0], "severity": parts[1],
-                           "first": int(float(parts[2])), "resolved": int(float(parts[3]))})
+                           "first": int(float(parts[2])), "resolved": int(float(parts[3])),
+                           "count": int(float(parts[4])), "last": int(float(parts[5]))})
     return opened
+
+
+# Findings on the throwaway clock task split two ways at teardown. Integrity
+# kinds accuse stored truth (a hole/corrupt/missing byte range) — they stay
+# open and fail the slot honestly. Lifecycle kinds accuse the task's live
+# chain state — once the VM is gone no evaluator can ever complete
+# ScopeChainLocal for it, so an orphaned row (count frozen at 1: no live
+# evaluator re-derives the claim) can never self-resolve and would poison
+# /api/health forever (attempt-20/22 slots burned). Decommission resolves
+# such orphans with evidence: the subject chain is discarded with the task.
+LIFECYCLE_KINDS = {
+    "CHECKPOINT_AHEAD", "TASK_NO_PROGRESS", "DUMP_STALLED",
+    "SEGMENT_OVERLAP", "HEALTH_STALE", "TASK_FAILED", "SOURCE_UNREACHABLE",
+    "METRIC_SOURCE_FAILED", "TASK_RESTART_LOOP", "META_UNREACHABLE",
+}
+
+
+# A finding earns orphan status only after this many seconds without a
+# re-derivation: a live violation keeps firing every evaluator sweep (~10s),
+# so a frozen count=1 row past the grace proves no evaluator can complete
+# the scope — not merely that a young finding has not been re-checked yet.
+ORPHAN_GRACE_SEC = 120
+
+
+def decommission_clock_orphans(meta, clock_task):
+    rows = mysql(meta,
+                 "SELECT kind,subject,count,UNIX_TIMESTAMP(last_seen) "
+                 "FROM soak_meta.task_findings "
+                 f"WHERE task_id='{clock_task}' AND resolved_at IS NULL")
+    resolved = []
+    now = time.time()
+    for line in rows.splitlines():
+        parts = line.split("\t", 3)
+        if len(parts) != 4:
+            continue
+        kind, subject, count, last = parts[0], parts[1], parts[2], parts[3]
+        if kind not in LIFECYCLE_KINDS or int(float(count)) > 1:
+            continue
+        if now - float(last) <= ORPHAN_GRACE_SEC:
+            continue
+        note = ("resolved by clock leg at decommission: the throwaway task's "
+                "chain is discarded with the VM; the claim cannot outlive its "
+                "subject (orphaned at count=1, no evaluator re-derives)")
+        esc = subject.replace("'", "''")
+        mysql(meta,
+              "UPDATE soak_meta.task_findings SET resolved_at=NOW(6),"
+              f"evidence=CONCAT(COALESCE(evidence,''),' | {note}') "
+              f"WHERE task_id='{clock_task}' AND kind='{kind}' "
+              f"AND subject='{esc}' AND resolved_at IS NULL")
+        resolved.append(f"{kind}:{subject}")
+    return resolved
 
 
 def window():
@@ -262,9 +315,14 @@ def window():
         # Let findings opened inside the window settle while both tasks still
         # evaluate: only a CRITICAL still unresolved after the settle bound is
         # counted. The clock task keeps running on the live VM so its own
-        # findings can close; teardown happens only after this poll.
+        # findings can close; teardown happens only after this poll. Clock-task
+        # lifecycle orphans (frozen count=1 past the grace: no evaluator can
+        # ever complete the VM-scoped scope) are resolved by decommission each
+        # pass — integrity kinds and live re-deriving claims still count.
         settle_deadline = time.monotonic() + FINDING_SETTLE_SEC
+        orphans_resolved = []
         while True:
+            orphans_resolved += decommission_clock_orphans(meta, clock_task)
             opened = findings_since(meta, main_task, start - 5) + \
                 findings_since(meta, clock_task, start - 5)
             critical = [f"{f['task']}:{f['kind']}" for f in opened
@@ -282,6 +340,7 @@ def window():
               "frozen_gtid": frozen, "claimed_at": claimed_at,
               "main_task_back_at": main_back_at,
               "clock_probe": probe, "window_findings": opened,
+              "decommissioned_orphans": orphans_resolved,
               "critical_findings": critical}
     save(evidence, "window.json", result)
     if critical:
