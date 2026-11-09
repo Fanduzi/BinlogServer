@@ -1036,7 +1036,7 @@ func startWorkerHeartbeatLoop(ctx context.Context, sink workerHeartbeatSink, wor
 	}
 
 	report := func(status string) {
-		timeoutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		timeoutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 
 		err := sink.UpsertWorkerHeartbeat(timeoutCtx, tasks.WorkerHeartbeat{
@@ -1124,7 +1124,7 @@ func startWorkerRegistrationRenewLoop(
 		case <-ticker.C:
 			// 单次续约调用设置短超时，避免某次 DB 卡顿把整个续约循环长期阻塞。
 			// 超时/错误只会进入重试路径，不会直接判定失租。
-			timeoutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			timeoutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			ok, err := store.RenewWorkerRegistration(timeoutCtx, workerID, sessionID, ttl)
 			cancel()
 			if err != nil {
