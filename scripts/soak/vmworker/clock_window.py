@@ -41,8 +41,14 @@ PRECONDITION_SEC = 600
 # ordinary takeover churn can open a transient (CHECKPOINT_AHEAD cleared in
 # ~1 min in attempts 10/13) that the run-level health gate already tolerates
 # by polling for open=0. A finding that never resolves — a disk-full VM
-# wedge, real integrity loss — still fails closed.
-FINDING_SETTLE_SEC = 180
+# wedge, real integrity loss — still fails closed. Attempt-20 showed the
+# bound must also cover handback turbulence: while the main task is
+# reclaimed and replays its backlog, metadata congestion can leave the VM
+# evaluator's checkpoint probe incomplete for minutes, freezing the last
+# transient of a cold-start pos-ahead burst mid-settle (slot 34 burned with
+# the tail finding ~6 min old). 900 s rides out that turbulence; the VM and
+# its evaluator stay alive through the whole poll.
+FINDING_SETTLE_SEC = 900
 COMPOSE_WORKERS = ("w1", "w2")
 GTID_SAFE = re.compile(r"^[0-9a-fA-Z:,\-]+$")
 CLOCK_SERVER_ID = 950002
