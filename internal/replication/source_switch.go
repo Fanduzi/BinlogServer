@@ -333,6 +333,18 @@ func (r *MySQLRunner) prepareSourceIdentity(ctx context.Context, task tasks.Task
 	}
 	recorded := chain[len(chain)-1]
 	session.active = recorded
+	// A FILE_POS resume is only meaningful in the file space of the source
+	// that wrote it: file numbering is per-server and a checkpoint position
+	// recorded under another identity lands past uncovered events (attempt-21
+	// R2 anchored mid-000278 on the new source and skipped 7849 committed
+	// GTIDs forever). When the resume file's stint owner is not the connected
+	// source, the GTID set is the only honest resume — it names stored
+	// coverage directly and cannot skip forward.
+	if start.Mode == tasks.StartModeFilePos && start.File != "" {
+		if idx := tasks.SourceStintOf(start.File, chain); idx >= 0 && chain[idx] != connected && strings.TrimSpace(gtidFallback) != "" {
+			start = tasks.StartConfig{Mode: tasks.StartModeGTID, GTIDSet: strings.TrimSpace(gtidFallback)}
+		}
+	}
 	if recorded == connected {
 		marker := loadResumeGTID(dir)
 		session.resumeGTID = marker

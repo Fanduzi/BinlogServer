@@ -375,6 +375,80 @@ func TestRun_FilePos1236OnNewServerContinuesByGTID(t *testing.T) {
 	}
 }
 
+// attempt-21 R2: a FILE_POS resume whose file names another source's stint
+// space lands past uncovered events on the connected source — file numbers
+// are per-server, so the position skips committed GTIDs the GTID set would
+// have streamed. The resume must fall back to the stored GTID set instead.
+func TestRun_FilePosResumeOnForeignStintContinuesByGTID(t *testing.T) {
+	const oldID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+	const newID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "task-1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeSourceChain(filepath.Join(dir, "task-1"), []string{oldID, newID}); err != nil {
+		t.Fatal(err)
+	}
+	ours := oldID + ":1-4," + newID + ":1-4003596"
+	fetcher := &fakeSourceMetaFetcher{serverUUID: newID}
+	syncer := &fakeSyncer{connID: 11, streamer: &fakeStreamer{results: []streamResult{{err: context.Canceled}}}}
+	runner := &MySQLRunner{
+		dataDir: dir,
+		fetcher: fetcher,
+		checkpointStore: &fakeRunnerCheckpointStore{loadOK: true, loadCheckpoint: binlog.Checkpoint{
+			File: "mysql-bin.000278", Pos: 40000, GTIDSet: ours,
+		}},
+		newSyncer: func(goreplication.BinlogSyncerConfig) binlogSyncer { return syncer },
+		writerOpener: func(_ tasks.Task, fileName string, initialPos uint32) (io.Closer, *binlog.Writer, string, error) {
+			return &fakeCloser{}, binlog.NewWriter(&fakeSyncFile{}, binlog.Checkpoint{File: fileName, Pos: initialPos}), filepath.Join(dir, "task-1", fileName), nil
+		},
+		killDump: func(tasks.SourceConfig, uint32) error { return nil },
+	}
+	if err := runner.Run(context.Background(), newRunnerTask(tasks.StartConfig{
+		Mode: tasks.StartModeFilePos, File: "mysql-bin.000278", Pos: 40000,
+	})); err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatalf("err %v", err)
+	}
+	if syncer.startPosCalls != 0 || syncer.startGTIDCalls != 1 {
+		t.Fatalf("pos=%d gtid=%d: foreign-stint file/pos resume must convert to GTID", syncer.startPosCalls, syncer.startGTIDCalls)
+	}
+}
+
+// Same-source FILE_POS resumes keep working: the file's stint owner is the
+// connected source, so the position is in that source's own file space.
+func TestRun_FilePosResumeOnOwnStintStaysFilePos(t *testing.T) {
+	const newID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "task-1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeSourceChain(filepath.Join(dir, "task-1"), []string{newID}); err != nil {
+		t.Fatal(err)
+	}
+	fetcher := &fakeSourceMetaFetcher{serverUUID: newID}
+	syncer := &fakeSyncer{connID: 11, streamer: &fakeStreamer{results: []streamResult{{err: context.Canceled}}}}
+	runner := &MySQLRunner{
+		dataDir: dir,
+		fetcher: fetcher,
+		checkpointStore: &fakeRunnerCheckpointStore{loadOK: true, loadCheckpoint: binlog.Checkpoint{
+			File: "mysql-bin.000278", Pos: 40000, GTIDSet: newID + ":1-4003596",
+		}},
+		newSyncer: func(goreplication.BinlogSyncerConfig) binlogSyncer { return syncer },
+		writerOpener: func(_ tasks.Task, fileName string, initialPos uint32) (io.Closer, *binlog.Writer, string, error) {
+			return &fakeCloser{}, binlog.NewWriter(&fakeSyncFile{}, binlog.Checkpoint{File: fileName, Pos: initialPos}), filepath.Join(dir, "task-1", fileName), nil
+		},
+		killDump: func(tasks.SourceConfig, uint32) error { return nil },
+	}
+	if err := runner.Run(context.Background(), newRunnerTask(tasks.StartConfig{
+		Mode: tasks.StartModeFilePos, File: "mysql-bin.000278", Pos: 40000,
+	})); err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatalf("err %v", err)
+	}
+	if syncer.startPosCalls != 1 || syncer.startGTIDCalls != 0 {
+		t.Fatalf("pos=%d gtid=%d: own-stint file/pos resume must stay FILE_POS", syncer.startPosCalls, syncer.startGTIDCalls)
+	}
+}
+
 func TestRun_SwitchAtStartStopsWhenGTIDMissing(t *testing.T) {
 	const oldID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 	const newID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
