@@ -272,10 +272,6 @@ def window():
     api_post(f"/api/tasks/{main_task}/stop")
     docker("stop", *compose, timeout=90)
     api_post(f"/api/tasks/{clock_task}/start")
-    dc = docker("compose", "-f", env("COMPOSE_FILE"), "up", "-d", "--no-deps",
-                *COMPOSE_WORKERS, timeout=120, check=False)
-    if dc.returncode != 0:
-        docker("start", *compose, timeout=90)
 
     def cleanup():
         # A mid-window abort must not strand the clock task desired-RUN — an
@@ -291,7 +287,10 @@ def window():
                    lambda: api_post(f"/api/tasks/{main_task}/start")):
             try:
                 op()
-            except Exception:
+            except BaseException:
+                # api_post raises SystemExit on HTTP errors; swallowing only
+                # Exception would let one failed op abort the rest of the
+                # restore path and strand the soak task desired-STOP.
                 pass
     try:
         def claimed():
@@ -301,6 +300,16 @@ def window():
             return None
         wait_for(claimed, f"clock task claim by {vm_id}", CLAIM_SLACK_SEC, evidence)
         claimed_at = int(time.time())
+
+        # The claim is pinned — only now may compose workers return: brought
+        # back any earlier, one could claim the clock task itself, whose chain
+        # lives only on this VM's disk, and fail it to FAILED before the VM
+        # binds its lease (blocker ck0017: a compose worker won that race in
+        # round 3, the leg then could not stop a FAILED task and died mid-way).
+        dc = docker("compose", "-f", env("COMPOSE_FILE"), "up", "-d",
+                    "--no-deps", *COMPOSE_WORKERS, timeout=120, check=False)
+        if dc.returncode != 0:
+            docker("start", *compose, timeout=90)
 
         def main_running():
             row = task_row(main_task)
