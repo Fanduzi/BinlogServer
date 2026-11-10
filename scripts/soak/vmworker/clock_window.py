@@ -191,9 +191,10 @@ def decommission_clock_orphans(meta, clock_task):
                 "chain is discarded with the VM; the claim cannot outlive its "
                 "subject (orphaned at count=1, no evaluator re-derives)")
         esc = subject.replace("'", "''")
+        esc_note = note.replace("'", "''")
         mysql(meta,
               "UPDATE soak_meta.task_findings SET resolved_at=NOW(6),"
-              f"evidence=CONCAT(COALESCE(evidence,''),' | {note}') "
+              f"evidence=CONCAT(COALESCE(evidence,''),' | {esc_note}') "
               f"WHERE task_id='{clock_task}' AND kind='{kind}' "
               f"AND subject='{esc}' AND resolved_at IS NULL")
         resolved.append(f"{kind}:{subject}")
