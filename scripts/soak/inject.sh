@@ -215,11 +215,35 @@ diskfull_stop_helper() {
   [[ "$identity" == "$diskfull_helper_id $diskfull_token false" ]]
 }
 
+# df/stat on the fill path must read the HOST side of the bind mount when one
+# exists: statfs through virtiofs can lag the real filesystem by minutes, so a
+# worker-side df may report GiB free while the APFS volume is already at its
+# ENOSPC floor (blocker ck0019, attempt-28 round 1). Likewise a deleted fill
+# file stays block-pinned by fds the guest VM keeps on stale inodes, so the
+# reclaim check must watch the host's view of the volume.
+diskfull_host_path() {
+  [[ "$diskfull_mount_type" == "bind" && "$diskfull_mount_src" == /* &&
+     -d "$diskfull_mount_src" ]] && echo "$diskfull_mount_src"
+}
+diskfull_df_line() {
+  local src; src="$(diskfull_host_path)"
+  if [[ -n "$src" ]]; then df -Pk "$src" | awk 'NR==2';
+  else cex "$diskfull_id" df -Pk /data | awk 'NR==2'; fi
+}
+diskfull_df_avail() {
+  diskfull_df_line | awk '{print $4}'
+}
+diskfull_fill_blocks() {
+  local src; src="$(diskfull_host_path)"
+  if [[ -n "$src" ]]; then stat -f %b "$src/${diskfull_path##*/}";
+  else cex "$diskfull_id" stat -c '%b' "$diskfull_path"; fi
+}
+
 diskfull_release_fill() {
   local blocks before after attempt
   [[ -n "${diskfull_path:-}" ]] || return 0
-  blocks="$(cex "$diskfull_id" stat -c '%b' "$diskfull_path")" || return 1
-  before="$(cex "$diskfull_id" df -Pk /data | awk 'NR==2 {print $4}')" || return 1
+  blocks="$(diskfull_fill_blocks)" || return 1
+  before="$(diskfull_df_avail)" || return 1
   [[ "$blocks" =~ ^[0-9]+$ && "$before" =~ ^[0-9]+$ ]] || return 1
   # Truncate first when there is headroom: it frees the extents on the host
   # filesystem immediately and leaves no blocks for a host fd to pin. On a
@@ -229,7 +253,7 @@ diskfull_release_fill() {
   cex "$diskfull_id" sh -c "truncate -s 0 -- $diskfull_path 2>/dev/null; rm -f -- $diskfull_path" || return 1
   diskfull_path=""
   for attempt in 1 2 3; do
-    after="$(cex "$diskfull_id" df -Pk /data | awk 'NR==2 {print $4}')" || return 1
+    after="$(diskfull_df_avail)" || return 1
     [[ "$after" =~ ^[0-9]+$ ]] || return 1
     (( blocks < 4 || after >= before + blocks / 4 )) && return 0
     (( attempt == 3 )) && break
@@ -494,8 +518,8 @@ case "$fault" in
     [[ "$diskfull_max_kib" =~ ^[1-9][0-9]{0,9}$ ]] || {
       echo "invalid SOAK_DISKFULL_MAX_KIB" >&2; exit 1
     }
-    diskfull_df="$(cex "$diskfull_id" df -Pk /data)" || { echo "cannot read diskfull capacity" >&2; exit 1; }
-    diskfull_stats="$(awk 'NR==2 {capacity=$2; free=$4} END {if (NR!=2) exit 1; print capacity, free}' <<<"$diskfull_df")" || {
+    diskfull_df="$(diskfull_df_line)" || { echo "cannot read diskfull capacity" >&2; exit 1; }
+    diskfull_stats="$(awk '{capacity=$2; free=$4} END {if (NR!=1) exit 1; print capacity, free}' <<<"$diskfull_df")" || {
       echo "invalid diskfull capacity output" >&2; exit 1
     }
     read -r diskfull_capacity avail <<<"$diskfull_stats"
@@ -546,7 +570,7 @@ case "$fault" in
     # df never reports the floor. Poll both for up to ~90s.
     diskfull_low=""; diskfull_degraded=0
     for diskfull_poll in $(seq 1 45); do
-      diskfull_read="$(cex "$diskfull_id" df -Pk /data | awk 'NR==2 {print $4}')"
+      diskfull_read="$(diskfull_df_avail)"
       [[ "$diskfull_read" =~ ^[0-9]+$ ]] || { echo "cannot read post-fill space" >&2; exit 1; }
       [[ -z "$diskfull_low" || "$diskfull_read" -lt "$diskfull_low" ]] && diskfull_low="$diskfull_read"
       diskfull_st="$(curl -fsS "${AUTH[@]}" --max-time 4 "$API/api/tasks/$TASK_ID" 2>/dev/null | jq -r '.state // "?"' 2>/dev/null)"
@@ -558,7 +582,7 @@ case "$fault" in
       (( diskfull_low <= leave + 1024 )) && break
       sleep 2
     done
-    diskfull_blocks="$(cex "$diskfull_id" stat -c '%b' "$diskfull_path")"
+    diskfull_blocks="$(diskfull_fill_blocks)"
     [[ "$diskfull_low" =~ ^[0-9]+$ && "$diskfull_blocks" =~ ^[0-9]+$ ]] &&
       (( diskfull_blocks / 2 >= (avail - leave) / 2 )) &&
       (( diskfull_low <= leave + 1024 || diskfull_degraded == 1 )) || {

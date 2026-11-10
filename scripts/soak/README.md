@@ -216,8 +216,10 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
   容器中执行；失败或中断时先停止并核对该容器，再清理文件，不重启 worker。
   负载持续写入时填充常先撞到 ENOSPC 而以非零码退出——这是预期终态，
   助手退出码不裁决成败，填充后 df 低剩余空间检查才是裁决；virtiofs 的
-  statfs 可能滞后或发散于宿主侧真实满盘点（guest 报数 GiB 空闲时写入
-  已撞真 ENOSPC），故裁决为双仲裁：df 低水位（≤leave+1MiB）或产品侧
+  statfs 可能滞后甚至分钟级发散于宿主侧真实满盘点（guest 报数 GiB 空闲
+  时写入已撞真 ENOSPC，attempt-28 round 1 烧槽事故，blocker ck0019），
+  故 `/data` 为宿主 bind 挂载时 df 与填充块数一律在宿主侧路径上读取，
+  卷挂载才回退容器内 df；裁决为双仲裁：df 低水位（≤leave+1MiB）或产品侧
   降级证据（任务离开 RUNNING / DISK_LIST_FAILED / CHECKPOINT_AHEAD /
   OPEN_TAIL_CUT_FAILED）任一，填充后按 ~90s 轮询取最低观测值判定。
   不能共享的直接 tmpfs、无法确认助手容器或挂载时拒绝填充或保留文件并报错。
