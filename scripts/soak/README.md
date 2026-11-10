@@ -207,7 +207,9 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
   不证明限额生效。还须
   验证 owner 与另一个 worker、控制面、源库、meta、restore 和对象存储的设备号
   均不同；设备号不同本身不能证明底层空间独立。检查失败时拒绝注入，不计成功。
-  通过后用 `fallocate` 瞬时占满 owner `/data`（目标留 ~64MiB），dd 兜底；
+  通过后用 `dd` 真实占满 owner `/data`（目标留 ~64MiB）；不用 `fallocate`——
+  在 virtiofs 直挂的 APFS 卷上它可能以稀疏文件"成功"（逻辑大小、近零块），
+  既不写真实块也不产生 ENOSPC（attempt-27 round 3 假满事故，blocker ck0018）；
   注意 APFS 即便在 ENOSPC 时也保留 ~32MiB 显示剩余，故"已填满"的判定
   阈值必须明显高于几个 MiB，64MiB 余量仍只给负载数十秒的写入窗口。
   临时填充文件由本次注入创建，填充在只挂载同一 `/data` 的独立、无网络

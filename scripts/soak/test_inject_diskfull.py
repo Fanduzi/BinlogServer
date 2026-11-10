@@ -140,22 +140,22 @@ esac
         result, commands = self.run_injection("shared", "1")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("shares", result.stderr)
-        self.assertNotIn("fallocate", commands)
+        self.assertNotIn("dd if=/dev/zero of=/data/.soak-fill", commands)
 
     def test_explicit_isolation_is_required(self):
         result, commands = self.run_injection("isolated", "0")
         self.assertNotEqual(result.returncode, 0)
-        self.assertNotIn("fallocate", commands)
+        self.assertNotIn("dd if=/dev/zero of=/data/.soak-fill", commands)
 
     def test_unverifiable_filesystem_is_not_filled(self):
         result, commands = self.run_injection("unavailable", "1")
         self.assertNotEqual(result.returncode, 0)
-        self.assertNotIn("fallocate", commands)
+        self.assertNotIn("dd if=/dev/zero of=/data/.soak-fill", commands)
 
     def test_unshareable_direct_tmpfs_is_not_filled(self):
         result, commands = self.run_injection("direct-tmpfs", "1")
         self.assertNotEqual(result.returncode, 0)
-        self.assertNotIn("fallocate", commands)
+        self.assertNotIn("dd if=/dev/zero of=/data/.soak-fill", commands)
 
     def test_oversized_or_unverifiable_capacity_is_not_filled(self):
         for mode in ("oversized", "bad-capacity", "df-fails"):
@@ -163,7 +163,7 @@ esac
                 result, commands = self.run_injection(mode, "1", max_kib="1048576")
                 self.assertNotEqual(result.returncode, 0)
                 self.assertNotIn("mktemp /data/.soak-fill", commands)
-                self.assertNotIn("fallocate", commands)
+                self.assertNotIn("dd if=/dev/zero of=/data/.soak-fill", commands)
                 self.assertEqual(result.records, "")
 
     def test_configured_capacity_limit_is_enforced(self):
@@ -171,7 +171,7 @@ esac
             with self.subTest(limit=limit):
                 result, commands = self.run_injection("isolated", "1", max_kib=limit)
                 self.assertEqual(result.returncode == 0, succeeds, result.stderr)
-                self.assertEqual("fallocate" in commands, succeeds)
+                self.assertEqual("dd if=/dev/zero of=/data/.soak-fill" in commands, succeeds)
 
     def test_mismatched_helper_mount_is_never_started(self):
         result, commands = self.run_injection("mount-changed", "1")
@@ -182,7 +182,7 @@ esac
     def test_verified_distinct_device_reaches_injection(self):
         result, commands = self.run_injection("isolated", "1")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("fallocate", commands)
+        self.assertIn("dd if=/dev/zero of=/data/.soak-fill", commands)
         self.assertIn("mktemp /data/.soak-fill.XXXXXX", commands)
         self.assertIn("rm -f -- /data/.soak-fill.ABC123", commands)
         self.assertNotIn("run --rm --privileged", commands)

@@ -520,7 +520,11 @@ case "$fault" in
       --label "binlogserver.soak.diskfill=$diskfull_token" \
       --mount "type=$diskfull_mount_type,src=$diskfull_mount_src,dst=/data" \
       --entrypoint sh "$diskfull_image" -c \
-      "fallocate -l $((avail - leave))K $diskfull_path 2>/dev/null || dd if=/dev/zero of=$diskfull_path bs=1M count=$(( (avail - leave) / 1024 )) oflag=direct 2>/dev/null || dd if=/dev/zero of=$diskfull_path bs=1M count=$(( (avail - leave) / 1024 ))")"
+      `# never fallocate: on virtiofs-backed APFS it can "succeed" with a ` \
+      `# sparse file (logical size, ~0 blocks), faking the fill without ever ` \
+      `# producing ENOSPC (blocker ck0018, attempt-27 round 3); dd writes real ` \
+      `# blocks or dies on ENOSPC, both of which the df/degrade arbiters read` \
+      "dd if=/dev/zero of=$diskfull_path bs=1M count=$(( (avail - leave) / 1024 )) oflag=direct 2>/dev/null || dd if=/dev/zero of=$diskfull_path bs=1M count=$(( (avail - leave) / 1024 ))")"
     [[ "$diskfull_helper_id" =~ ^[0-9a-f]{64}$ ]] || { echo "invalid diskfull helper identity" >&2; exit 1; }
     [[ "$(diskfull_data_mount "$diskfull_helper_id")" == "$diskfull_mount" ]] || {
       echo "diskfull helper mount does not match worker" >&2; exit 1
