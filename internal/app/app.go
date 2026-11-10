@@ -19,6 +19,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	_ "net/http/pprof"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1149,6 +1150,9 @@ func startWorkerRegistrationRenewLoop(
 func startWorkerHealthServer(ctx context.Context, listenAddr string, timeoutCfg config.HTTPServerTimeoutConfig) (string, error) {
 	// 该服务只做最小探活语义，不承载业务读写。
 	mux := http.NewServeMux()
+	// pprof handlers register on DefaultServeMux; mount the subtree for
+	// diagnostics (heap/allocs profiling during replay catch-up).
+	mux.Handle("/debug/pprof/", http.DefaultServeMux)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

@@ -159,9 +159,11 @@ type Segment struct {
 	// (no listing, no key) or is not there. ObjectListed tells which.
 	Object       *int64
 	ObjectListed bool
-	// Contents is what the local file stores; nil when it is not readable.
-	Contents *binlog.SegmentContents
-	ReadErr  error
+	// Summary is what the local file stores as a GTID set, header and event
+	// count; nil when it is not readable. The per-event log is not held:
+	// a long chain keeps only intervals (ck0015).
+	Summary *binlog.SegmentSummary
+	ReadErr error
 }
 
 // Chain is one task's backup chain. It is not safe for concurrent use.
@@ -215,11 +217,11 @@ func (c *Chain) Segments() []Segment {
 			for _, n := range names {
 				if info, err := binlog.Stat(filepath.Join(c.in.Local.Dir(), n)); err == nil && info.Mode().IsRegular() {
 					seg.Local, seg.LocalSize = true, info.Size()
-					contents, err := c.in.Local.Contents(n)
+					sum, err := c.in.Local.Summary(n)
 					if err != nil {
 						seg.ReadErr = err
 					} else {
-						seg.Contents = &contents
+						seg.Summary = &sum
 					}
 					break
 				}
@@ -282,12 +284,12 @@ func (c *Chain) CheckBody(now time.Time) []Violation {
 	type group struct {
 		prefix string
 		seq    uint64
-		log    binlog.SegmentGTIDLog
+		sum    binlog.SegmentSummary
 		first  string
 		id     string // identityOf of the group's first segment (failback UUID prefix)
 	}
 	var prev *group
-	var before []binlog.GTIDEventRef
+	before := binlog.GTIDSet{}
 	stored := c.storedSet(segs)
 	repeats := c.sealedRepeats(segs, nil)
 	for i := range segs {
@@ -317,13 +319,12 @@ func (c *Chain) CheckBody(now time.Time) []Violation {
 			other := &segs[oi]
 			add(I4Overlap, other.Name+" "+seg.Name, sealedTwiceDetail(other, seg), seg.Name, other.Name)
 		}
-		if seg.Contents != nil && c.mysql() {
-			log := seg.Contents.Log
-			if uuid, n, hole := intraSegmentHole(log.Events); hole {
+		if seg.Summary != nil && c.mysql() {
+			if uuid, n, hole := summaryIntraHole(seg.Summary.GTIDs); hole {
 				add(I3GTIDHole, fmt.Sprintf("%s:%d", uuid, n), fmt.Sprintf("gtid hole in %s at %s:%d", seg.Name, uuid, n), seg.Name)
 			}
 			// I4: transactions stored twice.
-			mine := seg.Contents.GTIDs
+			mine := seg.Summary.GTIDs
 			if both := mine.Minus(mine.Minus(held)); !both.IsEmpty() {
 				add(I4Overlap, both.String(), fmt.Sprintf("segment %s stores %s again", seg.Name, both.String()), seg.Name)
 			}
@@ -331,39 +332,45 @@ func (c *Chain) CheckBody(now time.Time) []Violation {
 		}
 		// I2/I3 between neighbouring source files.
 		if idOK {
-			var log binlog.SegmentGTIDLog
-			if seg.Contents != nil {
-				log = seg.Contents.Log
+			sum := binlog.SegmentSummary{GTIDs: binlog.GTIDSet{}}
+			if seg.Summary != nil {
+				sum = binlog.SegmentSummary{
+					GTIDs:       seg.Summary.GTIDs.Clone(),
+					Previous:    seg.Summary.Previous,
+					HasPrevious: seg.Summary.HasPrevious,
+					EventCount:  seg.Summary.EventCount,
+				}
 			}
 			if prev != nil && prev.prefix == prefix && prev.seq == seg.Named.Seq {
-				if !prev.log.HasPrevious && log.HasPrevious {
-					prev.log.HasPrevious, prev.log.Previous = true, log.Previous
+				if !prev.sum.HasPrevious && sum.HasPrevious {
+					prev.sum.HasPrevious, prev.sum.Previous = true, sum.Previous
 				}
-				prev.log.Events = append(prev.log.Events, log.Events...)
+				prev.sum.GTIDs.AddAll(sum.GTIDs)
+				prev.sum.EventCount += sum.EventCount
 			} else {
 				if prev != nil {
 					if prev.prefix == prefix && seg.Named.Seq > prev.seq+1 {
 						add(I2IndexGap, fmt.Sprintf("%d..%d", prev.seq+1, seg.Named.Seq-1),
 							fmt.Sprintf("source files between %s and %s are missing", prev.first, seg.Name), seg.Name, prev.first)
 					}
-					before = append(before, prev.log.Events...)
-					if c.mysql() && seg.Contents != nil {
+					before.AddAll(prev.sum.GTIDs)
+					if c.mysql() && seg.Summary != nil {
 						var hole bool
 						if prev.prefix != prefix {
 							// §22.2: a recorded stint boundary is not an I3 hole.
 							nextID := identityOf(seg.Named.Source)
 							if !switched[prev.id] && !switched[nextID] {
-								hole = switchHole(stored, before, log)
+								hole = summarySwitchHole(stored, before, sum)
 							}
 						} else {
-							hole = gtidHole(prev.log, log)
+							hole = summaryGTIDHole(prev.sum, sum)
 						}
 						if hole {
 							add(I3GTIDHole, prev.first+" "+seg.Name, fmt.Sprintf("gtid hole between %s and %s", prev.first, seg.Name), seg.Name, prev.first)
 						}
 					}
 				}
-				prev = &group{prefix: prefix, seq: seg.Named.Seq, log: log, first: seg.Name, id: identityOf(seg.Named.Source)}
+				prev = &group{prefix: prefix, seq: seg.Named.Seq, sum: sum, first: seg.Name, id: identityOf(seg.Named.Source)}
 			}
 		}
 		c.checkCopies(seg, now, add)
@@ -430,7 +437,7 @@ func (c *Chain) emptyLeftover(segs []Segment, i int) bool {
 	if seg.LocalSize < 4+19 {
 		return true
 	}
-	if seg.Contents != nil && (!seg.Contents.GTIDs.IsEmpty() || len(seg.Contents.Log.Events) > 0) {
+	if seg.Summary != nil && (!seg.Summary.GTIDs.IsEmpty() || seg.Summary.EventCount > 0) {
 		return false
 	}
 	return binlog.PreambleOnly(filepath.Join(c.in.Local.Dir(), seg.Name))
@@ -479,11 +486,11 @@ func sealedTwiceDetail(earlier, later *Segment) string {
 // position ranges overlap. A side with no GTIDs (junk, magic-only,
 // header-only, zeros) is judged by positions, never by an empty intersection.
 func (c *Chain) sameBytesSpan(a, b *Segment) bool {
-	if a.Contents == nil || b.Contents == nil {
+	if a.Summary == nil || b.Summary == nil {
 		return true
 	}
-	if c.mysql() && !a.Contents.GTIDs.IsEmpty() && !b.Contents.GTIDs.IsEmpty() {
-		both := a.Contents.GTIDs.Minus(a.Contents.GTIDs.Minus(b.Contents.GTIDs))
+	if c.mysql() && !a.Summary.GTIDs.IsEmpty() && !b.Summary.GTIDs.IsEmpty() {
+		both := a.Summary.GTIDs.Minus(a.Summary.GTIDs.Minus(b.Summary.GTIDs))
 		return !both.IsEmpty()
 	}
 	if c.in.Local == nil {
@@ -502,8 +509,8 @@ func (c *Chain) sameBytesSpan(a, b *Segment) bool {
 // sides with GTIDs), or one file's bytes are a prefix of the other's. An
 // open file of a later epoch that continues the sealed one is not a copy.
 func (c *Chain) sameOpenCopy(a, b *Segment) bool {
-	if a.Contents != nil && b.Contents != nil && c.mysql() && !a.Contents.GTIDs.IsEmpty() && !b.Contents.GTIDs.IsEmpty() {
-		both := a.Contents.GTIDs.Minus(a.Contents.GTIDs.Minus(b.Contents.GTIDs))
+	if a.Summary != nil && b.Summary != nil && c.mysql() && !a.Summary.GTIDs.IsEmpty() && !b.Summary.GTIDs.IsEmpty() {
+		both := a.Summary.GTIDs.Minus(a.Summary.GTIDs.Minus(b.Summary.GTIDs))
 		return !both.IsEmpty()
 	}
 	if c.in.Local == nil || !a.Local || !b.Local {
@@ -658,8 +665,8 @@ func (c *Chain) checkOffChainRows(add func(Kind, string, string, ...string)) {
 func (c *Chain) storedSet(segs []Segment) binlog.GTIDSet {
 	set := binlog.GTIDSet{}
 	for _, s := range segs {
-		if s.Contents != nil && s.Contents.Log.HasPrevious {
-			if prev, err := binlog.ParseGTIDSet(s.Contents.Log.Previous); err == nil {
+		if s.Summary != nil && s.Summary.HasPrevious {
+			if prev, err := binlog.ParseGTIDSet(s.Summary.Previous); err == nil {
 				set.AddAll(prev)
 			}
 			break
@@ -669,8 +676,8 @@ func (c *Chain) storedSet(segs []Segment) binlog.GTIDSet {
 		set.AddAll(start)
 	}
 	for _, s := range segs {
-		if s.Contents != nil {
-			set.AddAll(s.Contents.GTIDs)
+		if s.Summary != nil {
+			set.AddAll(s.Summary.GTIDs)
 		}
 	}
 	return set
@@ -687,13 +694,13 @@ func (c *Chain) checkInteriorHole(segs []Segment, out *[]Violation, add func(Kin
 	}
 	stored := binlog.GTIDSet{}
 	for _, s := range segs {
-		if s.Contents == nil {
+		if s.Summary == nil {
 			if s.Local {
 				return // an unreadable segment may hold it
 			}
 			continue
 		}
-		stored.AddAll(s.Contents.GTIDs)
+		stored.AddAll(s.Summary.GTIDs)
 	}
 	start, err := binlog.ParseGTIDSet(c.in.StartGTID)
 	if err != nil {
@@ -709,10 +716,10 @@ func (c *Chain) checkInteriorHole(segs []Segment, out *[]Violation, add func(Kin
 		for _, iv := range gaps[k] {
 			after := ""
 			for _, s := range segs {
-				if s.Contents == nil || after != "" {
+				if s.Summary == nil || after != "" {
 					continue
 				}
-				for _, r := range s.Contents.GTIDs[k] {
+				for _, r := range s.Summary.GTIDs[k] {
 					if r.Lo > iv.Hi {
 						after = s.Name
 						break
