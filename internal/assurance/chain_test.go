@@ -512,10 +512,10 @@ func TestSegmentsLocations(t *testing.T) {
 	for _, s := range segs {
 		by[s.Name] = s
 	}
-	if s := by["mysql-bin.000004"]; !s.Local || s.Object != nil || !s.ObjectListed || s.Contents == nil {
+	if s := by["mysql-bin.000004"]; !s.Local || s.Object != nil || !s.ObjectListed || s.Summary == nil {
 		t.Fatalf("000004 %+v", s)
 	}
-	if s := by["mysql-bin.000005"]; s.Local || s.Object == nil || s.Contents != nil {
+	if s := by["mysql-bin.000005"]; s.Local || s.Object == nil || s.Summary != nil {
 		t.Fatalf("000005 %+v", s)
 	}
 	if s := by["mysql-bin.000007.open.e1"]; !s.Local || s.Row == nil || !s.Named.Open {

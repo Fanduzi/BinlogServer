@@ -132,7 +132,7 @@ func (l *Ledger) SegmentUnreadable(name string) (string, bool) {
 	if _, damaged := segmentDamage(path, name, named.Source); damaged {
 		return "", false
 	}
-	if _, err := l.Contents(name); errors.Is(err, ErrCorruptEventSize) {
+	if _, err := l.Summary(name); errors.Is(err, ErrCorruptEventSize) {
 		return UnreadableReason(err), true
 	}
 	if reason, corrupt := sealedSegmentCorrupt(path); corrupt {
@@ -175,13 +175,13 @@ func (l *Ledger) recoverySets(all, valid []LedgerSegment, checkpointGTID, startG
 	}
 	stored := GTIDSet{}
 	for i, seg := range all {
-		c, err := l.Contents(seg.Name)
+		c, err := l.Summary(seg.Name)
 		if err != nil {
 			continue
 		}
 		stored.AddAll(c.GTIDs)
 		if i == 0 {
-			if prev, ok := ParseGTIDSetLenient(c.Log.Previous); ok {
+			if prev, ok := ParseGTIDSetLenient(c.Previous); ok {
 				base.AddAll(prev)
 			}
 		}
@@ -195,7 +195,7 @@ func (l *Ledger) recoverySets(all, valid []LedgerSegment, checkpointGTID, startG
 	}
 	restart := base.Clone()
 	for _, seg := range valid {
-		if c, err := l.Contents(seg.Name); err == nil {
+		if c, err := l.Summary(seg.Name); err == nil {
 			restart.AddAll(c.GTIDs)
 		}
 	}

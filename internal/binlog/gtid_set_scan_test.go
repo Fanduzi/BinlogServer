@@ -50,6 +50,34 @@ func TestScanSegmentGTIDs_PreviousAndEvents(t *testing.T) {
 	}
 }
 
+// The summary scan reports the same transactions, header and count as the
+// full scan — the sweep checks run on it instead of the per-event log so a
+// long chain does not pin every event in memory (ck0015).
+func TestScanSegmentSummary_MatchesFullScan(t *testing.T) {
+	const uuid = "3e11fa47-71ca-11e1-9e33-c80aa9429562"
+	when := time.Date(2024, 1, 1, 1, 20, 0, 0, time.UTC)
+	body, _ := testGTIDSegment(t, when, uuid+":1-2", true, uuid, 3, 5, 6, 9)
+	log, err := scanSegmentGTIDs(bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum, err := scanSegmentSummaryBounded(bytes.NewReader(body), int64(len(body)), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.HasPrevious != log.HasPrevious || sum.Previous != log.Previous {
+		t.Fatalf("previous %+v vs %+v", sum, log)
+	}
+	if sum.EventCount != len(log.Events) {
+		t.Fatalf("count %d vs %d events", sum.EventCount, len(log.Events))
+	}
+	want := GTIDSet{}
+	want.AddEvents(log.Events)
+	if sum.GTIDs.String() != want.String() {
+		t.Fatalf("gtids %s vs %s", sum.GTIDs, want)
+	}
+}
+
 func TestScanSegmentGTIDs_UnreadablePrevious(t *testing.T) {
 	var buf bytes.Buffer
 	buf.Write(durableMagic)

@@ -93,6 +93,7 @@ func (c *stampCache[T]) forget(key string) {
 func ForgetFile(path string) {
 	positionsCache.forget(path)
 	contentsCache.forget(path)
+	summaryCache.forget(path)
 	sealedCorruptCache.forget(path)
 	sealSumsCache.forget(path)
 }

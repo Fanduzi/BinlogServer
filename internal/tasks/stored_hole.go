@@ -144,12 +144,12 @@ func planStoredHole(ledger *binlog.Ledger, chainFile []string, events []TaskEven
 		if name == "" {
 			continue
 		}
-		c, err := ledger.Contents(name)
+		c, err := ledger.Summary(name)
 		if err != nil {
 			// An unreadable file is reported by the window; it is not a hole.
 			return binlog.StorageProblem{}, false
 		}
-		parts = append(parts, holeFile{name: name, set: c.GTIDs, prev: c.Log.Previous})
+		parts = append(parts, holeFile{name: name, set: c.GTIDs, prev: c.Previous})
 		held.AddAll(c.GTIDs)
 	}
 	// The start set anchors a hole from below only while the task's first

@@ -21,7 +21,7 @@
 ## Exports
 - `New(cfg)` / `Run(ctx)`: 应用生命周期入口。
 - role/mode 装配逻辑：control-plane/worker/all-in-one。
-- control-plane 与 worker-health HTTP server 均应用可配置超时（ReadHeader/Read/Write/Idle）。worker-health 口除 `/healthz`、`/readyz` 外还挂 `/metrics`（`api.RuntimeMetricsHandler`：只出 `go_*`/`process_*` 序列），worker-only 节点的 RSS/fd/goroutine 由此可观测（H1 soak 证据面）。
+- control-plane 与 worker-health HTTP server 均应用可配置超时（ReadHeader/Read/Write/Idle）。worker-health 口除 `/healthz`、`/readyz` 外还挂 `/metrics`（`api.RuntimeMetricsHandler`：只出 `go_*`/`process_*` 序列）与 `/debug/pprof/`（DefaultServeMux 堆/goroutine 剖面，供回放欠账期内存诊断），worker-only 节点的 RSS/fd/goroutine 由此可观测（H1 soak 证据面）。
 - 通过 `config.meta.timeout.*` 注入 tasks/meta 的内部依赖调用超时（读/写/lease/上传）；worker 心跳 upsert 与 worker registration 续约的 RPC 预算同为 10s，与 lease 默认预算一致，fsync 抖动不误报节点失活。
 - 对 TCP `meta_dsn` 提取 host/port 并注入 tasks，同端点 source 在 create/update/start 边界被拒绝。
 - API server 支持从 `config.API.Auth` 注入鉴权策略。`/ui/*` 不走这套中间件；`/api/*`、`/metrics`、`/swagger/*` 仍按配置保护。
