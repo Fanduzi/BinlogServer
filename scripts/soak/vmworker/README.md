@@ -10,7 +10,7 @@ Virtualization.framework 下的 Linux/arm64 guest，其全部流量经原生
 | 文件 | 角色 |
 |---|---|
 | `vmworker.py` | Python 驱动：`prepare` 固化 run 身份/令牌、拷贝并校验 pinned 工件、构建 rootfs/双数据盘、写 guest 路由/worker 配置；`boot`/`kill`/`shutdown`/`status`/`inject_clock` 生命周期 |
-| `clock_window.py` | 编排：`inject.sh clock` 的实际执行体——创建专属 `vm-clock-<run>` 任务（同 proxy 源、GTID start、独立 server_id）→ boot VM → operator `/stop` 主任务 + 停双 compose worker 钉死认领 → `/start` 时钟任务由 VM 认领 → compose worker 恢复主任务 → agent `/faults/clock` ±300s 跳变 → `/stop` 时钟任务 → 断电 VM；证据写 `$SOAK_WORK/vmclock/` |
+| `clock_window.py` | 编排：`inject.sh clock` 的实际执行体——创建专属 `vm-clock-<run>-<ts>` 任务（同 proxy 源、GTID start、独立 server_id，每窗新建+收尾删除）→ boot VM → operator `/stop` 主任务 + 停双 compose worker 钉死认领 → `/start` 时钟任务由 VM 认领 → compose worker 恢复主任务 → agent `/faults/clock` ±300s 跳变 → `/stop` 时钟任务 → 断电 VM；证据写 `$SOAK_WORK/vmclock/` |
 | `GatewayVM.swift` | macOS VM 宿主：VZLinuxBootLoader + 三块 virtio 盘 + vsock 设备，无网络设备；按 `gateway-routes.json` 起 `vsock-bridge` 路由 |
 | `vsock_bridge.go` | 原生 Go vsock↔TCP 双向桥（guest 出向到宿主发布端口、宿主入向到 guest agent/worker API） |
 | `worker_supervisor.go` | guest 内 agent：`/status`、`/shutdown`、`/faults/clock`；bearer 令牌 + run 身份 + 盘序列/容量(112MiB..2GiB) + 只读根校验，时钟任务一次性、有界 |
@@ -44,9 +44,12 @@ Virtualization.framework 下的 Linux/arm64 guest，其全部流量经原生
 时钟窗口**不**把 soak 主任务跨主机交接：未上传的 open 尾只在写它的
 worker 盘上可读，跨主机接管在产品语义里本就被 SEGMENT_NOT_ON_WORKER
 诚实地拒绝——强行制造边界形态等于伪造交接。窗口改为给 VM worker 一个
-专属第二任务 `vm-clock-<run>`（同一 proxy 源、GTID start 于冻结的
+专属第二任务 `vm-clock-<run>-<ts>`（同一 proxy 源、GTID start 于冻结的
 GTID_EXECUTED、独立 server_id 950002），时钟跳变作用在真实运行的任务
-上，保留期与健康判定走的是同一份代码路径。
+上，保留期与健康判定走的是同一份代码路径。任务每窗新建且窗口结束
+best-effort 删除：复用旧任务会带着过期的源 uuid 与已存 GTID 集，当
+活源在轮间再次清除了该任务缺失的事务时，产品的 SOURCE_SWITCHOVER
+拒绝（正确的不变量）会让它启动即 FAILED、不可认领（ck0021，a30 末槽）。
 
 认领钉死：create 时钟任务后先 operator `/stop` 主任务（desired-STOP
 不可认领），再停双 compose worker，`/start` 时钟任务时 VM 是唯一

@@ -6,11 +6,27 @@
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, str(Path(__file__).with_name("vmworker")))
+import clock_window  # noqa: E402
+
 
 class ClockSafetyTest(unittest.TestCase):
+    def test_clock_task_name_is_unique_per_window(self):
+        # ck0021: a reused clock task keeps its recorded source uuid and
+        # stored GTID coverage, so a later round switching to a source that
+        # re-purged transactions the stale task lacks is correctly refused to
+        # FAILED before any claim. The name doubles as cluster_key, so it
+        # must differ across window invocations.
+        first = clock_window.clock_task_name("h1run9", 1794384007)
+        second = clock_window.clock_task_name("h1run9", 1794402139)
+        self.assertNotEqual(first, second)
+        for name in (first, second):
+            self.assertTrue(name.startswith("vm-clock-h1run9-"))
+
     def test_clock_refuses_without_changing_time(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

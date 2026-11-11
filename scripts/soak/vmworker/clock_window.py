@@ -8,6 +8,11 @@
 #         CRITICAL findings count only when still unresolved after
 #         FINDING_SETTLE_SEC, so ordinary takeover churn cannot burn the slot
 # pos: clock-injection orchestrator; inject.sh clock branch runs exactly this
+# note: ck0021 — the clock task is created fresh per window (unique
+#       vm-clock-<run>-<ts> name/cluster_key) and deleted best-effort at
+#       teardown: reusing it bound a stale source uuid + stored-GTID set, so a
+#       later round against a re-purged source was correctly refused
+#       (SOURCE_SWITCHOVER -> FAILED -> unclaimable -> burned slot 51, a30).
 # note: the window does NOT hand the soak task across hosts — an un-uploaded
 #       open tail is only adoptable on the worker that wrote it, so a
 #       cross-worker takeover mid-file is honestly refused by design. The
@@ -81,6 +86,26 @@ def api_post(path, body=None):
     except urllib.error.HTTPError as err:
         detail = err.read(512).decode(errors="replace")
         raise SystemExit(f"POST {path} -> {err.code}: {detail}")
+
+
+def api_delete(path):
+    api = env("SOAK_API", f"http://127.0.0.1:{env_port('SOAK_API_PORT', 18080)}")
+    req = urllib.request.Request(api + path, headers={
+        "Authorization": "Bearer " + env("SOAK_API_TOKEN", "soak-token"),
+        "Connection": "close"}, method="DELETE")
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw = resp.read(1 << 20)
+        return json.loads(raw) if raw else None
+    except urllib.error.HTTPError as err:
+        detail = err.read(512).decode(errors="replace")
+        raise SystemExit(f"DELETE {path} -> {err.code}: {detail}")
+
+
+def clock_task_name(run, start):
+    # Unique per window invocation (ck0021): the name is also the cluster_key,
+    # so a fixed name would make later rounds reuse the stale-bound task.
+    return f"vm-clock-{run}-{start}"
 
 
 def task_row(task_id=None):
@@ -240,9 +265,17 @@ def window():
         raise SystemExit("could not read frozen GTID_EXECUTED for clock task")
     clock_task = ""
     try:
+        # Fresh task every window (blocker ck0021): a reused task keeps its
+        # recorded source uuid and stored GTID coverage, so a later round that
+        # switches to a source which has since purged transactions the stale
+        # task lacks is correctly refused to FAILED at start — the product's
+        # own remediation is a new task against the new primary. The per-round
+        # name also keeps the cluster_key-exists path a genuine same-invocation
+        # retry, never a cross-round reuse.
+        clock_name = clock_task_name(run, start)
         created = api_post("/api/tasks", {
-            "name": f"vm-clock-{run}",
-            "cluster_key": f"vm-clock-{run}",
+            "name": clock_name,
+            "cluster_key": clock_name,
             "source": {"host": "proxy", "port": 23306, "user": "repl",
                        "password": "replpass", "flavor": "mysql",
                        "server_id": CLOCK_SERVER_ID},
@@ -254,11 +287,11 @@ def window():
     except SystemExit as err:
         if "cluster_key already exists" not in str(err):
             raise
-        # Idempotent retry: a previous window round already created this task.
+        # Idempotent retry: this same invocation already created the task.
         items = api_get("/api/tasks")
         items = items if isinstance(items, list) else items.get("tasks", items.get("items", []))
         for item in items:
-            if item.get("name") == f"vm-clock-{run}":
+            if item.get("name") == clock_name:
                 clock_task = str(item.get("id"))
                 break
     if not clock_task:
@@ -284,7 +317,12 @@ def window():
                    lambda: docker("compose", "-f", env("COMPOSE_FILE"), "up",
                                   "-d", "--no-deps", *COMPOSE_WORKERS,
                                   timeout=120, check=False),
-                   lambda: api_post(f"/api/tasks/{main_task}/start")):
+                   lambda: api_post(f"/api/tasks/{main_task}/start"),
+                   # Best-effort last: delete runs after the compose/worker
+                   # restore ops so the stop has had time to settle; a failed
+                   # delete only leaves a dead row that the unique per-round
+                   # name can never reuse (ck0021).
+                   lambda: api_delete(f"/api/tasks/{clock_task}")):
             try:
                 op()
             except BaseException:
