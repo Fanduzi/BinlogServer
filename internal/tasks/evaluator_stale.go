@@ -1,5 +1,5 @@
 // Package tasks provides module-level functionality for tasks.
-// input: the task list (this process and the task store) and task_health.evaluated_at, aged against StoreClock.StoreNow when the store has one
+// input: the stale-subject list (the task store alone in cluster mode; this process's task list when there is no store) and task_health.evaluated_at, aged against StoreClock.StoreNow when the store has one
 // output: Facts for one _cluster pass that derives HEALTH_STALE only (task.state complete, no signals, no chain, no store scope) and the process-local knownSince of tasks that have no health row; stale_after is ownership.EffectiveStaleAfter (default 125s)
 // pos: ADR 0009 P2-6.1 (docs/design/0009-phase2-health-evaluator.md §28); only the _health holder runs this
 // note: if this file changes, update this header and module README.md.
@@ -84,8 +84,12 @@ func (e *Evaluator) staleFacts(ctx context.Context, facts *health.Facts) error {
 	return nil
 }
 
-// staleSubjectIDs is every task the holder can see: memory union the task
-// store. _cluster and _health are not subjects.
+// staleSubjectIDs is every task the holder can see. With a task store the
+// store list alone is the subject set: syncTasksFromStore upserts into memory
+// and never prunes, so a task deleted on another node lingers in this node's
+// memory forever and would otherwise re-derive HEALTH_STALE on a ghost
+// subject (blocker ck0022). Without a store, memory and on-disk backups are
+// the task list. _cluster and _health are not subjects.
 func (e *Evaluator) staleSubjectIDs(ctx context.Context) ([]string, error) {
 	seen := map[string]bool{}
 	var ids []string
@@ -97,9 +101,6 @@ func (e *Evaluator) staleSubjectIDs(ctx context.Context) ([]string, error) {
 		ids = append(ids, id)
 	}
 	if e.s != nil {
-		for _, t := range e.s.ListTasks() {
-			add(t.ID)
-		}
 		e.s.mu.Lock()
 		store := e.s.store
 		e.s.mu.Unlock()
@@ -109,6 +110,10 @@ func (e *Evaluator) staleSubjectIDs(ctx context.Context) ([]string, error) {
 				return nil, err
 			}
 			for _, t := range listed {
+				add(t.ID)
+			}
+		} else {
+			for _, t := range e.s.ListTasks() {
 				add(t.ID)
 			}
 		}
