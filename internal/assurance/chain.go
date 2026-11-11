@@ -3,6 +3,7 @@
 // output: the backup chain: its segments with where each one is readable, and the I1-I7 violations of ADR 0009 plus the order self-check, each a closed Kind with the segments involved and the evidence; an unset upload grace is 15 minutes; since P2-3 I4 includes open copies on the replay order (same content only: GTIDs intersect or one file is a byte prefix of the other) and an empty leftover open file is INFO I4_EMPTY_LEFTOVER; an order entry that still names an open file resolves its sealed rename (SealedRenameCandidates) so a mid-scan rotate is not read as missing content; ChainSteps is WalkOps (stat, open, readdir and every file stamp), so a nested walk cannot skip the count by avoiding the call in Segments
 // note P2-5.1 (design 0009 §20.2): a local size is compared with a sealed row only for a legacy segment with no .seal-sha256 line and not while a legacy failback is planned; an object size mismatch is I6_OBJECT_SIZE_MISMATCH
 // note P2-5.3 (design 0009 §22): Switches suppress cross-stint I3_GTID_HOLE (switchHole); CheckCheckpoint is separate from Check so I5 stays out of the chain cache
+// note ck0020: a same-prefix index gap is I2 only when the missing span is not GTID-covered by the chain (gapCovered); a source purge past a covered resume loses redundancy, not coverage
 // pos: the one answer to "is this backup complete, and where is each part" (ADR 0009 phase 1); depends on binlog only
 // note #405: an open file of only header events is never an I4 copy (every copy of a source file starts with the same header)
 // note: if this file changes, update this header and module README.md.
@@ -349,7 +350,7 @@ func (c *Chain) CheckBody(now time.Time) []Violation {
 				prev.sum.EventCount += sum.EventCount
 			} else {
 				if prev != nil {
-					if prev.prefix == prefix && seg.Named.Seq > prev.seq+1 {
+					if prev.prefix == prefix && seg.Named.Seq > prev.seq+1 && !gapCovered(stored, sum) {
 						add(I2IndexGap, fmt.Sprintf("%d..%d", prev.seq+1, seg.Named.Seq-1),
 							fmt.Sprintf("source files between %s and %s are missing", prev.first, seg.Name), seg.Name, prev.first)
 					}
@@ -681,6 +682,18 @@ func (c *Chain) storedSet(segs []Segment) binlog.GTIDSet {
 		}
 	}
 	return set
+}
+
+// gapCovered: every transaction the source executed before the first segment
+// after an index gap is already on the chain (in any stint). A source purge
+// past a GTID-covered resume then leaves a hole of redundancy, not coverage —
+// it must not stay a permanent critical finding (attempt-29 ck0020).
+func gapCovered(stored binlog.GTIDSet, next binlog.SegmentSummary) bool {
+	if !next.HasPrevious {
+		return false
+	}
+	set, err := binlog.ParseGTIDSet(next.Previous)
+	return err == nil && stored.Contains(set)
 }
 
 // checkInteriorHole is I3 for sequences missing between stored ones that no
