@@ -9,10 +9,15 @@
 #         FINDING_SETTLE_SEC, so ordinary takeover churn cannot burn the slot
 # pos: clock-injection orchestrator; inject.sh clock branch runs exactly this
 # note: ck0021 — the clock task is created fresh per window (unique
-#       vm-clock-<run>-<ts> name/cluster_key) and deleted best-effort at
-#       teardown: reusing it bound a stale source uuid + stored-GTID set, so a
-#       later round against a re-purged source was correctly refused
-#       (SOURCE_SWITCHOVER -> FAILED -> unclaimable -> burned slot 51, a30).
+#       vm-clock-<run>-<ts> name/cluster_key): reusing it bound a stale
+#       source uuid + stored-GTID set, so a later round against a re-purged
+#       source was correctly refused (SOURCE_SWITCHOVER -> FAILED ->
+#       unclaimable -> burned slot 51, a30). The task is left STOPPED, not
+#       deleted: deleteTask only drops the backup_tasks row while peer
+#       scheduler memory keeps the ghost, which then re-derives _cluster
+#       HEALTH_STALE forever (product gap, ck0022). A stopped unowned task
+#       keeps getting proxy-evaluated so its health row stays fresh — no
+#       stale derivation and the per-round row remains inspectable evidence.
 # note: the window does NOT hand the soak task across hosts — an un-uploaded
 #       open tail is only adoptable on the worker that wrote it, so a
 #       cross-worker takeover mid-file is honestly refused by design. The
@@ -86,20 +91,6 @@ def api_post(path, body=None):
     except urllib.error.HTTPError as err:
         detail = err.read(512).decode(errors="replace")
         raise SystemExit(f"POST {path} -> {err.code}: {detail}")
-
-
-def api_delete(path):
-    api = env("SOAK_API", f"http://127.0.0.1:{env_port('SOAK_API_PORT', 18080)}")
-    req = urllib.request.Request(api + path, headers={
-        "Authorization": "Bearer " + env("SOAK_API_TOKEN", "soak-token"),
-        "Connection": "close"}, method="DELETE")
-    try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            raw = resp.read(1 << 20)
-        return json.loads(raw) if raw else None
-    except urllib.error.HTTPError as err:
-        detail = err.read(512).decode(errors="replace")
-        raise SystemExit(f"DELETE {path} -> {err.code}: {detail}")
 
 
 def clock_task_name(run, start):
@@ -317,12 +308,7 @@ def window():
                    lambda: docker("compose", "-f", env("COMPOSE_FILE"), "up",
                                   "-d", "--no-deps", *COMPOSE_WORKERS,
                                   timeout=120, check=False),
-                   lambda: api_post(f"/api/tasks/{main_task}/start"),
-                   # Best-effort last: delete runs after the compose/worker
-                   # restore ops so the stop has had time to settle; a failed
-                   # delete only leaves a dead row that the unique per-round
-                   # name can never reuse (ck0021).
-                   lambda: api_delete(f"/api/tasks/{clock_task}")):
+                   lambda: api_post(f"/api/tasks/{main_task}/start")):
             try:
                 op()
             except BaseException:
@@ -330,6 +316,12 @@ def window():
                 # Exception would let one failed op abort the rest of the
                 # restore path and strand the soak task desired-STOP.
                 pass
+        # The clock task is intentionally left STOPPED, never deleted —
+        # deleting the row leaves a memory ghost on peer schedulers that
+        # re-derives _cluster HEALTH_STALE on a subject no evaluator can
+        # ever close (ck0022). A stopped unowned task is proxy-evaluated
+        # every sweep, so its health row stays fresh and its findings keep
+        # their normal lifecycle.
     try:
         def claimed():
             row = task_row(clock_task)
