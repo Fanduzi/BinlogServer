@@ -65,7 +65,8 @@ class GTIDVerdictTest(unittest.TestCase):
                   f"SET GTID_NEXT='{UUID}:2';\nSET GTID_NEXT='{UUID}:2';\n")
         module.sh = lambda *args, **kwargs: SimpleNamespace(stdout=output, returncode=0)
         with patch.object(module.subprocess, "Popen", return_value=FakeBinlogProcess(output)) as popen:
-            events, timestamp = module.file_gtids("/unused/binlog/bin.1")
+            events, timestamp, prev = module.file_gtids("/unused/binlog/bin.1")
+        self.assertEqual(prev[UUID].ranges, [(1, 43_200_000)])
         self.assertIn("--network=none", popen.call_args.args[0])
         self.assertIn("--pull=never", popen.call_args.args[0])
         self.assertIn("--label", popen.call_args.args[0])
@@ -115,9 +116,9 @@ class GTIDVerdictTest(unittest.TestCase):
             module.check = lambda name, ok, detail="": module.checks.append(
                 {"name": name, "ok": bool(ok), "detail": detail}
             )
-            files = [str(root / path) for path, _ in segments]
+            files = [str(root / path) for path, *_ in segments]
             events = {}
-            for (path, nums), file in zip(segments, files):
+            for (path, nums, *_), file in zip(segments, files):
                 series = GtidEvents()
                 if isinstance(nums, range) and nums.step == 1 and nums:
                     series.runs.append((UUID, nums.start, nums.stop - 1))
@@ -127,10 +128,16 @@ class GTIDVerdictTest(unittest.TestCase):
                 events[file] = series
             module.collect_files = lambda: files
             module.s3_keys = lambda: ["object"]
+            prev_claims = {}
+            for (path, *rest), file in zip(segments, files):
+                if len(rest) > 1 and rest[1]:
+                    claim = Intervals()
+                    claim.update(rest[1])
+                    prev_claims[file] = {UUID: claim}
             def file_gtids(file):
                 if parse_error:
                     raise ValueError("mysqlbinlog failed")
-                return events[file], file
+                return events[file], file, prev_claims.get(file, {})
             module.file_gtids = file_gtids
             module.file_prev_gtids = lambda file: {}
             default = f"{UUID}:1-{source_end}"
@@ -226,15 +233,62 @@ class GTIDVerdictTest(unittest.TestCase):
         checks = self.verdict([("a/bin.1", [1, 2]), ("b/bin.1", [1, 2, 3, 4])])
         self.assertTrue(checks["gtid_no_overlap"]["ok"])
 
-    def test_regressing_gtid_order_fails(self):
+    def test_reordered_gtid_runs_are_diagnostic_not_a_gate(self):
+        # ck0024: relayed/parallel-apply content legitimately reorders GTIDs;
+        # the count is reported but cannot fail on its own.
         checks = self.verdict([("a/bin.1", [1, 3]), ("a/bin.2", [2, 4])])
-        self.assertFalse(checks["gtid_monotone_files"]["ok"])
+        self.assertTrue(checks["gtid_chain_satisfiable"]["ok"],
+                        checks["gtid_chain_satisfiable"]["detail"])
+        self.assertIn("reordered_runs=1", checks["gtid_chain_satisfiable"]["detail"])
+
+    def test_forged_prev_gtids_claim_fails(self):
+        checks = self.verdict([("a/bin.1", [1, 2, 3, 4], [50, 60])])
+        self.assertFalse(checks["gtid_chain_satisfiable"]["ok"])
+
+    def test_uncovered_prev_gtids_claim_fails(self):
+        checks = self.verdict([("a/bin.1", [1]), ("a/bin.3", [4, 5, 6], [2, 3])],
+                              source_end=6)
+        self.assertFalse(checks["gtid_chain_satisfiable"]["ok"])
+        self.assertFalse(checks["gtid_no_gap"]["ok"])
 
     def test_production_scale_contiguous_gtids_do_not_expand(self):
         checks = self.verdict([("a/bin.1", range(1, 43_200_001))], source_end=43_200_000)
         for name in ("gtid_no_gap", "gtid_no_extra", "gtid_no_overlap",
-                     "gtid_capture_lag", "gtid_monotone_files"):
+                     "gtid_capture_lag", "gtid_chain_satisfiable"):
             self.assertTrue(checks[name]["ok"], checks[name]["detail"])
+
+    def test_s3_listing_follows_continuation_token(self):
+        # ck0023: a bucket past one page truncates; the token must be followed
+        # or the object evidence fails closed as "cannot list objects".
+        spec = importlib.util.spec_from_file_location(
+            "soak_verdict", Path(__file__).with_name("verdict.py")
+        )
+        module = importlib.util.module_from_spec(spec)
+        with patch.object(sys, "argv", ["verdict.py", "/unused"]):
+            spec.loader.exec_module(module)
+        page1 = ("<ListBucketResult><Key>a</Key><IsTruncated>true</IsTruncated>"
+                 "<NextContinuationToken>tok</NextContinuationToken></ListBucketResult>")
+        page2 = "<ListBucketResult><Key>b</Key><IsTruncated>false</IsTruncated></ListBucketResult>"
+        calls = []
+        def run(args, **kwargs):
+            calls.append(args[-1])
+            return SimpleNamespace(stdout=page2 if "continuation-token" in args[-1] else page1,
+                                   returncode=0)
+        with patch.object(module.subprocess, "run", side_effect=run):
+            self.assertEqual(module.s3_keys(), ["a", "b"])
+        self.assertIn("continuation-token=tok", calls[1])
+
+    def test_s3_listing_stops_on_missing_token(self):
+        spec = importlib.util.spec_from_file_location(
+            "soak_verdict", Path(__file__).with_name("verdict.py")
+        )
+        module = importlib.util.module_from_spec(spec)
+        with patch.object(sys, "argv", ["verdict.py", "/unused"]):
+            spec.loader.exec_module(module)
+        page = "<ListBucketResult><Key>a</Key><IsTruncated>true</IsTruncated></ListBucketResult>"
+        with patch.object(module.subprocess, "run",
+                          return_value=SimpleNamespace(stdout=page, returncode=0)):
+            self.assertIsNone(module.s3_keys())
 
     def test_compact_counts_match_per_event_reference(self):
         rng = random.Random(27)
@@ -259,7 +313,9 @@ class GTIDVerdictTest(unittest.TestCase):
             checks = self.verdict(segments, source_end=12)
             overlap = checks["gtid_no_overlap"]["detail"]
             self.assertEqual(tuple(map(int, re.findall(r"\d+", overlap))), (dupes, relayed))
-            self.assertEqual(int(checks["gtid_monotone_files"]["detail"].split()[0]), regress)
+            reorders = re.search(r"reordered_runs=(\d+)",
+                               checks["gtid_chain_satisfiable"]["detail"])
+            self.assertEqual(int(reorders.group(1)), regress)
 
 
 if __name__ == "__main__":

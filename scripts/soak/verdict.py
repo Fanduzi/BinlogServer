@@ -3,6 +3,14 @@
 # output: verdict.json (or a unique rerun verdict) + human report; exit 1 on failed checks
 # pos: independent H1 verifier — reads s3mock objects + worker disk + source/meta
 #      MySQL + mysqlbinlog, never BinlogServer's own window/coverage answers
+# note: ck0023 — s3_keys follows list-type=2 continuation tokens; a >1000-key
+#       bucket truncated one page and failed closed as "cannot list objects"
+#       (a31: 1851 objects). ck0024 — strict per-uuid order cannot gate a
+#       mutual-replication capture (parallel-applier ±1 swaps + interleaved
+#       uuids are upstream order, proven on byte-identical disk+S3 copies);
+#       the reorder total is diagnostic and the gate is now
+#       gtid_chain_satisfiable: every file's Previous-GTIDs claim must be
+#       committed history and covered or explained.
 # note: if this file changes, update this header and scripts/soak/README.md.
 import glob
 import hashlib
@@ -134,18 +142,30 @@ S3_HTTP = os.environ.get("SOAK_S3_HTTP", "http://127.0.0.1:" + os.environ.get("S
 
 def s3_keys():
     # s3mock ignores signatures; unsigned list-type=2 is fine for tooling.
-    try:
-        r = subprocess.run(["curl", "-fsS", f"{S3_HTTP}/{MINIO_BUCKET}?list-type=2"],
-                           capture_output=True, text=True)
-        if r.returncode:
+    # A bucket past one page (>1000 keys) truncates with a continuation
+    # token — follow it; a partial listing must never pass as complete
+    # (a31: 1851 objects, single-page request read 1000 -> cannot list).
+    keys, token = [], ""
+    while True:
+        url = f"{S3_HTTP}/{MINIO_BUCKET}?list-type=2"
+        if token:
+            url += "&continuation-token=" + quote(token, safe="")
+        try:
+            r = subprocess.run(["curl", "-fsS", url], capture_output=True, text=True)
+            if r.returncode:
+                return None
+            root = ET.fromstring(r.stdout)
+        except (OSError, ET.ParseError):
             return None
-        root = ET.fromstring(r.stdout)
+        keys.extend(item.text for item in root.findall(".//{*}Key") if item.text)
         truncated = root.findtext("{*}IsTruncated")
-        if truncated is None or truncated.strip().lower() != "false":
+        if truncated is None:
             return None
-        return [item.text for item in root.findall(".//{*}Key") if item.text]
-    except (OSError, ET.ParseError):
-        return None
+        if truncated.strip().lower() != "true":
+            return keys
+        token = root.findtext("{*}NextContinuationToken") or ""
+        if not token:
+            return None
 
 
 def collect_files():
@@ -284,15 +304,29 @@ def chain_order(per_file):
 
 def file_gtids(path):
     """GTID_NEXT events in one file, in event order, plus the last event's
-    timestamp for cross-uuid chain ordering."""
+    timestamp for cross-uuid chain ordering and the file's Previous-GTIDs
+    header claim (same span rules as file_prev_gtids)."""
     out = GtidEvents()
+    prev = defaultdict(Intervals)
     ts = ""
+    prev_left = 0
     args = ["docker", "run", "--rm", "--pull=never", "--network=none", "--label", VERDICT_LABEL, "-v", f"{BINDIR}:/replay:ro",
             "--entrypoint", "mysqlbinlog", BINLOG_IMAGE, "--verbose", rpath(path)]
     try:
         with tempfile.TemporaryFile() as stderr:
             with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=stderr, text=True) as process:
                 for line in process.stdout:
+                    if "Previous-GTIDs" in line:
+                        prev_left = 7
+                    elif prev_left > 0:
+                        m = re.match(r"#\s*([0-9a-fA-F-]+):([\d,\-]+)", line)
+                        if m:
+                            for iv in m.group(2).rstrip(",").split(","):
+                                a, _, b = iv.partition("-")
+                                prev[m.group(1).lower()].update(range(int(a), int(b or a) + 1))
+                        else:
+                            prev_left = 0
+                        prev_left -= 1
                     if "GTID_NEXT" in line:
                         for m in re.finditer(r"GTID_NEXT=\s*'([0-9a-fA-F-]+):(\d+)'", line):
                             out.append(sys.intern(m.group(1).lower()), int(m.group(2)))
@@ -307,7 +341,7 @@ def file_gtids(path):
                 raise ValueError(f"{os.path.basename(path)}: mysqlbinlog exited {code}: {detail}")
     except OSError as err:
         raise ValueError(f"{os.path.basename(path)}: cannot run mysqlbinlog: {err}") from err
-    return out, ts
+    return out, ts, prev
 
 
 def file_prev_gtids(path):
@@ -401,10 +435,11 @@ def verify_gtid_chain():
         # to apply. Fail them explicitly instead of green-washing a collection
         # outage (medium8: a name filter dropped every segment).
         for name in ("gtid_files_parse", "gtid_no_overlap", "gtid_no_gap", "gtid_no_extra",
-                     "gtid_capture_lag", "gtid_monotone_files"):
+                     "gtid_capture_lag", "gtid_chain_satisfiable"):
             check(name, False, "no collected evidence")
         return [], {}
     per_file = []
+    prevs = {}
     captured = defaultdict(Intervals)
     dir_captured = defaultdict(lambda: defaultdict(Intervals))
     dupes = 0
@@ -412,11 +447,12 @@ def verify_gtid_chain():
     parse_errors = []
     for f in files:
         try:
-            evs, ts = file_gtids(f)
+            evs, ts, prev = file_gtids(f)
         except ValueError as err:
             parse_errors.append(str(err))
             continue
         per_file.append((f, evs, ts))
+        prevs[f] = prev
         dset = dir_captured[os.path.dirname(f)]
         for u, first, last in evs.runs:
             run = Intervals()
@@ -507,13 +543,37 @@ def verify_gtid_chain():
     # every collected segment, including one that may have since been repaired.
     ordered = chain_order(per_file)
     last = defaultdict(int)
-    regress = 0
+    reorders = 0
     for f, evs, _ in ordered:
         for u, first, end in evs.runs:
             if first < last[u]:
-                regress += min(end, last[u] - 1) - first + 1
+                reorders += min(end, last[u] - 1) - first + 1
             last[u] = max(last[u], end)
-    check("gtid_monotone_files", regress == 0, f"{regress} order regressions")
+    # ck0024: strict per-uuid ordering cannot be a gate under mutual
+    # replication — a replica's parallel applier logs GTIDs slightly out of
+    # order inside one file and relayed files interleave both uuids, so
+    # timestamp-ordered files legitimately fill lower coverage holes after
+    # later ranges (a31: byte-identical disk+S3 copies of mysql-bin.000449
+    # carry ±1 swaps; the order is upstream MySQL's own). The reorder total
+    # stays as a diagnostic. The fail-closed replacement checks what replay
+    # actually needs: every file's Previous-GTIDs claim must be satisfiable
+    # from history a source committed (a forged/mis-collected segment fails)
+    # and covered by the capture or an explained hole (a lost asserted prefix
+    # fails; gaps inside coverage are gtid_no_gap's job).
+    forged = {}
+    uncovered = {}
+    for f, evs, _ in per_file:
+        for u, s in prevs.get(f, {}).items():
+            bad = s - committed.get(u, Intervals())
+            if bad:
+                forged.setdefault(u, []).append((os.path.basename(f), bad.first(3)))
+            lost = s - captured[u] - explained.get(u, Intervals())
+            if lost:
+                uncovered.setdefault(u, []).append((os.path.basename(f), lost.first(3)))
+    detail = (f"forged_claims={dict(list(forged.items())[:3])} "
+              f"uncovered_claims={dict(list(uncovered.items())[:3])} "
+              f"reordered_runs={reorders} (diagnostic)")
+    check("gtid_chain_satisfiable", not forged and not uncovered, detail)
     return ordered, explained
 
 

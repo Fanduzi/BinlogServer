@@ -259,7 +259,7 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
   启动及故障留余量，否则默认配置可能因未达到门槛而失败。
 - `rotation`：运行窗口首尾及相邻 FLUSH 间隔均 ≤300s。
 - `gtid_no_gap` / `gtid_no_overlap` / `gtid_no_extra` /
-  `gtid_monotone_files`：归档 binlog 的 GTID 集 == 源 committed ∖ baseline；
+  `gtid_chain_satisfiable`：归档 binlog 的 GTID 集 == 源 committed ∖ baseline；
   即使缺失发生在捕获尾部、滞后量低于诊断阈值，也不能判定无缺口。
   判定器流式解析 mysqlbinlog，对连续 GTID 保存区间和保序事件段，而非每个
   GTID 一个 Python 集合项；碎片化序列仍消耗与实际输入相关的内存。
