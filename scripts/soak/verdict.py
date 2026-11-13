@@ -11,6 +11,9 @@
 #       the reorder total is diagnostic and the gate is now
 #       gtid_chain_satisfiable: every file's Previous-GTIDs claim must be
 #       committed history and covered or explained.
+#       ck0026 — recorded baseline GTIDs are merged into `explained`, so a
+#       prev-claim on pre-join history is explained loss even where dir-owner
+#       attribution cannot exempt it (bare-named peer-uuid dirs).
 # note: if this file changes, update this header and scripts/soak/README.md.
 import glob
 import hashlib
@@ -521,6 +524,12 @@ def verify_gtid_chain():
           else "both sources and final snapshot are readable")
     expected = gtid_subtract(committed, baseline)
     explained = explained_missing(per_file, committed)
+    # ck0026: baseline GTIDs are the authoritative pre-join record — a
+    # Previous-GTIDs claim covering baseline history (e.g. a relay uuid's
+    # bootstrap txns inside a peer-source dir, where dir-owner attribution
+    # cannot apply) is explained loss, not an uncovered assertion.
+    for u, s in baseline.items():
+        explained[u] |= s
     missing = {}
     exp_n = 0
     for u, s in expected.items():

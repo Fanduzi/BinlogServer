@@ -251,6 +251,14 @@ class GTIDVerdictTest(unittest.TestCase):
         self.assertFalse(checks["gtid_chain_satisfiable"]["ok"])
         self.assertFalse(checks["gtid_no_gap"]["ok"])
 
+    def test_baseline_prev_gtids_claim_is_explained(self):
+        # ck0026: pre-join history recorded in the baseline is explained loss —
+        # e.g. a relay uuid's bootstrap txns asserted by files in a peer-source
+        # dir where dir-owner attribution cannot apply.
+        checks = self.verdict([("a/bin.2", [2, 3, 4], [1])])
+        self.assertTrue(checks["gtid_chain_satisfiable"]["ok"],
+                        checks["gtid_chain_satisfiable"]["detail"])
+
     def test_production_scale_contiguous_gtids_do_not_expand(self):
         checks = self.verdict([("a/bin.1", range(1, 43_200_001))], source_end=43_200_000)
         for name in ("gtid_no_gap", "gtid_no_extra", "gtid_no_overlap",

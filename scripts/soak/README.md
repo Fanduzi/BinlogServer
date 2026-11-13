@@ -261,6 +261,9 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
 - `gtid_no_gap` / `gtid_no_overlap` / `gtid_no_extra` /
   `gtid_chain_satisfiable`：归档 binlog 的 GTID 集 == 源 committed ∖ baseline；
   即使缺失发生在捕获尾部、滞后量低于诊断阈值，也不能判定无缺口。
+  每个文件的 Previous-GTIDs 声明必须是 committed 历史且被捕获或可解释的
+  损失覆盖；记录的 baseline GTID 计入"可解释"（pre-join 历史），对
+  目录归属不可判定的对端 uuid 声明同样生效（ck0026）。
   判定器流式解析 mysqlbinlog，对连续 GTID 保存区间和保序事件段，而非每个
   GTID 一个 Python 集合项；碎片化序列仍消耗与实际输入相关的内存。
   mysqlbinlog 容器禁用网络和镜像拉取，所需镜像必须预先存在本机。
