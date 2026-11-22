@@ -372,7 +372,13 @@ services:
     environment:
       MYSQL_ROOT_PASSWORD: root
       TZ: UTC
-    command: --server-id=9301 --gtid-mode=ON --enforce-gtid-consistency=ON
+    # Scratch replay target: no crash durability needed (replay resets it).
+    # Default 1/1 fsync per commit made verdict replay ~2min per 67MB segment
+    # (a40 r9); relaxed it is CPU-bound on the single apply thread.
+    command: >-
+      --server-id=9301 --gtid-mode=ON --enforce-gtid-consistency=ON
+      --innodb-flush-log-at-trx-commit=0 --sync-binlog=0
+      --innodb-buffer-pool-size=4G
     volumes:
       - ${SOAK_WORK:-../../tmp/soak}:/work
     healthcheck:
