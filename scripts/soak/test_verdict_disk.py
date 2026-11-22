@@ -14,13 +14,16 @@ SLACK = 4 << 30
 
 
 class DiskVerdictTest(unittest.TestCase):
-    def verdict(self, metrics, collections=1, file_bytes=1000, window="0\t200\n"):
+    def verdict(self, metrics, collections=1, file_bytes=1000, window="0\t200\n",
+                injections=""):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             if window is not None:
                 (root / "run-window.tsv").write_text(window)
             if metrics is not None:
                 (root / "metrics.tsv").write_text(metrics)
+            if injections:
+                (root / "injections.tsv").write_text(injections)
             for i in range(collections):
                 for w in ("soak-w1", "soak-w2"):
                     d = root / "binlog" / f"collection-x{i}" / "workers" / w
@@ -80,6 +83,25 @@ class DiskVerdictTest(unittest.TestCase):
         rows[5] = f"50\tdisk\tsoak-w1\t{SLACK + (5 << 30)}"
         self.assertFalse(self.verdict("\n".join(rows) + "\n")
                          ["disk_growth_bounded"]["ok"])
+
+    def test_diskfull_window_peak_is_explained_growth(self):
+        # t=50 sits inside the diskfull window [40,60+grace]: the fill file is
+        # expected and must not trip the peak bound.
+        rows = self.series(count=60).splitlines()
+        rows[10] = f"50\tdisk\tsoak-w1\t{SLACK + (5 << 30)}"
+        injections = "1\tdiskfull\t\t40\t60\tSTABLE\n"
+        checks = self.verdict("\n".join(rows) + "\n", window="0\t600\n",
+                              injections=injections)
+        self.assertTrue(checks["disk_growth_bounded"]["ok"])
+
+    def test_growth_lingering_past_diskfull_grace_fails(self):
+        # t=400 is outside the diskfull window's grace [40,360]: unexplained.
+        rows = self.series(count=60).splitlines()
+        rows[80] = f"400\tdisk\tsoak-w1\t{SLACK + (5 << 30)}"
+        injections = "1\tdiskfull\t\t40\t60\tSTABLE\n"
+        checks = self.verdict("\n".join(rows) + "\n", window="0\t600\n",
+                              injections=injections)
+        self.assertFalse(checks["disk_growth_bounded"]["ok"])
 
 
 if __name__ == "__main__":

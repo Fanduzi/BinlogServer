@@ -161,11 +161,21 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
 - 对象存储是 `adobe/s3mock`（不校验签名）：对象枚举/下载/篡改/删除全部
   走宿主机 `$SOAK_S3_HTTP`（默认 `http://127.0.0.1:29001`）的无签名 HTTP，
   不需要 mc/aws-cli 辅助镜像。故障名沿用 `minio-*`（语义=对象存储）。
-- 故障→证据期望表在 inject.sh 各分支 `record` 行，三类期望可混写：
+- 故障→证据期望表在 inject.sh 各分支 `record` 行，四类期望可混写：
   finding kind（`task_findings` 开窗）、`EVT:<type>`（`task_events` 行）、
-  `METRIC:<name>`（cp `/metrics` 计数器在窗口内上涨，如
-  `binlog_server_upload_failures_total`——短暂对象故障的持久证据，
-  窗口恢复后 finding 层本可无痕）。verdict 直读 meta 库核对，不走 API。
+  `METRIC:<name>`（cp `/metrics` 应用指标在窗口内相对上一样本上涨——
+  计数器随进程/任务重启归零，历史峰值不作基线；如
+  `binlog_server_upload_failures_total` 是短暂对象故障的持久证据）、
+  `LAG_TXN_GT:<n>`（独立采样 `lag.tsv` 的捕获积压 = 源与 durable
+  checkpoint 共有 uuid 的未覆盖 txn 数，窗口内超过 n 才算证据：
+  netem 降质不中断时 `replication_lag_seconds` 恒 ~0，真实信号是
+  积压上涨）。verdict 直读 meta 库核对，不走 API。
+  `record` 统一把窗口定义为"故障 + 恢复尾"：写入 `end_ts` 前先等
+  `/api/health` 回 200（上限 10 分钟）再等捕获积压降到 ~54k txn 且
+  不再上涨（上限 20 分钟）；任一信号不可测（健康端点连续 3 次无
+  HTTP 应答、源/checkpoint 不可读）即放行不猜，逃逸的尾巴由 verdict
+  判。恢复中的 503/积压若漏出窗口就计入稳态坏分钟或 >120s 延迟
+  （a35：kill-worker 的 503 尾、clock 腿后 ~259k txn 排空）。
 - 网络故障的每一步安装及恢复都必须成功才记注入；中断会回收等待进程并
   尝试移除本次规则，不会清空代理中的其他 iptables 规则。
 - 对象 503 注入要求代理支持原子条件切换及本轮所有者令牌，并确认原路由、
@@ -207,28 +217,44 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
   不证明限额生效。还须
   验证 owner 与另一个 worker、控制面、源库、meta、restore 和对象存储的设备号
   均不同；设备号不同本身不能证明底层空间独立。检查失败时拒绝注入，不计成功。
-  通过后用 `dd` 真实占满 owner `/data`（目标留 ~64MiB）；不用 `fallocate`——
+  通过后用 `dd` 真实占满 owner `/data`（count 按卷容量过冲到真实 ENOSPC；
+  APFS 的 available 统计跑得比真实可写余量快，按可用量定 count 可能写完
+  仍剩 GiB 级空间——a34 手动腿 dd 写满 count 后仍有 ~14GiB 空闲）；
+  不用 `fallocate`——
   在 virtiofs 直挂的 APFS 卷上它可能以稀疏文件"成功"（逻辑大小、近零块），
   既不写真实块也不产生 ENOSPC（attempt-27 round 3 假满事故，blocker ck0018）；
   注意 APFS 即便在 ENOSPC 时也保留 ~32MiB 显示剩余，故"已填满"的判定
   阈值必须明显高于几个 MiB，64MiB 余量仍只给负载数十秒的写入窗口。
-  临时填充文件由本次注入创建，填充在只挂载同一 `/data` 的独立、无网络
-  容器中执行；失败或中断时先停止并核对该容器，再清理文件，不重启 worker。
+  临时填充文件由本次注入创建：`/data` 为宿主 bind 挂载时在宿主侧 `dd`
+  写到**共享目录的同级卷根**（`dirname` 数据目录，先校验同一设备）——
+  经 virtiofs 创建的文件在 unlink 后会被 Virtualization.framework VM
+  进程的宿主 fd 钉住 ~10 分钟，卷面保持真实 ENOSPC 越过腿窗口（a34
+  手动腿 50/51 与 rehearsal1 腿 9 实证）；而宿主侧创建但落在共享树
+  **内**的文件同样会被 VM 打开并钉住（2026-11-15 探针实证），只有
+  共享树之外的文件 VM 无从打开，宿主 `rm` 秒级回收，故数据目录必须
+  是隔离卷内的 `data/` 子目录而不能是卷根本身；卷挂载时才回退
+  在只挂载同一 `/data` 的独立、无网络容器中填充；
+  失败或中断时先停止并核对该容器（或终止宿主 dd 作业），再清理文件，
+  不重启 worker。
   负载持续写入时填充常先撞到 ENOSPC 而以非零码退出——这是预期终态，
   助手退出码不裁决成败，填充后 df 低剩余空间检查才是裁决；virtiofs 的
   statfs 可能滞后甚至分钟级发散于宿主侧真实满盘点（guest 报数 GiB 空闲
   时写入已撞真 ENOSPC，attempt-28 round 1 烧槽事故，blocker ck0019），
   故 `/data` 为宿主 bind 挂载时 df 与填充块数一律在宿主侧路径上读取，
-  卷挂载才回退容器内 df；裁决为双仲裁：df 低水位（≤leave+1MiB）或产品侧
-  降级证据（任务离开 RUNNING / DISK_LIST_FAILED / CHECKPOINT_AHEAD /
-  OPEN_TAIL_CUT_FAILED）任一，填充后按 ~90s 轮询取最低观测值判定。
+  卷挂载才回退容器内 df；裁决为三仲裁：df 低水位（≤512MiB+1MiB，按卷族
+  真实 ENOSPC 水位校准）、产品侧降级证据（任务离开 RUNNING /
+  DISK_LIST_FAILED / CHECKPOINT_AHEAD / OPEN_TAIL_CUT_FAILED）、或
+  经 worker 的 16MiB 探测写失败（ENOSPC 不可伪造）任一；填充后按 ~90s
+  轮询取最低观测值判定。
   不能共享的直接 tmpfs、无法确认助手容器或挂载时拒绝填充或保留文件并报错。
   注入必须达到预期低剩余空间，清理必须观察到至少一半文件占用空间被回收；
   仅 unlink 成功而空间未释放时不记录成功。注意 macOS 上 virtiofs
   （Virtualization.framework）会为 guest 打开过的文件持有宿主机 fd，
   guest 内 unlink 只删名字、fd 与块被钉住直到 guest 驱逐该 inode；
-  且真·满盘上 `truncate` 自身也会 ENOSPC（需要元数据块），unlink 反而
-  可用。因此清理为"尽力截断 + unlink + df 轮询"：先尝试 `truncate -s 0`
+  且真·满盘上宿主侧 `truncate -s 0` 返回成功也不归还 extents（实测
+  ~10 秒仍零回收，extent 释放被推迟），`rm` 反而即刻回收。
+  bind 挂载的宿主侧填充用宿主 `rm` 释放；卷挂载清理为
+  "尽力截断 + unlink + df 轮询"：先尝试 `truncate -s 0`
   （有余量时在宿主文件系统上即刻归还 extents、不留可钉住的块），随后
   `rm` 删名，再按 df 轮询验证回收；每次轮询不通过即以特权容器执行
   `sync; echo 3 > /proc/sys/vm/drop_caches`（触发 FUSE forget、释放 fd
@@ -236,7 +262,11 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
   首个轮询即通过、不会执行该特权调用。同一钉住效应也适用于 worker 正常删除的文件：
   有删除发生的环境里，卷内空间可能比 du 所见更满，且需要 guest 侧 inode
   驱逐才归还；拆卸或回收 dmg 前若空间未释放，同样先做一次特权
-  drop_caches。
+  drop_caches。释放后 `record` 的通用恢复尾等待（捕获积压 = 源
+  GTID_EXECUTED 减 durable checkpoint 覆盖位，上限 20 分钟）把
+  ENOSPC 期间按源速率排空的积压倒流尾留在记录窗口内，否则样本落到
+  稳态被判不可解释的 >120s 延迟。不用产品 `delay_seconds`：它依赖
+  runner 进度采样，重启后是 `NO_PROGRESS` 永远缺席。
   集群下证据是
   runner error 事件 + LEASE_DEGRADED/接管链。
 - `clock`（需 `SOAK_VM_BASE` + `SOAK_VM_ARTIFACTS` + `SOAK_RUN_ID`）：不在容器
@@ -286,11 +316,32 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
   `CHECKSUM`；回放用 `mysqlbinlog --include-gtids=<快照集>` 精确到快照
   点（快照后提交的事务不会越界应用）；文件顺序按**末事件时间**排
   （首事件序在切换后会错——新主自己的文件以旧 own-uuid 事务开头，
-  会把含 CREATE 的先序文件排到后面，回放先撞 INSERT）。
+  会把含 CREATE 的先序文件排到后面，回放先撞 INSERT），时间戳逐字段
+  补零成定长 `yymmddHHMMSS` 再比（不补零会把单位数小时的文件插进
+  10-19 点区间，a40）；同秒并列按 binlog 序号排——s3 对象的序号取自
+  对象键 basename（store blob 全叫 binaryData，按目录名排等于按随机
+  uuid 排，新段会抢到老段前面，a40 ck0027）；序号仍并列按文件首个
+  GTID 排（重复捕获的超集先于子集回放），再按路径排（按目录名排会让
+  跨 worker 的同秒文件乱序，依赖方先应用时报 `Can't find record`，a31）。
   每个快照须有非空 GTID、有效 checksum、完整覆盖且 checksum 一致；
   mysqlbinlog 和 MySQL 的退出码均须成功，不使用 `--force` 忽略 SQL 错误。
-  注入能解释的数据丢失标为 `LOSSY`，仍不算 checksum 通过。回放重置专用
-  `soak-restore` 的数据库和 GTID，禁止指向任何需保留数据的实例。
+  **回放按 GTID 覆盖、按源判定**：快照 checksum 取自拍摄时任务所在源
+  的表，其 `gtid_executed` 同时含 own-uuid 事务与 relay 进来的对端事务
+  （`log_replica_updates`），两段缺一不可。回放的文件集合按 GTID 贡献
+  选——凡解析 runs 与该遍目标集相交的文件都参与，不论其对象键/目录
+  属主：被 `switchover-purged` 清掉的 own-uuid 段只靠对端文件里的
+  relay 副本存活，而对端发起、本源执行的事务也常只记在对端 binlog
+  （h1run21：按属主过滤漏掉 B 源原生的 INSERT，A 源 delete@3809691 即
+  确定性 `Can't find record`）。每文件实际发射 `--include-gtids`=
+  `runs ∩ 目标 ∖ got`，got 由判定器 Python 侧跟踪、发射成功才累加——
+  同事务的原生副本与 relay 副本只会应用一次（`--disable-log-bin` 回放
+  的 restore `GTID_EXECUTED` 不可靠，不能依赖服务端去重）；emit 为空
+  的文件不解码直接跳过。快照源取自 checkpoint 文件 uuid 前缀，无法归
+  因的快照不得判通过；回放分源两遍、restore 重置间播种各源记录的
+  baseline GTID_PURGED（baseline/source-b-gtid.txt 含 replica 的
+  pre-join 集合），遍内快照 GTID 集单调时累积复用。注入能解释的数据
+  丢失标为 `LOSSY`，仍不算 checksum 通过。回放重置专用 `soak-restore`
+  的数据库和 GTID，禁止指向任何需保留数据的实例。
 - `snapshot_plan`：逐项核对计划与实际快照（默认至少 10 个随机点，以及
   `latest`、`final`）；冒烟可设 `SOAK_MIN_SNAPSHOTS` 降低最低随机点数，
   但这不是 H1 生产验收。每个快照还须有匹配本次前缀的 worker 身份、
@@ -311,11 +362,13 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
   `resource_bounded` 相同，缺失证据失败。这是独立测量，不使用产品自身的
   `delay_seconds`。
 - `disk_growth_bounded`：`metrics.tsv` 的 `disk` 行记录每个 worker
-  `du -sb /data`；判定器要求采样覆盖与 `resource_bounded` 一致，且末段与
+  `df -B1 /data` 已用块（`du` 在大目录上拖垮采样节奏）；判定器要求采样
+  覆盖与 `resource_bounded` 一致，且末段与
   峰值都不超过判定器自身复制到的该 worker 内容字节 +
   `SOAK_DISK_SLACK_BYTES`（默认 4GiB，H1 上限 8GiB）与峰值余量
-  `SOAK_DISK_PEAK_SLACK`（默认 4GiB）。超出即保留期解释不了的增长
-  （泄漏临时文件、重复段、失控 catalog/WAL），失败。
+  `SOAK_DISK_PEAK_SLACK`（默认 4GiB）；`diskfull` 注入窗口（含 grace）内
+  的灌盘占用属预期增长不计入峰值，窗口外仍超限才失败。超出即保留期
+  解释不了的增长（泄漏临时文件、重复段、失控 catalog/WAL），失败。
 - `injection_findings`：每次注入在 [start-60, end+grace] 内有期望 finding
   开启且在 end+grace 前关闭（或对应事件）；对象故障要求命中目标对象，
   主源切换要求 `SOURCE_SWITCHOVER` 事件，不能用普通 RUNNING 代替。

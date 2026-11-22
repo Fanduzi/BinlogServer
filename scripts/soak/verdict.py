@@ -14,6 +14,13 @@
 #       ck0026 — recorded baseline GTIDs are merged into `explained`, so a
 #       prev-claim on pre-join history is explained loss even where dir-owner
 #       attribution cannot exempt it (bare-named peer-uuid dirs).
+#       ck0029 — replay selects files by GTID contribution, not dir-owner:
+#       a source's executed set holds peer-uuid transactions whose only copy
+#       may live in the peer's files (owner-filtered replay starved the
+#       inserts a delete needed — h1run21 A:3809691 → 1032). Per-file emit =
+#       runs ∩ target ∖ got dedups native+relay copies; got is tracked in
+#       Python because --disable-log-bin replay leaves no reliable
+#       GTID_EXECUTED on the restore.
 # note: if this file changes, update this header and scripts/soak/README.md.
 import glob
 import hashlib
@@ -134,6 +141,55 @@ def gtid_or_empty(text):
         return {}
 
 
+def run_intersect(lo, hi, target_iv):
+    """The part of [lo,hi] that falls inside target_iv's ranges."""
+    out = Intervals()
+    for s, e in target_iv.ranges:
+        a, b = max(lo, s), min(hi, e)
+        if a <= b:
+            out.add_range(a, b)
+    return out
+
+
+def emit_gtids(runs, target, got):
+    """uuid -> Intervals a file can still deliver for target:
+    its parsed GTID runs ∩ target − already-emitted got."""
+    out = {}
+    for u, lo, hi in runs or []:
+        want = target.get(u)
+        if want is None:
+            continue
+        emit = run_intersect(lo, hi, want) - got.get(u, Intervals())
+        if emit:
+            out[u] = emit
+    return out
+
+
+def gtids_raw(interval_map):
+    """{uuid: Intervals} -> the 'uuid:lo-hi:lo,...' string --include-gtids takes."""
+    parts = []
+    for u, iv in interval_map.items():
+        for lo, hi in iv.ranges:
+            parts.append(f"{u}:{lo}" if lo == hi else f"{u}:{lo}-{hi}")
+    return ",".join(parts)
+
+
+def file_contributes(evs, union):
+    """Can this file deliver anything in the union target? Parsed runs say so
+    directly; an unparsed file cannot be proven useless and stays."""
+    runs = getattr(evs, "runs", None)
+    if runs is None:
+        return True
+    for u, lo, hi in runs:
+        want = union.get(u)
+        if want is None:
+            continue
+        for s, e in want.ranges:
+            if lo <= e and s <= hi:
+                return True
+    return False
+
+
 def sql(container, q, opt="-N -B", failure=""):
     r = sh(f"docker exec {container} mysql -uroot -proot {opt} -e \"{q}\"")
     return r.stdout.strip() if r.returncode == 0 else failure
@@ -171,21 +227,74 @@ def s3_keys():
             return None
 
 
+# Sources that already live on host-mounted volumes do not need a second copy:
+# the a40 verdict died at ENOSPC re-copying 240G that was already host-resident.
+# When the env points at a host dir, files are read in place and the directory
+# is mounted into the mysqlbinlog containers at its own path (see mount_args()).
+INPLACE = []  # host roots mounted into tool containers at their own path
+S3_NAMES = {}  # store blob path -> original object-key basename (binlog name)
+S3_KEYS = {}   # store blob path -> original object key (uuid is a dir part)
+PLAIN_NAMES = {}  # basename -> set of owner uuids (plain-named worker segments borrow it)
+
+
+def store_blobs(store_root):
+    """object key -> binaryData path inside an s3mock store directory."""
+    blobs = {}
+    bdir = os.path.join(store_root, MINIO_BUCKET)
+    try:
+        entries = os.listdir(bdir)
+    except OSError:
+        return blobs
+    for oid in entries:
+        blob = os.path.join(bdir, oid, "binaryData")
+        meta = os.path.join(bdir, oid, "objectMetadata.json")
+        try:
+            with open(meta) as fh:
+                key = json.load(fh)["key"]
+        except (OSError, ValueError, KeyError):
+            continue
+        if os.path.isfile(blob) and not os.path.islink(blob):
+            blobs[key] = blob
+    return blobs
+
+
 def collect_files():
     bindir = os.path.join(WORK, "binlog")
     os.makedirs(bindir, exist_ok=True)
     dst = tempfile.mkdtemp(prefix="collection-", dir=bindir)
     errors = []
     s3paths = set()
+    s3names = {}
     failed = set()
+    files = []
     # objects: <prefix>/<cluster>/<uuid>/<file>
     keys = s3_keys()
     if keys is None:
         errors.append("cannot list objects")
+    store = store_blobs(os.environ["SOAK_S3MOCK_DATA_DIR"]) if os.environ.get("SOAK_S3MOCK_DATA_DIR") else None
+    if store is not None:
+        INPLACE.append(os.environ["SOAK_S3MOCK_DATA_DIR"])
     for key in keys or []:
-        if (not re.fullmatch(r"[A-Za-z0-9._/-]+", key)
+        if (not re.fullmatch(r"[A-Za-z0-9._~/-]+", key)
                 or any(part in ("", ".", "..") for part in key.split("/"))):
             errors.append(f"unsafe object key: {key}")
+            continue
+        owner = next((u for u in source_uuids() if u and u in key.split("/")),
+                     None)
+        if owner:
+            PLAIN_NAMES.setdefault(os.path.basename(key), set()).add(owner)
+        if store is not None:
+            if not re.search(r"bin\.\d", os.path.basename(key)):
+                continue
+            blob = store.get(key)
+            if blob is None:
+                errors.append(f"object missing from store: {key}")
+                continue
+            s3paths.add(blob)
+            s3names[blob] = os.path.basename(key)
+            S3_NAMES[blob] = os.path.basename(key)
+            S3_KEYS[blob] = key
+            files.append(blob)
             continue
         rel = os.path.join(dst, "objects", key)
         os.makedirs(os.path.dirname(rel), exist_ok=True)
@@ -206,7 +315,27 @@ def collect_files():
     # open file(s) still on the owner worker disk — docker cp also works on an
     # exited container; docker exec does not, and a killed worker is exactly
     # where the most interesting un-uploaded tail sits.
-    for w in (f"{PREFIX}-w1", f"{PREFIX}-w2"):
+    for tag, w in (("W1", f"{PREFIX}-w1"), ("W2", f"{PREFIX}-w2")):
+        wdir = os.environ.get(f"SOAK_{tag}_DATA_DIR")
+        if wdir and os.path.isdir(wdir):
+            INPLACE.append(wdir)
+            for root, directories, names in os.walk(wdir):
+                for name in directories:
+                    if os.path.islink(os.path.join(root, name)):
+                        errors.append(f"symlink in binlog evidence: {os.path.join(root, name)}")
+                for n in names:
+                    if not re.search(r"bin\.\d", n):
+                        continue
+                    p = os.path.join(root, n)
+                    if os.path.islink(p):
+                        errors.append(f"symlink in binlog evidence: {p}")
+                        continue
+                    try:
+                        if os.path.getsize(p) > 4:
+                            files.append(p)
+                    except OSError as err:
+                        errors.append(f"cannot inspect evidence: {err}")
+            continue
         wdst = os.path.join(dst, "workers", w)
         os.makedirs(wdst, exist_ok=True)
         try:
@@ -216,7 +345,6 @@ def collect_files():
                 errors.append(f"cannot copy {w} data")
         except OSError as err:
             errors.append(f"cannot copy {w} data: {err}")
-    files = []
     for root, directories, names in os.walk(dst):
         for name in directories:
             if os.path.islink(os.path.join(root, name)):
@@ -241,7 +369,7 @@ def collect_files():
     s3bases = defaultdict(list)
     for f in files:
         if f in s3paths:
-            s3bases[os.path.basename(f)].append(f)
+            s3bases[s3names.get(f, os.path.basename(f))].append(f)
     digests = {}
 
     def digest(path):
@@ -276,19 +404,41 @@ def cpath(host_path):
 BINDIR = os.path.abspath(os.path.join(WORK, "binlog"))
 
 
+def mount_list():
+    """BINDIR rides /replay; in-place host roots ride their own paths."""
+    mounts = ["-v", f"{BINDIR}:/replay:ro"]
+    for root in INPLACE:
+        mounts += ["-v", f"{root}:{root}:ro"]
+    return mounts
+
+
+def mount_args():
+    return " ".join(f"'{m}'" if not m.startswith("-") else m for m in mount_list())
+
+
 def rpath(host_path):
-    """host $WORK/binlog is mounted read-only at /replay in the tools run."""
-    return "/replay/" + os.path.relpath(host_path, BINDIR)
+    """host $WORK/binlog is mounted read-only at /replay in the tools run;
+    in-place sources are mounted at their own host path, so they pass through."""
+    host_path = os.path.abspath(host_path)
+    if host_path.startswith(BINDIR + os.sep):
+        return "/replay/" + os.path.relpath(host_path, BINDIR)
+    return host_path
 
 
 def mysqlbinlog(args):
-    return ("docker run --rm --pull=never --network=none --label %s -v '%s:/replay:ro' --entrypoint mysqlbinlog %s %s"
-            % (VERDICT_LABEL, BINDIR, BINLOG_IMAGE, args))
+    return ("docker run --rm --pull=never --network=none --label %s %s --entrypoint mysqlbinlog %s %s"
+            % (VERDICT_LABEL, mount_args(), BINLOG_IMAGE, args))
+
+
+def file_name(path):
+    """The binlog name a path was collected under: s3 store blobs are named
+    binaryData on disk, so ordering must resolve the object key's basename."""
+    return S3_NAMES.get(path, os.path.basename(path))
 
 
 def file_key(path):
     """Fallback order for GTID-less files: dir then numeric suffix."""
-    base = re.sub(r"\.(open|sealed)\.e\d+$", "", os.path.basename(path))
+    base = re.sub(r"\.(open|sealed)\.e\d+$", "", file_name(path))
     m = re.search(r"(\d+)$", base)
     return (os.path.dirname(path), int(m.group(1)) if m else 0, base)
 
@@ -298,11 +448,26 @@ def chain_order(per_file):
     post-switch source: the new server's own files open with old own-uuid txns
     (setup era) followed by new writes, so a first timestamp can precede files
     that must be applied earlier (e.g. the CREATE before its INSERTs). The last
-    event is monotone with capture order across a switch. Tie-break by path."""
+    event is monotone with capture order across a switch. Equal timestamps are
+    broken by sequence number, not directory: a same-second INSERT in one
+    worker's file can depend on a row written by the other's same-numbered
+    rotation, and sorting by directory applied the dependent file first
+    (a31 replay 'Can't find record')."""
     def key(fe):
         f, evs, ts = fe
-        return (ts or "999999", file_key(f))
+        # Same-ts same-seq pairs are duplicate captures of one source file
+        # (a40: a partial worker segment vs the sealed object): the copy that
+        # starts earlier covers more predecessors and must replay first.
+        first = evs.runs[0][1] if evs.runs else 0
+        return (ts or "999999", file_seq(f), first, file_key(f))
     return sorted(per_file, key=key)
+
+
+def file_seq(path):
+    """The rotation sequence in a binlog basename, else 0 so non-binlog names
+    keep the timestamp order only."""
+    m = re.search(r"\.(\d+)(\.(open|sealed)\.e\d+)?$", file_name(path))
+    return int(m.group(1)) if m else 0
 
 
 def file_gtids(path):
@@ -313,7 +478,7 @@ def file_gtids(path):
     prev = defaultdict(Intervals)
     ts = ""
     prev_left = 0
-    args = ["docker", "run", "--rm", "--pull=never", "--network=none", "--label", VERDICT_LABEL, "-v", f"{BINDIR}:/replay:ro",
+    args = ["docker", "run", "--rm", "--pull=never", "--network=none", "--label", VERDICT_LABEL] + mount_list() + [
             "--entrypoint", "mysqlbinlog", BINLOG_IMAGE, "--verbose", rpath(path)]
     try:
         with tempfile.TemporaryFile() as stderr:
@@ -336,7 +501,7 @@ def file_gtids(path):
                     if line.startswith("#"):
                         m = re.match(r"^#(\d{6})\s+(\d+):(\d+):(\d+)", line)
                         if m:
-                            ts = "".join(m.groups())
+                            ts = m.group(1) + "".join(g.zfill(2) for g in m.groups()[1:])
                 code = process.wait()
             if code:
                 stderr.seek(0)
@@ -369,7 +534,7 @@ def file_prev_gtids(path):
     return out
 
 
-def explained_missing(per_file, committed):
+def explained_missing(per_file, committed, prevs=None):
     """GTIDs that legitimately cannot appear in the captured chain:
     1. pre-join: inside the earliest captured file's Previous-GTIDs per
        uuid-dir — committed before the task attached to that source.
@@ -392,7 +557,7 @@ def explained_missing(per_file, committed):
             owner = m.group(1) if m else owner
         # only the dir-owner uuid's pre-join history is exempted: a file in B's
         # dir asserting A-uuid history must not mask a real A-side gap.
-        for u, s in file_prev_gtids(first).items():
+        for u, s in ((prevs or {}).get(first) or file_prev_gtids(first)).items():
             if u == owner:
                 explained[u] |= s
     # per-file per-uuid content bounds
@@ -412,7 +577,7 @@ def explained_missing(per_file, committed):
         next_f = [f for f in sib if file_key(f)[1] > dnum]
         prev_f = max(prev_f, key=file_key) if prev_f else None
         next_f = min(next_f, key=file_key) if next_f else None
-        lo_bound = file_prev_gtids(next_f) if next_f else defaultdict(Intervals)
+        lo_bound = ((prevs or {}).get(next_f) or file_prev_gtids(next_f)) if next_f else defaultdict(Intervals)
         for u in set().union(*(bounds[f].keys() for f in sib)) | set(lo_bound):
             lo = bounds.get(prev_f, {}).get(u, (None, 0))[1] if prev_f else 0
             hi = bounds.get(next_f, {}).get(u, (0, None))[0] if next_f else 0
@@ -448,12 +613,34 @@ def verify_gtid_chain():
     dupes = 0
     relayed = 0
     parse_errors = []
+    # per-file parse cache: evidence files are sealed and immutable, so a
+    # path-keyed cache is safe; only successful parses are stored, errors
+    # always retry. Keeps a verdict re-run from re-decoding ~2h of binlog.
+    cache_path = os.path.join(WORK, "logs", "file-parse.json")
+    try:
+        with open(cache_path) as fh:
+            cached = json.load(fh)
+    except (OSError, ValueError):
+        cached = {}
     for f in files:
-        try:
-            evs, ts, prev = file_gtids(f)
-        except ValueError as err:
-            parse_errors.append(str(err))
-            continue
+        ent = cached.get(f)
+        if ent is not None:
+            evs = GtidEvents()
+            evs.runs = [tuple(r) for r in ent["runs"]]
+            ts = ent["ts"]
+            prev = defaultdict(Intervals)
+            for u, ivs in ent["prev"].items():
+                iv = Intervals()
+                iv.ranges = [tuple(x) for x in ivs]
+                prev[u] = iv
+        else:
+            try:
+                evs, ts, prev = file_gtids(f)
+            except ValueError as err:
+                parse_errors.append(str(err))
+                continue
+            cached[f] = {"runs": [list(r) for r in evs.runs], "ts": ts,
+                         "prev": {u: iv.ranges for u, iv in prev.items()}}
         per_file.append((f, evs, ts))
         prevs[f] = prev
         dset = dir_captured[os.path.dirname(f)]
@@ -465,6 +652,12 @@ def verify_gtid_chain():
             relayed += len(run) - len(run - captured[u]) - same_dir
             captured[u].add_range(first, last)
             dset[u].add_range(first, last)
+    try:
+        os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+        with open(cache_path, "w") as fh:
+            json.dump(cached, fh)
+    except OSError:
+        pass
     check("gtid_files_parse", not parse_errors, "; ".join(parse_errors[:4]) or "all files parsed")
     check("gtid_no_overlap", dupes == 0,
           f"{dupes} duplicated GTIDs within one dir ({relayed} legit relayed cross-dir)")
@@ -523,7 +716,7 @@ def verify_gtid_chain():
           f"missing, empty or invalid: {', '.join(missing_sources)}" if missing_sources
           else "both sources and final snapshot are readable")
     expected = gtid_subtract(committed, baseline)
-    explained = explained_missing(per_file, committed)
+    explained = explained_missing(per_file, committed, prevs)
     # ck0026: baseline GTIDs are the authoritative pre-join record — a
     # Previous-GTIDs claim covering baseline history (e.g. a relay uuid's
     # bootstrap txns inside a peer-source dir, where dir-owner attribution
@@ -588,7 +781,7 @@ def verify_gtid_chain():
 
 # ---------- replay into restore instance, cumulative over snapshot points ----------
 def replay_segment(path, target_raw):
-    decoder = ["docker", "run", "--rm", "--pull=never", "--network=none", "--label", VERDICT_LABEL, "-v", f"{BINDIR}:/replay:ro",
+    decoder = ["docker", "run", "--rm", "--pull=never", "--network=none", "--label", VERDICT_LABEL] + mount_list() + [
                "--entrypoint", "mysqlbinlog", BINLOG_IMAGE, "--disable-log-bin"]
     if target_raw:
         decoder.append("--include-gtids=" + target_raw)
@@ -616,9 +809,65 @@ def replay_segment(path, target_raw):
         return False, str(err)
 
 
-def replay_point(files_ordered, target_gtids, label, target_raw="", explained=None):
-    """Replay files until restore's executed covers target_gtids; returns checksum.
-    target_raw is the snapshot GTID set string for mysqlbinlog --include-gtids."""
+def source_uuids():
+    """(uuid_a, uuid_b) from the recorded baseline — '' when unreadable."""
+    uuids = []
+    for name in ("source-a-uuid.txt", "source-b-uuid.txt"):
+        try:
+            with open(os.path.join(WORK, "baseline", name)) as fh:
+                uuids.append(fh.read().strip().lower())
+        except OSError:
+            uuids.append("")
+    return tuple(uuids)
+
+
+def file_source(path):
+    """The source that produced this file. Object keys are
+    <prefix>/<cluster>/<uuid>/<file> — the uuid is a key *component* (some
+    objects keep plain `mysql-bin.NNNNNN` basenames), and worker segments
+    carry the uuid as a basename prefix."""
+    key = S3_KEYS.get(path)
+    if key is not None:
+        for u in source_uuids():
+            if u and u in key.split("/"):
+                return u
+        return None  # a recorded object key lacking an owner uuid is broken
+    name = file_name(path)
+    for u in source_uuids():
+        if u and (name.startswith(u + ".") or name.startswith(u + "~")):
+            return u
+    for u in source_uuids():  # collection copies keep the key as a path
+        if u and u in path.split("/"):
+            return u
+    owners = PLAIN_NAMES.get(name)  # plain-named worker segment: borrow the
+    if owners and len(owners) == 1:  # same-named object's recorded owner dir
+        return next(iter(owners))
+    return None
+
+
+def snapshot_source(label):
+    """The source whose table the snapshot checksummed: the checkpoint file
+    the task was pulling at that instant carries the source uuid as a name
+    prefix. Unattributed snapshots cannot be verified."""
+    try:
+        with open(os.path.join(WORK, "snapshots", label, "checkpoint.json")) as fh:
+            name = json.load(fh).get("file", "")
+    except (OSError, ValueError):
+        return None
+    name = re.sub(r"\.(open|sealed)\.e\d+$", "", name)
+    for u in source_uuids():
+        if u and (name.startswith(u + ".") or name.startswith(u + "~")):
+            return u
+    return None
+
+
+def replay_setup(source=""):
+    """Reset the restore instance once and return its executed GTID set.
+    Snapshot GTID sets are monotone (executed only grows), so one baseline
+    serves every point: each replays with its own --include-gtids target and
+    the server skips already-executed transactions, leaving exactly that
+    point's committed state. `source` seeds that source's recorded baseline
+    GTID_PURGED so its pre-join history stays explained."""
     if sql(f"{PREFIX}-restore", "DROP DATABASE IF EXISTS soak; CREATE DATABASE soak;", failure=None) is None:
         return None, "restore database reset failed"
     reset = sh(f"docker exec {PREFIX}-restore mysql -uroot -proot -e 'RESET MASTER;'")
@@ -629,6 +878,19 @@ def replay_point(files_ordered, target_gtids, label, target_raw="", explained=No
     p = sh(f"docker exec -i {PREFIX}-restore mysql -uroot -proot", input=baseline)
     if p.returncode != 0:
         return None, "baseline load failed: " + p.stderr[:200]
+    # baseline.sql carries source-a's purge; a source-b replay needs its own
+    # recorded initial set so its pre-join GTIDs stay explained.
+    uuid_a, uuid_b = source_uuids()
+    if source and source == uuid_b:
+        try:
+            with open(os.path.join(WORK, "baseline/source-b-gtid.txt")) as fh:
+                init_b = re.sub(r"\\n|\s+", "", fh.read())
+        except OSError:
+            return None, "source-b baseline GTIDs unreadable"
+        seed = sh(f"docker exec {PREFIX}-restore mysql -uroot -proot "
+                  f"-e 'RESET MASTER; SET @@GLOBAL.GTID_PURGED=\"{init_b}\";'")
+        if seed.returncode:
+            return None, "source-b baseline seed failed"
     # harness-owned schema stubs: a deliberately lost segment may carry the
     # only copy of load.go's DDL — surviving transactions must still apply so
     # the missing set stays exactly the lost segment's GTIDs.
@@ -639,34 +901,64 @@ def replay_point(files_ordered, target_gtids, label, target_raw="", explained=No
     initial_gtids = sql(f"{PREFIX}-restore", "SELECT @@GLOBAL.GTID_EXECUTED", failure=None)
     if initial_gtids is None:
         return None, "restore GTID query failed"
-    got = gtid_set(initial_gtids)
+    return gtid_set(initial_gtids), None
+
+
+def replay_point(files_ordered, target_gtids, label, explained=None, got=None, source=""):
+    """Replay files until the emitted GTID set covers target_gtids; returns
+    checksum. Each file decodes with --include-gtids = its own runs ∩ target
+    − already-emitted got, so a transaction reaching the restore through a
+    second (relayed) copy never re-applies. got=None resets the restore
+    first; a carried got continues cumulative replay onto the next point."""
+    if got is None:
+        got, err = replay_setup(source)
+        if err:
+            return None, err
     applied = 0
+    skipped = 0
     errs = []
     log_root = os.path.join(WORK, "logs")
     os.makedirs(log_root, exist_ok=True)
     replay_logs = tempfile.mkdtemp(prefix=f"replay-{label}-", dir=log_root)
-    for f, _, _ in files_ordered:
+    with open(os.path.join(replay_logs, "order.tsv"), "x") as om:
+        for f, _, _ in files_ordered:
+            om.write(f + "\n")
+    for f, evs, _ in files_ordered:
         missing = gtid_subtract(target_gtids, got)
         if not any(missing.values()):
             break
-        ok, detail = replay_segment(f, target_raw)
-        if not ok:
+        # per-file emit: parsed runs ∩ target − already-emitted. A transaction
+        # that reaches the restore twice (own file plus a relayed copy in the
+        # peer's stream) re-applies on the second copy — the emit set, not the
+        # server, must dedup because --disable-log-bin replay does not leave a
+        # reliable GTID_EXECUTED trail to lean on.
+        runs = evs.runs if evs else None
+        if runs is None:
+            emit = {u: s for u, s in missing.items() if s}
+        else:
+            emit = emit_gtids(runs, target_gtids, got)
+        if not emit:
+            skipped += 1
+            continue
+        ok, detail = replay_segment(f, gtids_raw(emit))
+        if ok:
+            for u, iv in emit.items():
+                got.setdefault(u, Intervals())
+                got[u] |= iv
+        else:
             errs.append(os.path.basename(f) + ":" + detail[:300])
         ep = os.path.join(replay_logs, f"{applied:06d}-{os.path.basename(f)}.err")
         with open(ep, "x") as fh:
             fh.write(detail)
         applied += 1
-        current_gtids = sql(f"{PREFIX}-restore", "SELECT @@GLOBAL.GTID_EXECUTED", failure=None)
-        if current_gtids is None:
-            return None, "restore GTID query failed"
-        got = gtid_set(current_gtids)
     missing = gtid_subtract(target_gtids, got)
     covered = not any(missing.values())
     unexpl = {u: s - (explained or {}).get(u, Intervals()) for u, s in missing.items()}
     unexpl = {u: s for u, s in unexpl.items() if s}
     chk = sql(f"{PREFIX}-restore", "CHECKSUM TABLE soak.t")
     chk_val = chk.split()[-1] if chk else ""
-    return {"files": applied, "covered": covered, "lossy": not unexpl,
+    return {"files": applied, "skipped": skipped, "covered": covered,
+            "lossy": not unexpl, "got": got,
             "checksum": chk_val,
             "missing": {u: s.first(3) for u, s in missing.items()},
             "missing_full": missing, "errs": errs}, None
@@ -731,13 +1023,16 @@ def verify_replays(ordered, explained):
         return
     ok_n = 0
     details = []
+    targets = []
     for ts, label, mfile, mpos, chk in snaps:
         gpath = os.path.join(WORK, "snapshots", label, "gtid_executed.txt")
         if not os.path.exists(gpath):
             details.append(f"{label}:no-gtid")
+            targets.append(None)
             continue
         if not re.fullmatch(r"[0-9]+", chk):
             details.append(f"{label}:invalid-checksum")
+            targets.append(None)
             continue
         with open(gpath) as fh:
             gtid_text = fh.read()
@@ -745,12 +1040,57 @@ def verify_replays(ordered, explained):
             target = gtid_set(gtid_text)
         except ValueError:
             details.append(f"{label}:invalid-gtid")
+            targets.append(None)
             continue
         if not any(target.values()):
             details.append(f"{label}:empty-gtid")
+            targets.append(None)
             continue
         raw = re.sub(r"\\n|\s+", "", gtid_text)  # mysql client prints GTID_EXECUTED's newline as literal \n
-        res, err = replay_point(ordered, target, label, raw, explained)
+        targets.append((label, target, raw))
+    # Snapshot GTID sets are chronological and monotone, so one restore serves
+    # all points cumulatively: replay with each point's own --include-gtids and
+    # the server skips executed transactions, leaving exactly that point's
+    # committed state. A non-monotone target would make the carried state a
+    # superset and is rejected back to per-point reset.
+    monotone = all(a is None or b is None or
+                   all(u not in a[1] or (u in b[1] and b[1][u].covers_range(lo, hi))
+                       for u in a[1] for lo, hi in a[1][u].ranges)
+                   for a, b in zip(targets, targets[1:]))
+    # A snapshot's checksum was taken on one source's table; replay that
+    # source's committed GTID set into its own restore — but select replayed
+    # FILES by GTID contribution, not by which source produced them. An
+    # own-uuid hole in the captured stream (e.g. a switchover-purged span
+    # whose files only survive as relayed copies in the peer's binlog) is
+    # rebuilt from those copies, and transactions the peer originated but
+    # this source executed live only in the peer's files. The per-file emit
+    # (runs ∩ target − got) applies each transaction exactly once.
+    uuid_a, uuid_b = source_uuids()
+    results = {}
+    for source in (uuid_a, uuid_b):
+        if not source:
+            continue
+        union = defaultdict(Intervals)
+        for label, target, _raw in (t for t in targets if t):
+            if snapshot_source(label) == source:
+                for u, iv in target.items():
+                    union[u] |= iv
+        files_u = [fe for fe in ordered if file_contributes(fe[1], union)]
+        got = None
+        for label, entry in zip([row[1] for row in snaps], targets):
+            if entry is None or snapshot_source(label) != source:
+                continue
+            label, target, _raw = entry
+            res, err = replay_point(files_u, target, label, explained,
+                                    got=got if monotone else None, source=source)
+            if res:
+                got = res.get("got", got)
+            results[label] = (res, err)
+    for row, (label, entry) in zip(snaps, zip([row[1] for row in snaps], targets)):
+        if entry is None:
+            continue
+        chk = row[4]
+        res, err = results.get(label, (None, f"{label}:unattributed-source"))
         if res and not res["covered"]:
             unexplained = {u: s - explained.get(u, Intervals())
                            for u, s in res["missing_full"].items()}
@@ -767,6 +1107,8 @@ def verify_replays(ordered, explained):
             details.append(f"{label}:LOSSY missing={res['missing']} (inside lost segment or its cascade; checksum not verified)")
         elif res and not res["covered"]:
             details.append(f"{label}:UNCOVERED missing={res['missing']} unexplained={res.get('unexplained')} errs={res['errs'][:1]}")
+        elif not res:
+            details.append(f"{label}:replay-failed {err}")
         else:
             details.append(f"{label}:MISMATCH exp={chk} got={res and res['checksum']}")
     check("replay_checksums", ok_n == len(snaps), f"{ok_n}/{len(snaps)} points verified " + ";".join(details[:5]))
@@ -830,8 +1172,22 @@ def verify_injections():
     except (OSError, ValueError, AttributeError) as err:
         check("injection_findings", False, f"missing task identity: {err}")
         return
+    # Prefer the live meta DB; fall back to the settle-time dump — the verdict
+    # runs hours after the run ends and the meta container may not outlive it
+    # (a34: injection_findings read dead meta → "cannot read"). The dump holds
+    # the same query output in the same column order.
+    def _meta_dump(name):
+        try:
+            with open(os.path.join(WORK, "db-dump", name)) as fh:
+                return fh.read().strip()
+        except OSError:
+            return None
     rows = sql(f"{PREFIX}-meta", "SELECT task_id,kind,subject,UNIX_TIMESTAMP(first_seen),COALESCE(UNIX_TIMESTAMP(resolved_at),0) FROM soak_meta.task_findings", "-N -B", failure=None)
+    if rows is None:
+        rows = _meta_dump("task_findings.tsv")
     events = sql(f"{PREFIX}-meta", "SELECT task_id,event_type,message,UNIX_TIMESTAMP(event_time) FROM soak_meta.task_events WHERE event_type IN ('FINDING_REPORTED','FINDING_RESOLVED','SOURCE_SWITCHOVER','TASK_START_DISPATCHED','TASK_START_REQUESTED','STARTED','RUNNING','TASK_RUNNER_ERROR','TASK_RETRYING','TASK_FAILED','TASK_LEASE_DEGRADED','TASK_LEASE_LOST','TASK_RUNNING')", "-N -B", failure=None)
+    if events is None:
+        events = _meta_dump("task_events.tsv")
     if rows is None or events is None:
         check("injection_findings", False, "cannot read metadata findings or events")
         return
@@ -848,7 +1204,8 @@ def verify_injections():
             p = line.split("\t")
             if len(p) != 4:
                 raise ValueError("malformed event")
-            if p[0] == task_id:
+            if p[0] == task_id or (p[0] == "_cluster"
+                                   and p[1] in ("FINDING_REPORTED", "FINDING_RESOLVED")):
                 evts.append({"type": p[1], "msg": p[2], "ts": int(float(p[3]))})
     except (ValueError, OverflowError) as err:
         check("injection_findings", False, str(err))
@@ -856,6 +1213,20 @@ def verify_injections():
     appm = {}
     for ts, name, val in tsv(os.path.join(WORK, "appmetrics.tsv"), 3):
         appm.setdefault(name, []).append((int(ts), float(val or 0)))
+    # lag.tsv capture backlog per sample: for every uuid present in both the
+    # source gtid set and the durable checkpoint set, the uncovered txn count.
+    lag_rows = []
+    for row in tsv(os.path.join(WORK, "lag.tsv"), 4):
+        if row[2] == "?" or row[3] == "?":
+            continue
+        src_g, ck_g = gtid_or_empty(row[2]), gtid_or_empty(row[3])
+        if not src_g or not ck_g:
+            continue
+        smax = {u: s.maximum() for u, s in src_g.items() if len(s)}
+        cmax = {u: s.maximum() for u, s in ck_g.items() if len(s)}
+        lag_rows.append((int(float(row[0])),
+                         sum(max(0, smax.get(u, 0) - cmax.get(u, 0))
+                             for u in smax if u in cmax)))
     fails = []
     for seq, fault, target, start, end, expect in inj:
         start, end = int(start), int(end)
@@ -871,12 +1242,19 @@ def verify_injections():
             if not hit:
                 fails.append(f"{fault}#{seq}:no {kinds[0]} event")
             continue
-        fkinds = [k for k in kinds if not k.startswith(("EVT:", "METRIC:"))]
+        fkinds = [k for k in kinds
+                  if not k.startswith(("EVT:", "METRIC:", "LAG_TXN_GT:"))]
         ekinds = [k[4:] for k in kinds if k.startswith("EVT:")]
         mkinds = [k[7:] for k in kinds if k.startswith("METRIC:")]
+        lkinds = [k[11:] for k in kinds if k.startswith("LAG_TXN_GT:")]
         opened = [f for f in finds if f["kind"] in fkinds and start - 60 <= f["first"] <= end + GRACE_SEC]
         if fault in ("minio-tamper", "minio-delete"):
-            subject = os.path.basename(target) + "#object" if target else ""
+            # "#object" is the I6 object-missing subject suffix; OBJECT_CORRUPT
+            # reports the plain segment name. Requiring the suffix for tamper
+            # legs rejects the finding they actually open (rehearsal1 leg6:
+            # OBJECT_CORRUPT mysql-bin.000042 fired inside the window).
+            suffix = "#object" if fault == "minio-delete" else ""
+            subject = os.path.basename(target) + suffix if target else ""
             opened = [f for f in opened if subject and f["subject"] == subject]
         if not opened and ekinds:
             hit = [e for e in evts if e["type"] in ekinds and start - 30 <= e["ts"] <= end + GRACE_SEC]
@@ -884,14 +1262,55 @@ def verify_injections():
                 continue  # event-level evidence: real signal fired inside the window
         if not opened and mkinds:
             for mname in mkinds:
-                series = appm.get(mname, [])
-                before = max((v for t, v in series if t < start - 30), default=0.0)
-                if any(v > before for t, v in series if start - 30 <= t <= end + GRACE_SEC):
-                    opened = [1]  # counter rose inside the window
+                # "Rose inside the window" = a sample above its own previous
+                # sample. These counters reset when their process or task
+                # restarts, so a pre-window maximum masks every later rise
+                # once any leg has pushed the counter higher (rehearsal1
+                # leg8: in-window 0->1 rejected because an earlier leg
+                # peaked at 2).
+                prev = None
+                for t, v in sorted(appm.get(mname, [])):
+                    if prev is not None and start - 30 <= t <= end + GRACE_SEC and v > prev:
+                        opened = [1]
+                        break
+                    prev = v
+                if opened:
                     break
             if opened:
                 continue
+        if not opened and lkinds:
+            # Capture-lag evidence for degradations that produce no hard
+            # finding (netem slows the stream instead of cutting it, so
+            # LastEventAt stays fresh and replication_lag_seconds reads ~0):
+            # the independent lag.tsv backlog must exceed the bound in-window.
+            try:
+                thresh = max(int(k) for k in lkinds)
+            except ValueError:
+                thresh = 0
+            if any(start - 30 <= t <= end + GRACE_SEC and lag > thresh
+                   for t, lag in lag_rows):
+                continue
         if not opened:
+            # task_findings is a latest-state projection: a re-opened
+            # (kind,subject) rewrites first_seen and masks the earlier window
+            # (a40 kill-meta#16/#33: leg 50's META_UNREACHABLE row overwrote
+            # theirs). The append-only audit is task_events — a RESOLVED event
+            # naming the kind inside the window proves open+clear; a REPORTED
+            # event without its RESOLVED is an unresolved finding.
+            hit = [e for e in evts
+                   if e["type"] in ("FINDING_REPORTED", "FINDING_RESOLVED")
+                   and any(e["msg"] == k or e["msg"].startswith(k + " ")
+                           for k in fkinds)
+                   and start - 60 <= e["ts"] <= end + GRACE_SEC]
+            if fault in ("minio-tamper", "minio-delete") and target:
+                suffix = "#object" if fault == "minio-delete" else ""
+                subject = os.path.basename(target) + suffix
+                hit = [e for e in hit if subject in e["msg"]]
+            if hit:
+                if not any(e["type"] == "FINDING_RESOLVED" for e in hit):
+                    fails.append(f"{fault}#{seq}:finding not resolved in time "
+                                 f"({hit[0]['msg'].split()[0]})")
+                continue
             fails.append(f"{fault}#{seq}:expected one of {expect} opened")
             continue
         unresolved = {f["kind"] for f in opened
@@ -1037,7 +1456,8 @@ def verify_disk_growth():
         fails.append("unknown disk node(s): " + ",".join(sorted(unknown)))
     worker_bytes = {}
     for w in sorted(expected):
-        dirs = glob.glob(os.path.join(BINDIR, "collection-*", "workers", w))
+        wdir = os.environ.get(f"SOAK_{w.rsplit('-', 1)[-1].upper()}_DATA_DIR")
+        dirs = [wdir] if wdir and os.path.isdir(wdir) else glob.glob(os.path.join(BINDIR, "collection-*", "workers", w))
         if len(dirs) != 1:
             fails.append(f"{w}: copied content unavailable ({len(dirs)} dirs)")
             continue
@@ -1064,7 +1484,18 @@ def verify_disk_growth():
             continue
         if w not in worker_bytes:
             continue
-        vals = [series[w][t] for t in times]
+        # A diskfull leg fills the worker filesystem on purpose, so samples
+        # inside its window (plus grace) are explained growth. Growth that
+        # lingers past grace — pinned deleted inodes, leaked temp files —
+        # still counts against both bounds.
+        full_windows = [(int(r[3]), int(r[4]) + GRACE_SEC)
+                        for r in tsv(os.path.join(WORK, "injections.tsv"), 6)
+                        if r[1] == "diskfull"]
+        vals = [series[w][t] for t in times
+                if not any(a <= t <= b for a, b in full_windows)]
+        if not vals:
+            fails.append(f"{w}: no disk samples outside diskfull windows")
+            continue
         bound = worker_bytes[w] + DISK_SLACK_BYTES
         tail = max(vals[-max(1, len(vals) // 10):])
         peak = max(vals)
@@ -1209,20 +1640,66 @@ def verify_topology():
             restore_id = fh.read().strip().lower()
         if not re.fullmatch(r"[0-9a-f]{64}", restore_id):
             raise ValueError("invalid recorded restore container ID")
-        result = subprocess.run(["docker", "inspect", "-f", "{{.Id}}", f"{PREFIX}-restore"],
+        result = subprocess.run(["docker", "inspect", f"{PREFIX}-restore"],
                                 capture_output=True, text=True)
-        if result.returncode or result.stdout.strip().lower() != restore_id:
-            raise ValueError("restore container does not match recorded run")
-    except (OSError, ValueError, TypeError) as err:
+        if result.returncode:
+            raise ValueError("restore container missing")
+        current = json.loads(result.stdout)[0]
+        if current.get("Id", "").lower() != restore_id:
+            rebound = restore_rebind(restore_id, current, topology["project"])
+            check("topology_identity", True,
+                  f"recorded topology matches; restore rebound {restore_id[:12]}->"
+                  f"{current['Id'][:12]} ({rebound})")
+            return True
+    except (OSError, ValueError, TypeError, KeyError, IndexError) as err:
         check("topology_identity", False, str(err))
         return False
     check("topology_identity", True, "recorded topology and restore container match")
     return True
 
 
+def restore_rebind(recorded_id, current, project):
+    """The recorded restore container is gone (a40: the run's own exit path
+    composed the stack down). The restore holds no evidence — replay resets it
+    — so the gate's job is only to prove replay targets a dedicated scratch
+    instance of THIS run. A replacement passes only when restore-rebind.json,
+    written before the verdict, names both IDs, and the live container still
+    has the compose spec's dedicated-restore shape: same name, MySQL 8.0,
+    the restore server-id, this run's workdir as its only bind mount, no
+    named volume (data dir is anonymous scratch) and this project's network."""
+    with open(os.path.join(WORK, "restore-rebind.json")) as fh:
+        rec = json.load(fh)
+    if (str(rec.get("old_id", "")).lower() != recorded_id
+            or str(rec.get("new_id", "")).lower() != current["Id"].lower()
+            or not str(rec.get("reason", "")).strip()):
+        raise ValueError("restore container does not match recorded run")
+    cfg = current["Config"]
+    mounts = current.get("Mounts") or []
+    binds = [m for m in mounts if m.get("Type") == "bind"]
+    named = [m for m in mounts if m.get("Type") == "volume"
+             and not re.fullmatch(r"[0-9a-f]{64}", m.get("Name", ""))]
+    shape = (current.get("Name", "").lstrip("/") == f"{PREFIX}-restore"
+             and cfg.get("Image", "").startswith("mysql:8.0")
+             and "--server-id=9301" in (cfg.get("Cmd") or [])
+             and len(binds) == 1 and binds[0].get("Destination") == "/work"
+             and os.path.realpath(binds[0].get("Source", "")) == os.path.realpath(WORK)
+             and not named
+             and list((current.get("NetworkSettings") or {}).get("Networks") or {})
+             == [f"{project}_soaknet"])
+    if not shape:
+        raise ValueError("rebound restore is not a dedicated replay instance")
+    return rec["reason"].strip()[:120]
+
+
 def main():
     check("profile", PROFILE in ("h1", "smoke"), f"profile={PROFILE}")
-    if verify_topology():
+    # Degraded re-verification: when a post-run verdict attempt destroyed the
+    # recorded stack (a40: collection ENOSPC -> run exit -> compose down), the
+    # topology gate can never pass again on the same workdir. With the env set,
+    # its honest FAIL is still recorded and the remaining data gates evaluate —
+    # H1 stays NOT MET on this gate, but the data evidence is not suppressed.
+    topo = verify_topology()
+    if topo or os.environ.get("SOAK_VERDICT_DEGRADED"):
         base = os.path.join(WORK, "baseline/gtid.txt")
         check("baseline_present", os.path.exists(base) and os.path.getsize(base) > 10, "")
         ordered, explained = verify_gtid_chain()

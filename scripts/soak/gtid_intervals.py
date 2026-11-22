@@ -41,6 +41,10 @@ class Intervals:
         i = bisect_right(self.ranges, (value, float("inf"))) - 1
         return i >= 0 and self.ranges[i][1] >= value
 
+    def covers_range(self, start, end):
+        i = bisect_right(self.ranges, (start, float("inf"))) - 1
+        return i >= 0 and self.ranges[i][1] >= end
+
     def __iter__(self):
         for start, end in self.ranges:
             yield from range(start, end + 1)

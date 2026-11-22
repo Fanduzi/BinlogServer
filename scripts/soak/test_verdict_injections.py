@@ -13,14 +13,30 @@ import unittest
 from unittest.mock import patch
 
 
+
+def inspect_json(root, container_id, named_volume=False, work=None, network="binlog-soak_soaknet",
+                 image="mysql:8.0", name="/soak-restore", cmd=None):
+    mounts = [{"Type": "bind", "Source": str(work or root), "Destination": "/work"},
+              {"Type": "volume", "Name": "f" * 64, "Destination": "/var/lib/mysql"}]
+    if named_volume:
+        mounts.append({"Type": "volume", "Name": "src-a-data", "Destination": "/data"})
+    return json.dumps([{"Id": container_id, "Name": name,
+                        "Config": {"Image": image, "Cmd": cmd or ["--server-id=9301"]},
+                        "Mounts": mounts,
+                        "NetworkSettings": {"Networks": {network: {}}}}])
+
 class InjectionVerdictTest(unittest.TestCase):
     def verdict(self, plan, recorded, profile="smoke", findings="", events="",
-                task_id="1", sql_unavailable=False):
+                task_id="1", sql_unavailable=False, appmetrics="", lag=""):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             if plan is not None:
                 (root / "injection-plan.tsv").write_text(plan)
             (root / "injections.tsv").write_text(recorded)
+            if appmetrics:
+                (root / "appmetrics.tsv").write_text(appmetrics)
+            if lag:
+                (root / "lag.tsv").write_text(lag)
             if task_id is not None:
                 (root / "task-create.json").write_text(json.dumps({"id": task_id}))
             spec = importlib.util.spec_from_file_location(
@@ -89,16 +105,30 @@ class InjectionVerdictTest(unittest.TestCase):
     def test_fault_finding_must_resolve(self):
         plan = "minio-tamper\t1\n"
         record = "1\tminio-tamper\tobject\t1\t10\tOBJECT_CORRUPT\n"
-        opened = self.verdict(plan, record, findings="1\tOBJECT_CORRUPT\tobject#object\t5\t0\n")
-        closed = self.verdict(plan, record, findings="1\tOBJECT_CORRUPT\tobject#object\t5\t9\n")
+        opened = self.verdict(plan, record, findings="1\tOBJECT_CORRUPT\tobject\t5\t0\n")
+        closed = self.verdict(plan, record, findings="1\tOBJECT_CORRUPT\tobject\t5\t9\n")
         self.assertFalse(opened["injection_findings"]["ok"])
         self.assertTrue(closed["injection_findings"]["ok"])
+
+    def test_tamper_subject_has_no_object_suffix(self):
+        plan = "minio-tamper\t1\n"
+        record = "1\tminio-tamper\tobject\t1\t10\tOBJECT_CORRUPT\n"
+        checks = self.verdict(plan, record, findings="1\tOBJECT_CORRUPT\tobject#object\t5\t9\n")
+        self.assertFalse(checks["injection_findings"]["ok"])
+
+    def test_delete_finding_keeps_object_suffix(self):
+        plan = "minio-delete\t1\n"
+        record = "1\tminio-delete\tprefix/object\t1\t10\tI6_MISSING_OBJECT\n"
+        bare = self.verdict(plan, record, findings="1\tI6_MISSING_OBJECT\tobject\t5\t9\n")
+        suffixed = self.verdict(plan, record, findings="1\tI6_MISSING_OBJECT\tobject#object\t5\t9\n")
+        self.assertFalse(bare["injection_findings"]["ok"])
+        self.assertTrue(suffixed["injection_findings"]["ok"])
 
     def test_other_object_finding_does_not_prove_fault(self):
         plan = "minio-tamper\t1\n"
         record = "1\tminio-tamper\tprefix/object\t1\t10\tOBJECT_CORRUPT\n"
-        unrelated = self.verdict(plan, record, findings="1\tOBJECT_CORRUPT\tother#object\t5\t9\n")
-        target = self.verdict(plan, record, findings="1\tOBJECT_CORRUPT\tobject#object\t5\t9\n")
+        unrelated = self.verdict(plan, record, findings="1\tOBJECT_CORRUPT\tother\t5\t9\n")
+        target = self.verdict(plan, record, findings="1\tOBJECT_CORRUPT\tobject\t5\t9\n")
         self.assertFalse(unrelated["injection_findings"]["ok"])
         self.assertTrue(target["injection_findings"]["ok"])
 
@@ -111,7 +141,47 @@ class InjectionVerdictTest(unittest.TestCase):
     def test_other_task_finding_does_not_prove_object_fault(self):
         plan = "minio-tamper\t1\n"
         record = "1\tminio-tamper\tprefix/object\t1\t10\tOBJECT_CORRUPT\n"
-        checks = self.verdict(plan, record, findings="2\tOBJECT_CORRUPT\tobject#object\t5\t9\n")
+        checks = self.verdict(plan, record, findings="2\tOBJECT_CORRUPT\tobject\t5\t9\n")
+        self.assertFalse(checks["injection_findings"]["ok"])
+
+    def test_metric_counter_rise_counts_despite_higher_history(self):
+        plan = "minio-throttle\t1\n"
+        record = "1\tminio-throttle\t\t100\t110\tMETRIC:binlog_server_upload_failures_total\n"
+        series = ("0\tbinlog_server_upload_failures_total\t2\n"
+                  "50\tbinlog_server_upload_failures_total\t0\n"
+                  "105\tbinlog_server_upload_failures_total\t1\n")
+        checks = self.verdict(plan, record, appmetrics=series)
+        self.assertTrue(checks["injection_findings"]["ok"])
+
+    def test_metric_counter_without_in_window_rise_fails(self):
+        plan = "minio-throttle\t1\n"
+        record = "1\tminio-throttle\t\t100\t110\tMETRIC:binlog_server_upload_failures_total\n"
+        series = ("0\tbinlog_server_upload_failures_total\t2\n"
+                  "50\tbinlog_server_upload_failures_total\t5\n"
+                  "105\tbinlog_server_upload_failures_total\t5\n")
+        checks = self.verdict(plan, record, appmetrics=series)
+        self.assertFalse(checks["injection_findings"]["ok"])
+
+    def test_capture_lag_backlog_counts_for_degraded_link(self):
+        # netem slows the stream without cutting it, so no finding/event fires
+        # and replication_lag_seconds stays ~0; the honest evidence is the
+        # independently sampled source-vs-checkpoint txn backlog.
+        plan = "netem\t1\n"
+        record = "1\tnetem\t\t100\t160\tLAG_TXN_GT:20000\n"
+        uuid = "aaaaaaaa-0000-0000-0000-000000000001"
+        lag = (f"90\tsrc-a\t{uuid}:1-100000\t{uuid}:1-90000\n"
+               f"120\tsrc-a\t{uuid}:1-160000\t{uuid}:1-130000\n"
+               f"200\tsrc-a\t{uuid}:1-200000\t{uuid}:1-190000\n")
+        checks = self.verdict(plan, record, lag=lag)
+        self.assertTrue(checks["injection_findings"]["ok"])
+
+    def test_capture_lag_below_bound_does_not_prove_fault(self):
+        plan = "netem\t1\n"
+        record = "1\tnetem\t\t100\t160\tLAG_TXN_GT:20000\n"
+        uuid = "aaaaaaaa-0000-0000-0000-000000000001"
+        lag = (f"120\tsrc-a\t{uuid}:1-160000\t{uuid}:1-159000\n"
+               f"200\tsrc-a\t{uuid}:1-200000\t{uuid}:1-195000\n")
+        checks = self.verdict(plan, record, lag=lag)
         self.assertFalse(checks["injection_findings"]["ok"])
 
     def test_cluster_metadata_finding_can_prove_metadata_fault(self):
@@ -220,7 +290,7 @@ class InjectionVerdictTest(unittest.TestCase):
             module = importlib.util.module_from_spec(spec)
             with patch.object(sys, "argv", ["verdict.py", str(root)]):
                 spec.loader.exec_module(module)
-            result = SimpleNamespace(returncode=0, stdout="b" * 64 + "\n", stderr="")
+            result = SimpleNamespace(returncode=0, stdout=inspect_json(root, "b" * 64), stderr="")
             with patch.object(module.subprocess, "run", return_value=result), \
                     patch.object(module, "verify_replays", side_effect=AssertionError("unsafe replay")):
                 with self.assertRaises(SystemExit) as exited:
@@ -243,11 +313,11 @@ class InjectionVerdictTest(unittest.TestCase):
             module = importlib.util.module_from_spec(spec)
             with patch.object(sys, "argv", ["verdict.py", str(root)]):
                 spec.loader.exec_module(module)
-            good = SimpleNamespace(returncode=0, stdout="a" * 64 + "\n", stderr="")
+            good = SimpleNamespace(returncode=0, stdout=inspect_json(root, "a" * 64), stderr="")
             with patch.object(module.subprocess, "run", return_value=good) as inspect:
                 self.assertTrue(module.verify_topology())
                 inspect.assert_called_once_with(
-                    ["docker", "inspect", "-f", "{{.Id}}", "soak-restore"],
+                    ["docker", "inspect", "soak-restore"],
                     capture_output=True, text=True,
                 )
             topology["project"] = "other-project"
@@ -255,6 +325,46 @@ class InjectionVerdictTest(unittest.TestCase):
             with patch.object(module.subprocess, "run") as inspect:
                 self.assertFalse(module.verify_topology())
                 inspect.assert_not_called()
+
+    def test_rebound_restore_needs_record_and_dedicated_shape(self):
+        # The restore holds no evidence (replay resets it), so a destroyed
+        # original may be replaced — but only by a pre-recorded rebind to a
+        # container that is still a dedicated scratch replay target of THIS
+        # run. Any data-holding or foreign instance must keep failing: replay
+        # DROPs its database and RESETs its GTIDs.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "topology.json").write_text(json.dumps(
+                {"prefix": "soak", "project": "binlog-soak",
+                 "s3_http": "http://127.0.0.1:29001"}))
+            (root / "restore-container.id").write_text("a" * 64 + "\n")
+            spec = importlib.util.spec_from_file_location(
+                "soak_verdict", Path(__file__).with_name("verdict.py")
+            )
+            module = importlib.util.module_from_spec(spec)
+            with patch.object(sys, "argv", ["verdict.py", str(root)]):
+                spec.loader.exec_module(module)
+
+            def verify(**changes):
+                out = SimpleNamespace(returncode=0, stdout=inspect_json(root, "b" * 64, **changes),
+                                      stderr="")
+                with patch.object(module.subprocess, "run", return_value=out):
+                    return module.verify_topology()
+
+            self.assertFalse(verify(), "no rebind record: a replaced restore must fail")
+            record = {"old_id": "a" * 64, "new_id": "b" * 64, "reason": "stack destroyed"}
+            (root / "restore-rebind.json").write_text(json.dumps(record))
+            self.assertTrue(verify())
+            for changes in ({"named_volume": True}, {"work": "/elsewhere"},
+                            {"network": "other_soaknet"}, {"image": "mysql:8.4"},
+                            {"name": "/src-a"}, {"cmd": ["--server-id=1"]}):
+                with self.subTest(changes=changes):
+                    self.assertFalse(verify(**changes))
+            for bad in ({**record, "old_id": "c" * 64}, {**record, "new_id": "c" * 64},
+                        {**record, "reason": " "}):
+                with self.subTest(record=bad):
+                    (root / "restore-rebind.json").write_text(json.dumps(bad))
+                    self.assertFalse(verify())
 
 
 if __name__ == "__main__":

@@ -77,6 +77,72 @@ class GTIDVerdictTest(unittest.TestCase):
         self.assertIn(module.VERDICT_LABEL, module.mysqlbinlog("/replay/bin.1"))
         self.assertEqual(previous[UUID].ranges, [(1, 43_200_000)])
 
+    def test_mysqlbinlog_timestamp_is_zero_padded_for_ordering(self):
+        # a40: unpadded "2:03:04" -> "2401012304" sorted every single-digit
+        # hour into the 10:xx-19:xx range and scrambled the replay order.
+        spec = importlib.util.spec_from_file_location(
+            "soak_verdict", Path(__file__).with_name("verdict.py")
+        )
+        module = importlib.util.module_from_spec(spec)
+        with patch.object(sys, "argv", ["verdict.py", "/unused"]):
+            spec.loader.exec_module(module)
+        for raw, padded in (("#240101 2:03:04\n", "240101020304"),
+                            ("#240101 22:08:23\n", "240101220823"),
+                            ("#240101 0:59:10\n", "240101005910")):
+            output = raw + f"SET GTID_NEXT='{UUID}:1';\n"
+            with patch.object(module.subprocess, "Popen",
+                              return_value=FakeBinlogProcess(output)):
+                _, timestamp, _ = module.file_gtids("/unused/binlog/bin.1")
+            self.assertEqual(timestamp, padded)
+            self.assertEqual(len(timestamp), 12)
+
+    def test_s3_blob_ordering_uses_object_key_basename(self):
+        # a40: store blobs are all named binaryData, so same-second files fell
+        # back to random object-uuid directory order and replayed newer GTID
+        # segments before older ones (restore "Can't find record").
+        spec = importlib.util.spec_from_file_location(
+            "soak_verdict", Path(__file__).with_name("verdict.py")
+        )
+        module = importlib.util.module_from_spec(spec)
+        with patch.object(sys, "argv", ["verdict.py", "/unused"]):
+            spec.loader.exec_module(module)
+        older = "/store/objects/7053840b-aaaa/binaryData"
+        newer = "/store/objects/8b6611c0-bbbb/binaryData"
+        module.S3_NAMES[older] = "mysql-bin.000011"
+        module.S3_NAMES[newer] = "mysql-bin.000012"
+        self.assertEqual(module.file_seq(older), 11)
+        self.assertEqual(module.file_seq(newer), 12)
+        series = GtidEvents()
+        series.append(UUID, 100)
+        ordered = module.chain_order(
+            [(newer, series, "240101045100"), (older, series, "240101045100")])
+        self.assertEqual(ordered[0][0], older)
+        self.assertEqual(ordered[1][0], newer)
+
+    def test_duplicate_capture_superset_orders_before_subset(self):
+        # a40: a partial worker segment and the sealed object of the same file
+        # share ts and seq; replaying the subset first loses the rows its
+        # tail transactions depend on.
+        spec = importlib.util.spec_from_file_location(
+            "soak_verdict", Path(__file__).with_name("verdict.py")
+        )
+        module = importlib.util.module_from_spec(spec)
+        with patch.object(sys, "argv", ["verdict.py", "/unused"]):
+            spec.loader.exec_module(module)
+        full = "/w2/data/mysql-bin.000157"
+        partial = "/store/objects/aaaa-bbbb/binaryData"
+        module.S3_NAMES[partial] = "uuid.mysql-bin.000157"
+        whole = GtidEvents()
+        whole.append(UUID, 1448464)
+        whole.append(UUID, 1484497)
+        part = GtidEvents()
+        part.append(UUID, 1460183)
+        part.append(UUID, 1484497)
+        ordered = module.chain_order(
+            [(partial, part, "240101031004"), (full, whole, "240101031004")])
+        self.assertEqual(ordered[0][0], full)
+        self.assertEqual(ordered[1][0], partial)
+
     def test_failed_mysqlbinlog_is_not_accepted_as_complete_evidence(self):
         spec = importlib.util.spec_from_file_location(
             "soak_verdict", Path(__file__).with_name("verdict.py")

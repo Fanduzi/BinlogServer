@@ -23,6 +23,11 @@ class ReplayVerdictTest(unittest.TestCase):
             if plan is not None:
                 (root / "snapshot-plan.tsv").write_text(plan)
             (root / "snapshots.tsv").write_text(records)
+            (root / "baseline").mkdir(parents=True, exist_ok=True)
+            (root / "baseline" / "source-a-uuid.txt").write_text(
+                "11111111-1111-1111-1111-111111111111\n")
+            (root / "baseline" / "source-b-uuid.txt").write_text(
+                "22222222-2222-2222-2222-222222222222\n")
             for line in records.splitlines():
                 parts = line.split("\t")
                 if len(parts) >= 2:
@@ -32,7 +37,7 @@ class ReplayVerdictTest(unittest.TestCase):
                     files = {
                         "owner.txt": "soak-w1\n",
                         "locked.txt": "locked snapshot\n",
-                        "checkpoint.json": '{"file":"bin.1"}\n',
+                        "checkpoint.json": '{"file":"11111111-1111-1111-1111-111111111111.bin.1"}\n',
                         "objects.txt": "",
                         "worker-files.txt": "/data:\n",
                     }
@@ -118,6 +123,151 @@ class ReplayVerdictTest(unittest.TestCase):
         )
         self.assertFalse(checks["replay_checksums"]["ok"])
 
+    def test_replay_uses_gtid_contributing_files(self):
+        # A snapshot checksums ONE source's table — but that source's executed
+        # GTID set contains peer-uuid transactions, and its own-uuid copies may
+        # have been purged so the only surviving copy sits in the peer's files
+        # (h1run21: src-a needed inserts logged only in src-b's binlog). Files
+        # must be selected by GTID contribution, never by which directory or
+        # which source they belong to; this test would pass trivially under
+        # the old file-owner filter that produced the 1032s.
+        uuid_a = "11111111-1111-1111-1111-111111111111"
+        uuid_b = "22222222-2222-2222-2222-222222222222"
+
+        def evs(*runs):
+            return SimpleNamespace(runs=list(runs))
+
+        ordered = [
+            # the source's own file carrying target transactions
+            (f"objects/soak/{uuid_a}/{uuid_a}.mysql-bin.000001",
+             evs((uuid_a, 1, 3)), 0.0),
+            # a PEER file carrying the same source's transactions — the only
+            # surviving copy of a purged span; must be replayed
+            (f"objects/soak/{uuid_b}/{uuid_b}.mysql-bin.000009",
+             evs((uuid_a, 4, 5)), 0.0),
+            # peer-origin transactions the snapshot source also executed
+            (f"objects/soak/{uuid_b}/{uuid_b}.mysql-bin.000010",
+             evs((uuid_b, 1, 3)), 0.0),
+            # a peer file whose runs never touch the target — excluded
+            (f"objects/soak/{uuid_b}/{uuid_b}.mysql-bin.000011",
+             evs((uuid_b, 90, 99)), 0.0),
+            # parsed-empty file contributes nothing — excluded
+            (f"objects/soak/{uuid_a}/{uuid_a}.mysql-bin.000012", evs(), 0.0),
+            # an entry with no parse info stays (conservative)
+            ("worker/mystery", None, 0.0),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "snapshot-plan.tsv").write_text("s1\nlatest\nfinal\n")
+            records = ("1\ts1\tbin.1\t4\t123\n"
+                       "2\tlatest\tbin.1\t5\t123\n3\tfinal\tbin.1\t6\t123\n")
+            (root / "snapshots.tsv").write_text(records)
+            (root / "baseline").mkdir(parents=True)
+            (root / "baseline" / "source-a-uuid.txt").write_text(uuid_a + "\n")
+            (root / "baseline" / "source-b-uuid.txt").write_text(uuid_b + "\n")
+            for label in ("s1", "latest", "final"):
+                folder = root / "snapshots" / label
+                folder.mkdir(parents=True)
+                (folder / "gtid_executed.txt").write_text(
+                    f"{uuid_a}:1-5,{uuid_b}:1-3\n")
+                (folder / "owner.txt").write_text("soak-w1\n")
+                (folder / "locked.txt").write_text("locked snapshot\n")
+                (folder / "checkpoint.json").write_text(
+                    f'{{"file":"{uuid_a}.bin.1"}}\n')
+                (folder / "objects.txt").write_text("")
+                (folder / "worker-files.txt").write_text("/data:\n")
+            spec = importlib.util.spec_from_file_location(
+                "soak_verdict", Path(__file__).with_name("verdict.py")
+            )
+            module = importlib.util.module_from_spec(spec)
+            with patch.object(sys, "argv", ["verdict.py", str(root)]), \
+                    patch.dict(os.environ, {"SOAK_CONTAINER_PREFIX": "soak"}):
+                spec.loader.exec_module(module)
+            module.MIN_SNAPSHOTS = 1
+            seen = []
+            module.replay_point = lambda files, *a, **k: (
+                {"covered": True, "checksum": "123", "errs": []},
+                seen.append([f[0] for f in files]),
+            )
+            module.verify_replays(ordered, {})
+        self.assertTrue(seen)
+        for files in seen:
+            self.assertEqual(
+                [f"objects/soak/{uuid_a}/{uuid_a}.mysql-bin.000001",
+                 f"objects/soak/{uuid_b}/{uuid_b}.mysql-bin.000009",
+                 f"objects/soak/{uuid_b}/{uuid_b}.mysql-bin.000010",
+                 "worker/mystery"],
+                files,
+                "replay_point must receive every file contributing target GTIDs")
+
+    def test_duplicate_transaction_copies_emit_once(self):
+        # The same GTID often exists as a native copy and a relayed copy in a
+        # peer-owned file. Re-applying a committed transaction is exactly the
+        # 1062/1032 the verdict exists to rule out, so a second copy must emit
+        # nothing rather than "let the server dedup" — restore GTID_EXECUTED
+        # is not a reliable applied set under --disable-log-bin replay.
+        uuid = "11111111-1111-1111-1111-111111111111"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "baseline").mkdir()
+            (root / "baseline" / "baseline.sql").write_text("baseline")
+            spec = importlib.util.spec_from_file_location(
+                "soak_verdict", Path(__file__).with_name("verdict.py")
+            )
+            module = importlib.util.module_from_spec(spec)
+            with patch.object(sys, "argv", ["verdict.py", str(root)]):
+                spec.loader.exec_module(module)
+            emitted = []
+            module.replay_segment = lambda _f, raw: (emitted.append(raw), (True, ""))[1]
+            module.sql = lambda *a, **k: "soak.t 123" if str(a).find("CHECKSUM") >= 0 else ""
+            module.sh = lambda *a, **k: SimpleNamespace(returncode=0, stdout="", stderr="")
+            evs = lambda *runs: SimpleNamespace(runs=list(runs))
+            files = [
+                (str(root / "binlog" / "native.1"), evs((uuid, 1, 3)), 0.0),
+                (str(root / "binlog" / "relay-copy.2"), evs((uuid, 1, 3)), 0.0),
+                (str(root / "binlog" / "rest.3"), evs((uuid, 1, 3), (uuid, 4, 5)), 0.0),
+            ]
+            result, err = module.replay_point(
+                files, module.gtid_set(f"{uuid}:1-5"), "s1",
+                got=module.gtid_set(f"{uuid}:6-9"))
+            self.assertIsNone(err)
+            self.assertTrue(result["covered"])
+            # file 1 emits 1-3; the relay copy of 1-3 emits nothing and is
+            # never decoded; file 3 emits only the still-missing 4-5.
+            self.assertEqual(
+                [f"{uuid}:1-3", f"{uuid}:4-5"], emitted)
+            self.assertEqual(1, result["skipped"])
+
+    def test_never_copied_target_stays_missing(self):
+        # A target GTID that no collected file carries must stay missing —
+        # coverage is what files emitted, not what the filter hoped for, or
+        # a lossy stream would read as a pass.
+        uuid = "11111111-1111-1111-1111-111111111111"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "baseline").mkdir()
+            (root / "baseline" / "baseline.sql").write_text("baseline")
+            spec = importlib.util.spec_from_file_location(
+                "soak_verdict", Path(__file__).with_name("verdict.py")
+            )
+            module = importlib.util.module_from_spec(spec)
+            with patch.object(sys, "argv", ["verdict.py", str(root)]):
+                spec.loader.exec_module(module)
+            module.replay_segment = lambda _f, _raw: (True, "")
+            module.sql = lambda *a, **k: "soak.t 1" if "CHECKSUM" in a[-1] else ""
+            module.sh = lambda *a, **k: SimpleNamespace(returncode=0, stdout="", stderr="")
+            files = [
+                (str(root / "binlog" / "f.1"),
+                 SimpleNamespace(runs=[(uuid, 1, 3)]), 0.0),
+            ]
+            result, err = module.replay_point(
+                files, module.gtid_set(f"{uuid}:1-5"), "s1",
+                got=module.gtid_set(""))
+            self.assertIsNone(err)
+            self.assertFalse(result["covered"])
+            self.assertEqual([[(4, 5)]], [iv.ranges for iv in
+                                          result["missing_full"].values()])
+
     def test_replay_pipeline_checks_both_commands(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -179,7 +329,7 @@ esac
             module.replay_segment = replay
             files = [(str(root / "binlog" / "mysql-bin.1"), None, None)]
             for _ in range(2):
-                result, err = module.replay_point(files, module.gtid_set(GTID), "s1", GTID)
+                result, err = module.replay_point(files, module.gtid_set(GTID), "s1")
                 self.assertIsNone(err)
                 self.assertTrue(result["covered"])
             logs = list((root / "logs").glob("replay-s1-*/*.err"))
@@ -205,7 +355,7 @@ esac
                     return SimpleNamespace(returncode=int(fail), stdout="", stderr="error")
                 module.sh = sh
                 module.replay_segment = lambda *args: self.fail("replay must not start")
-                result, err = module.replay_point([], module.gtid_set(GTID), "s1", GTID)
+                result, err = module.replay_point([], module.gtid_set(GTID), "s1")
                 self.assertIsNone(result)
                 self.assertTrue(err)
 
