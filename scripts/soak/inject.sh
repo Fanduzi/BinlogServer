@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # input: inject <fault> <duration_s>, scoped endpoints, owner API, disk isolation opt-in and capacity limit
-# output: fault applied then reverted and one injections.tsv row; disk-full requires verified low space plus verified reclamation (best-effort truncate, unlink, reclaim poll with privileged cache flush); unverified faults fail closed; source-switch cuts wait for a checkpoint-covered marker and repoint at the recorded chain tail; meta-side network faults land on the dedicated proxy-meta forwarder, bulk legs on proxy; timing uses the bash builtin %T printf so a transient spawn failure cannot feed an empty value into (( ))
+# output: fault applied then reverted and one injections.tsv row; disk-full overshoots its dd count to real ENOSPC (APFS "available" outruns writable headroom, so a sized count can finish with GiB still free) and requires a verified floor — low df, task degradation, or a failed probe write — plus verified reclamation (best-effort truncate, unlink, reclaim poll with privileged cache flush); unverified faults fail closed; source-switch cuts wait for a checkpoint-covered marker and repoint at the recorded chain tail; meta-side network faults land on the dedicated proxy-meta forwarder, bulk legs on proxy; timing uses the bash builtin %T printf so a transient spawn failure cannot feed an empty value into (( ))
 # pos: fault-injection layer for scripts/soak/run-soak.sh; every injector logs the finding kinds the verdict should see
 # note: if this file changes, update this header and scripts/soak/README.md.
 set -euo pipefail
@@ -117,8 +117,9 @@ cut_guard() { # cut_guard <live-side>: commit a marker on the live source and
   # so the purged leg inherits a coverage debt ≈ the stale window duration
   # plus lease-bounce replay drag — attempt-18 R2 needed >50 min here and the
   # slot refused at the old 300×10s bound. 540×10s = 90 min covers the stale
-  # window (~55 min) plus replay margin; refusal still fails closed.
-  for _ in $(seq 1 540); do
+  # window (~55 min) plus replay margin; refusal still fails closed. The bound
+  # is env-tunable so offline tests can exercise the refusal path quickly.
+  for _ in $(seq 1 "${SOAK_CUT_GUARD_POLLS:-540}"); do
     checkpoint_covers "$uuid" "$gno" && { covered=1; break; }
     sleep 10
   done
@@ -162,28 +163,42 @@ owner_container() {
   esac
 }
 
+# virtiofs hands every share the same synthetic device (0:46 here), so a
+# guest-side stat -c %d cannot tell two bind mounts on different host
+# volumes apart (h1run14 rehearsal2 refused: w1 and w2 both reported 46 on
+# distinct APFS images). For bind mounts the host source path's device is
+# the real filesystem identity; volume mounts keep the guest-side device.
+diskfull_fs_identity() { # container path -> namespaced fs identity, or nothing
+  local container="$1" path="$2" mount src
+  mount="$(docker inspect -f '{{json .Mounts}}' "$container" 2>/dev/null | jq -c \
+    --arg d "$path" '[.[] | select(.Destination == $d) | {Type, Source}] | .[0] // empty' 2>/dev/null)"
+  src="$(jq -r '.Source // empty' <<<"${mount:-null}" 2>/dev/null)"
+  if [[ "$(jq -r '.Type // empty' <<<"${mount:-null}" 2>/dev/null)" == "bind" &&
+        -n "$src" && -d "$src" ]]; then
+    df -P "$src" | awk 'NR==2 {print "host:" $1}'
+  else
+    cex "$container" stat -c '%d' "$path" 2>/dev/null | awk 'NF {print "guest:" $1}'
+  fi
+}
+
 diskfull_isolated() {
   local owner="$1" owner_dev target container path device
   [[ "${SOAK_DISKFULL_ISOLATED:-0}" == "1" ]] || {
     echo "diskfull requires SOAK_DISKFULL_ISOLATED=1 and a bounded isolated filesystem" >&2
     return 1
   }
-  owner_dev="$(cex "$owner" stat -c '%d' /data)" || {
+  owner_dev="$(diskfull_fs_identity "$owner" /data)"
+  [[ -n "$owner_dev" ]] || {
     echo "cannot determine diskfull owner filesystem" >&2; return 1
-  }
-  [[ "$owner_dev" =~ ^[0-9]+$ ]] || {
-    echo "invalid diskfull owner filesystem identity" >&2; return 1
   }
   for target in "$PREFIX-w1:/data" "$PREFIX-w2:/data" "$PREFIX-cp:/data" \
     "$PREFIX-src-a:/var/lib/mysql" "$PREFIX-src-b:/var/lib/mysql" \
     "$PREFIX-meta:/var/lib/mysql" "$PREFIX-restore:/var/lib/mysql" "$PREFIX-s3mock:/s3mock"; do
     container="${target%%:*}"; path="${target#*:}"
     [[ "$container" == "$owner" ]] && continue
-    device="$(cex "$container" stat -c '%d' "$path")" || {
+    device="$(diskfull_fs_identity "$container" "$path")"
+    [[ -n "$device" ]] || {
       echo "cannot determine filesystem for $target" >&2; return 1
-    }
-    [[ "$device" =~ ^[0-9]+$ ]] || {
-      echo "invalid filesystem identity for $target" >&2; return 1
     }
     [[ "$device" != "$owner_dev" ]] || {
       echo "diskfull refused: $owner:/data shares a filesystem with $target" >&2
@@ -234,23 +249,33 @@ diskfull_df_avail() {
   diskfull_df_line | awk '{print $4}'
 }
 diskfull_fill_blocks() {
-  local src; src="$(diskfull_host_path)"
-  if [[ -n "$src" ]]; then stat -f %b "$src/${diskfull_path##*/}";
+  if [[ -n "${diskfull_host_file:-}" ]]; then stat -f %b "$diskfull_host_file";
   else cex "$diskfull_id" stat -c '%b' "$diskfull_path"; fi
 }
 
 diskfull_release_fill() {
   local blocks before after attempt
-  [[ -n "${diskfull_path:-}" ]] || return 0
+  [[ -n "${diskfull_path:-}" || -n "${diskfull_host_file:-}" ]] || return 0
   blocks="$(diskfull_fill_blocks)" || return 1
   before="$(diskfull_df_avail)" || return 1
   [[ "$blocks" =~ ^[0-9]+$ && "$before" =~ ^[0-9]+$ ]] || return 1
-  # Truncate first when there is headroom: it frees the extents on the host
-  # filesystem immediately and leaves no blocks for a host fd to pin. On a
-  # truly full filesystem the truncate itself gets ENOSPC, so it is best
-  # effort only; the unlink still works (it needs no data blocks) and the
-  # reclaim poll below decides.
-  cex "$diskfull_id" sh -c "truncate -s 0 -- $diskfull_path 2>/dev/null; rm -f -- $diskfull_path" || return 1
+  if [[ -n "${diskfull_host_file:-}" ]]; then
+    # The fill file lives outside the virtiofs share root, so the VM process
+    # could never open it and a host-side rm frees its blocks immediately.
+    # A file inside the share — host-created or guest-created alike — ends
+    # up fd-pinned by the Virtualization.framework VM for ~10min after
+    # unlink (a34 legs 50/51; rehearsal1 leg 9; h1run13 probe 2026-11-15):
+    # the volume stays at real ENOSPC long past the recorded leg end.
+    rm -f -- "$diskfull_host_file" || return 1
+    diskfull_host_file=""
+  else
+    # Truncate first when there is headroom: it frees the extents on the host
+    # filesystem immediately and leaves no blocks for a host fd to pin. On a
+    # truly full filesystem the truncate itself gets ENOSPC, so it is best
+    # effort only; the unlink still works (it needs no data blocks) and the
+    # reclaim poll below decides.
+    cex "$diskfull_id" sh -c "truncate -s 0 -- $diskfull_path 2>/dev/null; rm -f -- $diskfull_path" || return 1
+  fi
   diskfull_path=""
   for attempt in 1 2 3; do
     after="$(diskfull_df_avail)" || return 1
@@ -349,6 +374,59 @@ wait_object_finding() {
   return 1
 }
 
+# Keep the recorded window open until the product reports healthy/drained:
+# legs that leave aftermath tails (health-probe 503s, capture-lag backlog)
+# would otherwise end while recovery is still running, so the tail samples
+# land in steady state and count as unexplained bad minutes / lag.
+wait_health_200() {
+  local budget="${1:-600}" deadline code misses=0
+  deadline=$(( $(date +%s) + budget ))
+  while (( $(date +%s) < deadline )); do
+    code="$(curl -fsS "${AUTH[@]}" -o /dev/null -w '%{http_code}' --max-time 6 "$API/api/health" 2>/dev/null || true)"
+    case "$code" in
+      200) return 0 ;;
+      [1-9][0-9][0-9]) misses=0; sleep 10 ;; # answered but unhealthy: keep waiting
+      *) # unreachable/garbage (000, empty, non-HTTP): unmeasurable — do not
+         # block the window on a guess; the verdict judges the escaping tail.
+        (( ++misses >= 3 )) && return 0
+        sleep 1 ;;
+    esac
+  done
+  return 0
+}
+
+wait_lag_txn_below() {
+  # Hold the window open until the capture backlog drains. The product's
+  # delay_seconds comes from runner progress samples that are absent when the
+  # runner restarts (rehearsal3: NO_PROGRESS at near-tip), so measure the
+  # backlog the same way lag.tsv does: source GTID_EXECUTED minus the durable
+  # checkpoint's covered gno, same uuid.
+  local bound="${1:-54000}" budget="${2:-1200}" deadline cur uuid sgno cgno body lag prev
+  deadline=$(( $(date +%s) + budget ))
+  cur="$(src_now 2>/dev/null || true)"
+  uuid="$(uuid_of "$cur" 2>/dev/null || true)"
+  # unmeasurable (proxy unreachable / stub env): record now and let the
+  # verdict judge whatever tail escapes grace — never block on a guess.
+  [[ "$cur" =~ ^[ab]$ && "$uuid" =~ ^[0-9a-f-]+$ ]] || return 0
+  # Backlog still rises for a while after release (the frozen checkpoint sees
+  # source keep writing), so a single below-bound sample would end the window
+  # right before the peak. Require a non-increasing below-bound sample —
+  # prev=0 forces at least two reads and blocks every rising edge.
+  prev=0
+  while (( $(date +%s) < deadline )); do
+    sgno="$(gtid_max "$(cex "$PREFIX-src-$cur" mysql -uroot -proot -r -Nse \
+        'SELECT @@GLOBAL.GTID_EXECUTED' 2>/dev/null | tr -d ' \r\n')" "$uuid")"
+    body="$(curl -fsS "${AUTH[@]}" --max-time 5 "$API/api/tasks/$TASK_ID/checkpoint" 2>/dev/null)"
+    cgno="$(gtid_max "$(printf '%s' "$body" | jq -r '.gtid_set // empty' 2>/dev/null)" "$uuid")"
+    [[ "$sgno" =~ ^[0-9]+$ && "$cgno" =~ ^[0-9]+$ ]] || { sleep 10; continue; }
+    lag=$(( 10#$sgno - 10#$cgno ))
+    (( lag <= bound && lag <= prev )) && return 0
+    prev=$lag
+    sleep 10
+  done
+  return 0
+}
+
 target_ip() {
   local address octet
   local -a octets
@@ -365,6 +443,14 @@ target_ip() {
 
 record() { # expect_kinds_csv
   local seq=1 end_ts
+  # A leg's window covers the fault AND its recovery tail: any health-503 or
+  # capture backlog still open at record time would bleed into steady state
+  # and count as unexplained bad minutes / >120s lag (a35: kill-worker 503
+  # tail, clock 259k-txn drain). Both waits are bounded and fail-soft, so a
+  # leg that cannot verify recovery still records — the verdict judges the
+  # escaping tail.
+  wait_health_200 600
+  wait_lag_txn_below 54000 1200
   end_ts="$(ts)"
   [[ -s "$INJECTIONS" ]] && seq=$(( $(tail -1 "$INJECTIONS" | cut -f1) + 1 ))
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$seq" "$fault" "${2:-}" "$START_TS" "$end_ts" "$1" >>"$INJECTIONS"
@@ -468,7 +554,7 @@ case "$fault" in
     fault_pause "$dur"
     network_restore
     trap - EXIT INT TERM
-    record "DUMP_STALLED,SOURCE_UNREACHABLE,EVT:TASK_RUNNER_ERROR" "$current_src" ;;
+    record "DUMP_STALLED,SOURCE_UNREACHABLE,EVT:TASK_RUNNER_ERROR,METRIC:binlog_server_replication_lag_seconds,LAG_TXN_GT:20000" "$current_src" ;;
   netcut) # both directions to the source dropped
     trap - ERR
     network_guard
@@ -531,38 +617,83 @@ case "$fault" in
     # ENOSPC, so "filled" must tolerate a floor well above a few MiB; 64MiB
     # still leaves the workload only tens of seconds of runway.
     leave=$(( 64 * 1024 ))
+    # The acceptance floor is separate from the dd target: on a 160GiB
+    # APFS-in-sparseimage volume ENOSPC lands at ~230-300MiB avail (a34 R2/R3
+    # filled to 159.77GiB yet failed the old leave+1MiB check). 512MiB still
+    # proves the volume hit its own bottom — it cannot be faked with a few
+    # MiB of real free space — without pretending a filesystem's reserve is
+    # smaller than it is.
+    floor_slack=$(( 512 * 1024 ))
     (( avail > leave + 1024 )) || { echo "not enough space to fill" >&2; exit 1; }
-    diskfull_path="$(cex "$diskfull_id" mktemp /data/.soak-fill.XXXXXX)"
-    [[ "$diskfull_path" =~ ^/data/\.soak-fill\.[[:alnum:]]{6}$ ]] || {
-      echo "invalid diskfull temporary file path" >&2; exit 1
-    }
+    diskfull_host_file=""
+    if diskfull_src_dir="$(diskfull_host_path)"; then
+      # Bind mount reachable from the host: create the fill file on the host
+      # side, but OUTSIDE the shared subtree. The VM process opens host files
+      # that live inside the share (a host-created fill under the shared dir
+      # still ends up fd-pinned after unlink, h1run13 probe 2026-11-15), so
+      # inside-share host fills share the guest-created fill's ~10min stale
+      # ENOSPC aftermath. A sibling file at the volume root is unreachable
+      # from the guest, fills the same statfs, and a host-side rm reclaims
+      # its blocks immediately.
+      diskfull_host_dir="$(dirname "$diskfull_src_dir")"
+      [[ "$(df -P "$diskfull_host_dir" | awk 'NR==2 {print $1}')" == \
+         "$(df -P "$diskfull_src_dir" | awk 'NR==2 {print $1}')" ]] || {
+        echo "diskfull data dir has no same-filesystem sibling outside the share (use a data/ subdirectory inside the isolated volume)" >&2; exit 1
+      }
+      diskfull_host_file="$(mktemp "$diskfull_host_dir/.soak-fill.XXXXXX")" || {
+        echo "cannot create diskfull temporary file on host" >&2; exit 1
+      }
+      [[ "$diskfull_host_file" =~ ^.*/\.soak-fill\.[[:alnum:]]{6}$ ]] || {
+        echo "invalid diskfull temporary file path" >&2; exit 1
+      }
+      # No guest path: the fill file lives outside the share root.
+      diskfull_path=""
+    else
+      diskfull_path="$(cex "$diskfull_id" mktemp /data/.soak-fill.XXXXXX)"
+      [[ "$diskfull_path" =~ ^/data/\.soak-fill\.[[:alnum:]]{6}$ ]] || {
+        echo "invalid diskfull temporary file path" >&2; exit 1
+      }
+    fi
     trap diskfull_cleanup EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    diskfull_token="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
-    diskfull_helper_id="$(docker create --network none --cap-drop ALL --memory 64m --pids-limit 32 \
-      --label "binlogserver.soak.diskfill=$diskfull_token" \
-      --mount "type=$diskfull_mount_type,src=$diskfull_mount_src,dst=/data" \
-      --entrypoint sh "$diskfull_image" -c \
-      `# never fallocate: on virtiofs-backed APFS it can "succeed" with a ` \
-      `# sparse file (logical size, ~0 blocks), faking the fill without ever ` \
-      `# producing ENOSPC (blocker ck0018, attempt-27 round 3); dd writes real ` \
-      `# blocks or dies on ENOSPC, both of which the df/degrade arbiters read` \
-      "dd if=/dev/zero of=$diskfull_path bs=1M count=$(( (avail - leave) / 1024 )) oflag=direct 2>/dev/null || dd if=/dev/zero of=$diskfull_path bs=1M count=$(( (avail - leave) / 1024 ))")"
-    [[ "$diskfull_helper_id" =~ ^[0-9a-f]{64}$ ]] || { echo "invalid diskfull helper identity" >&2; exit 1; }
-    [[ "$(diskfull_data_mount "$diskfull_helper_id")" == "$diskfull_mount" ]] || {
-      echo "diskfull helper mount does not match worker" >&2; exit 1
-    }
-    docker start "$diskfull_helper_id" >/dev/null
-    diskfull_exit="$(mktemp "$WORK/diskfill-exit.XXXXXX")"
-    docker wait "$diskfull_helper_id" >"$diskfull_exit" &
-    wait "$!" || true
-    diskfull_rc="$(cat "$diskfull_exit")"
-    [[ "$diskfull_rc" =~ ^[0-9]+$ ]] || { echo "diskfull helper result is unreadable" >&2; exit 1; }
-    # The workload keeps consuming /data while the helper fills it, so the dd
+    if [[ -n "$diskfull_host_file" ]]; then
+      # Same contract as the container helper below: dd writes real blocks or
+      # dies on ENOSPC, and count overshoots to the volume capacity because
+      # APFS "available" outruns real writable headroom. Runs as a job so the
+      # EXIT trap's jobs cleanup kills a still-running fill on abort.
+      dd if=/dev/zero of="$diskfull_host_file" bs=1m \
+        count=$(( diskfull_capacity / 1024 )) 2>/dev/null &
+      wait "$!" && diskfull_rc=0 || diskfull_rc=$?
+    else
+      diskfull_token="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+      diskfull_helper_id="$(docker create --network none --cap-drop ALL --memory 64m --pids-limit 32 \
+        --label "binlogserver.soak.diskfill=$diskfull_token" \
+        --mount "type=$diskfull_mount_type,src=$diskfull_mount_src,dst=/data" \
+        --entrypoint sh "$diskfull_image" -c \
+        `# never fallocate: on virtiofs-backed APFS it can "succeed" with a ` \
+        `# sparse file (logical size, ~0 blocks), faking the fill without ever ` \
+        `# producing ENOSPC (blocker ck0018, attempt-27 round 3); dd writes real ` \
+        `# blocks or dies on ENOSPC, both of which the df/degrade arbiters read` \
+        `# count deliberately overshoots to the volume capacity: APFS "available"` \
+        `# outruns real writable headroom (a34: dd completed avail-64MiB with ` \
+        `# ~14GiB still free), so only an ENOSPC death proves the floor` \
+        "dd if=/dev/zero of=$diskfull_path bs=1M count=$(( diskfull_capacity / 1024 )) oflag=direct 2>/dev/null || dd if=/dev/zero of=$diskfull_path bs=1M count=$(( diskfull_capacity / 1024 ))")"
+      [[ "$diskfull_helper_id" =~ ^[0-9a-f]{64}$ ]] || { echo "invalid diskfull helper identity" >&2; exit 1; }
+      [[ "$(diskfull_data_mount "$diskfull_helper_id")" == "$diskfull_mount" ]] || {
+        echo "diskfull helper mount does not match worker" >&2; exit 1
+      }
+      docker start "$diskfull_helper_id" >/dev/null
+      diskfull_exit="$(mktemp "$WORK/diskfill-exit.XXXXXX")"
+      docker wait "$diskfull_helper_id" >"$diskfull_exit" &
+      wait "$!" || true
+      diskfull_rc="$(cat "$diskfull_exit")"
+    fi
+    [[ "$diskfull_rc" =~ ^[0-9]+$ ]] || { echo "diskfull fill result is unreadable" >&2; exit 1; }
+    # The workload keeps consuming /data while the fill runs, so the dd
     # commonly terminates on ENOSPC before finishing its count; the df check
     # below is the arbiter of whether the filesystem actually filled.
-    (( diskfull_rc == 0 )) || echo "diskfull helper exited rc=$diskfull_rc; verifying fill via df" >&2
+    (( diskfull_rc == 0 )) || echo "diskfull fill exited rc=$diskfull_rc; verifying fill via df" >&2
     # statfs through virtiofs can lag or diverge from the host-side floor —
     # the guest may report GiB free while writes already hit real ENOSPC —
     # so the product's own reaction is a second arbiter: a degraded task
@@ -582,11 +713,18 @@ case "$fault" in
       (( diskfull_low <= leave + 1024 )) && break
       sleep 2
     done
+    # Probe arbiter: try to land 16MiB on the volume through the worker.
+    # "writes still succeed" is the one signal that cannot lie about whether
+    # the filesystem is full — df floors and task degradation are heuristics
+    # whose timing varies, an ENOSPC on a real write is not.
+    diskfull_probe_rc="$(cex "$diskfull_id" sh -c \
+      'dd if=/dev/zero of=/data/.soak-probe bs=1M count=16 oflag=direct 2>/dev/null; rc=$?; rm -f /data/.soak-probe; exit $rc' \
+      >/dev/null 2>&1; echo $?)"
     diskfull_blocks="$(diskfull_fill_blocks)"
     [[ "$diskfull_low" =~ ^[0-9]+$ && "$diskfull_blocks" =~ ^[0-9]+$ ]] &&
       (( diskfull_blocks / 2 >= (avail - leave) / 2 )) &&
-      (( diskfull_low <= leave + 1024 || diskfull_degraded == 1 )) || {
-      echo "diskfull helper did not fill the expected capacity" >&2; exit 1
+      (( diskfull_low <= floor_slack + 1024 || diskfull_degraded == 1 || diskfull_probe_rc != 0 )) || {
+      echo "diskfull helper did not fill the expected capacity (low=${diskfull_low:-?} blocks=${diskfull_blocks:-?} degraded=$diskfull_degraded probe_rc=$diskfull_probe_rc avail=$avail leave=$leave floor_slack=$floor_slack)" >&2; exit 1
     }
     fault_pause "$dur"
     diskfull_stop_helper
@@ -738,7 +876,7 @@ case "$fault" in
     repoint_chain_tail "$cur" "$stale"
     resync_replica "$cur" "$stale" || true
     curl -fsS "${AUTH[@]}" -X POST "$API/api/tasks/$TASK_ID/start" >/dev/null 2>&1 || true
-    record "STORAGE_INCONSISTENT,STREAM_REGRESSION,TASK_FAILED,SOURCE_UNREACHABLE,DUMP_STALLED" ;;
+    record "STORAGE_INCONSISTENT,STREAM_REGRESSION,EVT:TASK_FAILED,SOURCE_UNREACHABLE,DUMP_STALLED" ;;
   switchover-purged)
     # Fabricate the mixed state the sp0001 cell proved must be refused: the
     # non-live source has applied every required GTID, but its early binlog
@@ -780,9 +918,11 @@ case "$fault" in
     docker kill -s KILL "$c"
     sleep "$dur"
     dc up -d "${c#"$PREFIX"-}" >/dev/null 2>&1 || docker start "$c" >/dev/null
-    record "EVT:TASK_START_DISPATCHED,EVT:TASK_RUNNER_ERROR,DUMP_STALLED" ;;
+    record "EVT:TASK_START_DISPATCHED,EVT:TASK_RUNNER_ERROR,EVT:TASK_RUNNING,DUMP_STALLED" ;;
   kill-meta)
-    docker kill -s KILL "$PREFIX-meta"
+    # stop, not kill: meta has restart=unless-stopped so docker would heal a
+    # kill mid-window; stop marks intent and keeps the fault in place.
+    dc stop -t 2 meta
     sleep "$dur"
     dc start meta
     record "META_UNREACHABLE,TASK_PERSIST_FAILED,METADATA_WRITE_BLOCKED,FINDINGS_PERSIST_FAILED,HEALTH_STALE" ;;
@@ -800,7 +940,7 @@ case "$fault" in
     sleep "$dur"
     cex "$PREFIX-proxy-meta" iptables -D OUTPUT -d "$ip" -j DROP || true
     cex "$PREFIX-proxy-meta" iptables -D INPUT -s "$ip" -j DROP || true
-    record "META_UNREACHABLE,TASK_PERSIST_FAILED,HEALTH_STORE_UNAVAILABLE" ;;
+    record "META_UNREACHABLE,TASK_PERSIST_FAILED,HEALTH_STORE_UNAVAILABLE,EVT:TASK_LEASE_DEGRADED" ;;
   clock)
     # ADR 0009 时钟: a ±5min guest clock jump on a real running task inside a
     # private no-NIC VM. clock_window.py boots the VM worker, creates a

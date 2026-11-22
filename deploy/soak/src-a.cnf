@@ -8,9 +8,13 @@ binlog_transaction_compression = OFF
 # refused-cut rejoin, a later promotion must still serve every GTID it has
 # applied — symmetric with src-b.cnf
 log_replica_updates = ON
-# 4h bounds the soak binlog footprint (~7GiB at ~76GiB/day); fault stalls are
-# minute-scale, so this stays far above any replay lag the run can produce.
-binlog_expire_logs_seconds = 14400
+# Cover the whole 24h run: at the measured ~500MiB/h per source this costs
+# ~12GiB of binlog per side. 4h (a33) let the opposite side expire the relayed
+# copies of GTIDs a recovering task still needed ~25min before manual repair —
+# an outage cascade became unrecoverable by ~4h of retention alone. The
+# switchover-purged leg still fabricates its mixed state with an explicit
+# PURGE, so a longer horizon weakens no tested refusal path.
+binlog_expire_logs_seconds = 86400
 max_connections = 512
 wait_timeout = 120
 # Small segments keep the ≤5min rotation cadence cheap; the orchestrator

@@ -29,6 +29,9 @@ Virtualization.framework 下的 Linux/arm64 guest，其全部流量经原生
   内容）；`prepare` 时逐字节校验并复制，绝不原地修改。
 - `SOAK_VM_ARTIFACTS`：`build.sh` 输出目录，含 `manifest.json` 及全部二进制；
   `prepare` 按清单校验每个 sha256。
+- `TOOLS_IMAGE`（`vmworker.py` 内 pin）：`prepare` 用来 `mke2fs` 双数据盘的
+  e2fs 工具镜像，按 manifest digest 固定（`debian@sha256:…`）——既可复现
+  又可 `docker pull` 恢复；裸 image-ID pin 被 prune 后无法拉回。
 - `SOAK_RUN_ID`：run 身份，agent 只认该身份 + 随本轮生成的 bearer 令牌。
 - `SOAK_VM_AGENT_PORT` / `SOAK_VM_API_PORT`：宿主入向端口（agent / worker API），
   孤立运行必须显式互不相同。

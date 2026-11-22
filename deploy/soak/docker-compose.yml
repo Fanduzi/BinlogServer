@@ -15,26 +15,35 @@ name: binlog-soak
 # hosts entries on a fixed subnet keep the resolver off the hot path and
 # survive container restarts, which regenerate /etc/hosts from this config.
 x-soak-hosts: &soak-hosts
-  - "src-a:10.99.88.11"
-  - "src-b:10.99.88.12"
-  - "meta:10.99.88.13"
-  - "s3mock:10.99.88.14"
-  - "http503:10.99.88.15"
-  - "proxy:10.99.88.16"
-  - "proxy-meta:10.99.88.17"
-  - "cp:10.99.88.18"
-  - "w1:10.99.88.19"
-  - "w2:10.99.88.20"
-  - "restore:10.99.88.21"
+  - "src-a:${SOAK_NET_PREFIX:-10.99.88}.11"
+  - "src-b:${SOAK_NET_PREFIX:-10.99.88}.12"
+  - "meta:${SOAK_NET_PREFIX:-10.99.88}.13"
+  - "s3mock:${SOAK_NET_PREFIX:-10.99.88}.14"
+  - "http503:${SOAK_NET_PREFIX:-10.99.88}.15"
+  - "proxy:${SOAK_NET_PREFIX:-10.99.88}.16"
+  - "proxy-meta:${SOAK_NET_PREFIX:-10.99.88}.17"
+  - "cp:${SOAK_NET_PREFIX:-10.99.88}.18"
+  - "w1:${SOAK_NET_PREFIX:-10.99.88}.19"
+  - "w2:${SOAK_NET_PREFIX:-10.99.88}.20"
+  - "restore:${SOAK_NET_PREFIX:-10.99.88}.21"
 
 services:
   src-a:
     image: mysql:8.0
     container_name: ${SOAK_CONTAINER_PREFIX:-soak}-src-a
+    # a33: src-a was picked as the VM-level OOM victim during a replica
+    # catch-up burst (attempt33 leg-29 cascade → 268 uncovered bad minutes).
+    # The sources hold the only copy of unreplicated binlog — keep the kernel
+    # from choosing them first when the shared Docker VM is pressured.
+    oom_score_adj: -500
     networks:
       soaknet:
-        ipv4_address: 10.99.88.11
+        ipv4_address: ${SOAK_NET_PREFIX:-10.99.88}.11
     extra_hosts: *soak-hosts
+    # a36: a Docker VM supervisor exit took every no-restart container down
+    # and ended the run. `stop` marks intent (fault legs stay down); anything
+    # else self-heals so a VM restart degrades to a short recorded outage.
+    restart: unless-stopped
     environment:
       MYSQL_ROOT_PASSWORD: root
       TZ: UTC
@@ -53,10 +62,12 @@ services:
   src-b:
     image: mysql:8.0
     container_name: ${SOAK_CONTAINER_PREFIX:-soak}-src-b
+    oom_score_adj: -500
     networks:
       soaknet:
-        ipv4_address: 10.99.88.12
+        ipv4_address: ${SOAK_NET_PREFIX:-10.99.88}.12
     extra_hosts: *soak-hosts
+    restart: unless-stopped
     environment:
       MYSQL_ROOT_PASSWORD: root
       TZ: UTC
@@ -75,10 +86,14 @@ services:
   meta:
     image: mysql:8.0
     container_name: ${SOAK_CONTAINER_PREFIX:-soak}-meta
+    oom_score_adj: -500
     networks:
       soaknet:
-        ipv4_address: 10.99.88.13
+        ipv4_address: ${SOAK_NET_PREFIX:-10.99.88}.13
     extra_hosts: *soak-hosts
+    # restart policy means the kill-meta leg must `stop` (intent) rather than
+    # `kill` (accident) or docker heals the fault mid-window.
+    restart: unless-stopped
     environment:
       MYSQL_ROOT_PASSWORD: root
       MYSQL_DATABASE: soak_meta
@@ -101,8 +116,9 @@ services:
     container_name: ${SOAK_CONTAINER_PREFIX:-soak}-s3mock
     networks:
       soaknet:
-        ipv4_address: 10.99.88.14
+        ipv4_address: ${SOAK_NET_PREFIX:-10.99.88}.14
     extra_hosts: *soak-hosts
+    restart: unless-stopped
     # the CNB app runs as a non-root user that cannot write the root-owned
     # volume — it is a test mock, run it as root
     user: "0"
@@ -114,7 +130,10 @@ services:
       SPRING_APPLICATION_JSON: >-
         {"com":{"adobe":{"testing":{"s3mock":{"store":{"root":"/s3mock","retainFilesOnExit":true}}}}}}
     volumes:
-      - s3mock-data:/s3mock
+      # a39: uploaded copies grew 86G in 23h and (with src binlogs) filled the
+      # 246G Docker VM disk -> meta ENOSPC. Offload to a dedicated host volume
+      # like the worker soakdf disks; named volume stays the fallback default.
+      - "${SOAK_S3MOCK_DATA_DIR:-s3mock-data}:/s3mock"
     ports:
       - "127.0.0.1:${SOAK_S3_PORT:-29001}:9090"
     healthcheck:
@@ -128,8 +147,9 @@ services:
     container_name: ${SOAK_CONTAINER_PREFIX:-soak}-http503
     networks:
       soaknet:
-        ipv4_address: 10.99.88.15
+        ipv4_address: ${SOAK_NET_PREFIX:-10.99.88}.15
     extra_hosts: *soak-hosts
+    restart: unless-stopped
     command: python3 -c "from http.server import *; s=HTTPServer(('',9000),type('H',(BaseHTTPRequestHandler,),{'do_GET':lambda s:s.send_error(503),'do_PUT':lambda s:s.send_error(503),'do_POST':lambda s:s.send_error(503),'do_HEAD':lambda s:s.send_error(503),'do_DELETE':lambda s:s.send_error(503),'log_message':lambda *a:None})); s.serve_forever()"
 
   proxy:
@@ -139,8 +159,9 @@ services:
     container_name: ${SOAK_CONTAINER_PREFIX:-soak}-proxy
     networks:
       soaknet:
-        ipv4_address: 10.99.88.16
+        ipv4_address: ${SOAK_NET_PREFIX:-10.99.88}.16
     extra_hosts: *soak-hosts
+    restart: unless-stopped
     cap_add:
       - NET_ADMIN
     environment:
@@ -166,8 +187,9 @@ services:
     container_name: ${SOAK_CONTAINER_PREFIX:-soak}-proxy-meta
     networks:
       soaknet:
-        ipv4_address: 10.99.88.17
+        ipv4_address: ${SOAK_NET_PREFIX:-10.99.88}.17
     extra_hosts: *soak-hosts
+    restart: unless-stopped
     cap_add:
       - NET_ADMIN
     environment:
@@ -190,7 +212,7 @@ services:
     container_name: ${SOAK_CONTAINER_PREFIX:-soak}-cp
     networks:
       soaknet:
-        ipv4_address: 10.99.88.18
+        ipv4_address: ${SOAK_NET_PREFIX:-10.99.88}.18
     extra_hosts: *soak-hosts
     restart: unless-stopped
     depends_on:
@@ -237,7 +259,7 @@ services:
     container_name: ${SOAK_CONTAINER_PREFIX:-soak}-w1
     networks:
       soaknet:
-        ipv4_address: 10.99.88.19
+        ipv4_address: ${SOAK_NET_PREFIX:-10.99.88}.19
     extra_hosts: *soak-hosts
     restart: unless-stopped
     depends_on:
@@ -293,7 +315,7 @@ services:
     container_name: ${SOAK_CONTAINER_PREFIX:-soak}-w2
     networks:
       soaknet:
-        ipv4_address: 10.99.88.20
+        ipv4_address: ${SOAK_NET_PREFIX:-10.99.88}.20
     extra_hosts: *soak-hosts
     restart: unless-stopped
     depends_on:
@@ -345,7 +367,7 @@ services:
     container_name: ${SOAK_CONTAINER_PREFIX:-soak}-restore
     networks:
       soaknet:
-        ipv4_address: 10.99.88.21
+        ipv4_address: ${SOAK_NET_PREFIX:-10.99.88}.21
     extra_hosts: *soak-hosts
     environment:
       MYSQL_ROOT_PASSWORD: root
@@ -372,4 +394,4 @@ networks:
   soaknet:
     ipam:
       config:
-        - subnet: 10.99.88.0/24
+        - subnet: ${SOAK_NET_PREFIX:-10.99.88}.0/24

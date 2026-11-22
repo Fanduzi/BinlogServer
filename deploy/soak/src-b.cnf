@@ -5,7 +5,10 @@ gtid_mode = ON
 enforce_gtid_consistency = ON
 binlog_transaction_compression = OFF
 log_replica_updates = ON
-binlog_expire_logs_seconds = 14400
+# 24h retention (~12GiB/side at the measured ~500MiB/h): see src-a.cnf — a33
+# lost run recoverability when the 4h horizon expired relayed GTIDs during a
+# long outage window.
+binlog_expire_logs_seconds = 86400
 max_connections = 512
 wait_timeout = 120
 max_binlog_size = 67108864

@@ -74,6 +74,10 @@ esac
                 "SOAK_TASK_ID": "1",
                 "SOAK_WORK": str(root),
                 "SOAK_INJECTIONS": str(root / "injections.tsv"),
+                # production polls up to 540×10s for marker coverage; the fake
+                # sleep is instant but 540 subprocess rounds still outlive the
+                # 10s test timeout — the refusal path only needs a few
+                "SOAK_CUT_GUARD_POLLS": "3",
             })
             result = subprocess.run(
                 ["bash", str(Path(__file__).with_name("inject.sh")), fault, "0"],

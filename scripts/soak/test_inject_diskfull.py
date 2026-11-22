@@ -136,6 +136,91 @@ esac
             result.records = records.read_text() if records.exists() else ""
             return result, commands
 
+    def test_bind_fill_lands_outside_share_and_reclaims(self):
+        # A bind-mounted worker data dir takes the host-fill path, and the
+        # fill file must land at the volume root (the shared dir's sibling),
+        # not inside the shared subtree: the VM process opens host files
+        # inside the share and then pins them after unlink.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fakebin = root / "bin"
+            fakebin.mkdir()
+            vol = root / "w1vol"
+            data = vol / "data"
+            data.mkdir(parents=True)
+            docker = fakebin / "docker"
+            docker.write_text("""#!/bin/sh
+case "$*" in
+  "inspect -f "*"soak-w1"*) printf '%064d /soak-w1 binlog-soak\\n' 1 ;;
+  "inspect -f {{.Image}} "*) printf 'sha256:%064d\\n' 3 ;;
+  "inspect -f {{json .Mounts}} "*)
+    case "$*" in
+      *soak-w1*|*"$(printf '%064d' 1)"*)
+        printf '[{"Type":"bind","Source":"%s","Destination":"/data","RW":true}]\\n' "$FAKE_DATA_SRC" ;;
+      *) echo '[]' ;;
+    esac ;;
+  "inspect -f "*) printf '%064d token true\\n' 2 ;;
+  "exec soak-w1 stat -c %d /data") echo 10 ;;
+  *"stat -c %d"*) echo 20 ;;
+  *"dd if=/dev/zero of=/data/.soak-probe"*) exit 1 ;;
+  "exec "*) : ;;
+esac
+""")
+            docker.chmod(0o755)
+            df = fakebin / "df"
+            df.write_text("""#!/bin/sh
+last=""
+for a in "$@"; do last="$a"; done
+blocks=98304
+case "$last" in
+  *w1vol*|*/w1vol/*) dev=/dev/fake91 ;;
+  *) dev=/dev/disk3 ;;
+esac
+for f in "$FAKE_VOL"/.soak-fill.*; do
+  [ -f "$f" ] && { blocks=32768; echo "$f" >> "$FAKE_SEEN"; }
+done
+for f in "$FAKE_DATA_SRC"/.soak-fill.*; do
+  [ -f "$f" ] && echo "INSIDE-SHARE $f" >> "$FAKE_SEEN"
+done
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n'
+printf '%s 131072 0 %s 1%% %s\\n' "$dev" "$blocks" "$last"
+""")
+            df.chmod(0o755)
+            curl = fakebin / "curl"
+            curl.write_text("""#!/bin/sh
+case "$*" in
+  *findings*) echo '[{"kind":"DISK_LIST_FAILED"}]' ;;
+  *) echo '{"state":"RUNNING","owner_worker_id":"soak-w1"}' ;;
+esac
+""")
+            curl.chmod(0o755)
+            env = os.environ.copy()
+            env.update({
+                "PATH": str(fakebin) + os.pathsep + env["PATH"],
+                "FAKE_DATA_SRC": str(data),
+                "FAKE_VOL": str(vol),
+                "FAKE_SEEN": str(root / "seen.log"),
+                "SOAK_WORK": str(root),
+                "SOAK_INJECTIONS": str(root / "injections.tsv"),
+                "SOAK_TASK_ID": "1",
+                "SOAK_DISKFULL_ISOLATED": "1",
+                "SOAK_DISKFULL_MAX_KIB": "170000000",
+            })
+            result = subprocess.run(
+                ["bash", str(Path(__file__).with_name("inject.sh")), "diskfull", "0"],
+                env=env, text=True, capture_output=True, timeout=60)
+            self.assertEqual(result.returncode, 0,
+                             f"bind diskfull failed: {result.stderr}")
+            seen = (root / "seen.log").read_text().splitlines()
+            self.assertTrue(seen, "df never observed the fill file")
+            self.assertTrue(all(
+                line.startswith(str(vol) + "/.soak-fill.") for line in seen),
+                f"fill file escaped the volume root: {seen}")
+            self.assertEqual(list(data.glob(".soak-fill.*")), [])
+            self.assertEqual(list(vol.glob(".soak-fill.*")), [])
+            records = (root / "injections.tsv").read_text()
+            self.assertIn("diskfull", records)
+
     def test_shared_filesystem_is_not_filled(self):
         result, commands = self.run_injection("shared", "1")
         self.assertNotEqual(result.returncode, 0)

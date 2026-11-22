@@ -82,6 +82,15 @@ declare -a FLIST
 case "$FAULT_SET" in
   full) FLIST=("${FAULTS_FULL[@]}") ;;
   smoke) FLIST=("${FAULTS_SMOKE[@]}") ;;
+  *,*)
+    # Comma list for targeted rehearsals: every name must be a known fault,
+    # so a typo cannot silently shrink the injected coverage.
+    IFS=',' read -ra FLIST <<<"$FAULT_SET"
+    for f in "${FLIST[@]}"; do
+      [[ " ${FAULTS_FULL[*]} " == *" $f "* ]] || {
+        echo "unknown fault in set: $f" >&2; exit 1
+      }
+    done ;;
   *) echo "unknown fault set: $FAULT_SET" >&2; exit 1 ;;
 esac
 if [[ "$FORWARD_INTERNAL" == "1" ]]; then
@@ -458,50 +467,78 @@ LOAD_START="$(ts)"
 END_TS=$(( LOAD_START + DUR ))
 printf '%s\t%s\n' "$LOAD_START" "$END_TS" >"$SOAK_WORK/run-window.tsv"
 EVIDENCE_MARKER="$(mktemp "$SOAK_WORK/.soak-evidence.XXXXXX")"
+# -until overshoots the window by 5s: the driver exits the instant Unix()
+# reaches its target, so an exact -until reports elapsed=DUR-1 and the
+# duration gate sees a shortfall that never existed (a34). 5s of extra load
+# lands inside the settle margin and costs nothing.
 "$LOAD_BIN" -dsn "root:root@tcp($SRC_DSN_HOST:$SRC_DSN_PORT)/soak" \
-  -tps "$TPS" -conns "${SOAK_CONNS:-32}" -maxrows 100000 -ddl_every 45s -until "$END_TS" \
+  -tps "$TPS" -conns "${SOAK_CONNS:-32}" -maxrows 100000 -ddl_every 45s -until "$((END_TS + 5))" \
   >"$SOAK_WORK/load.log" 2>&1 &
 LOAD_PID=$!
 
 # resource + health sampler, 10s cadence. set +e: a single failed tick (empty
 # grep result, exec failure under load) must degrade to a bad row, not exit —
 # the watchdog reads any subshell death as lost evidence and aborts the run.
+# Each tick's work runs in parallel branches and the loop sleeps to the next
+# wall-clock 10s boundary: serial work + trailing sleep drifted cadence to
+# ~12-15s and a34 lost ~15% of coverage buckets (fail-closed on sampling).
+# df replaces `du -sb`: walking a ~90GiB /data inside the container took
+# seconds-to-minutes under load; statfs answers instantly with the same
+# growth signal.
 ( set +e
   while (( $(ts) < END_TS )); do
     now="$(ts)"
-    for node in "cp:$API/metrics" "w1:${SOAK_W1_METRICS:-http://127.0.0.1:${SOAK_W1_HEALTH_PORT:-18081}}/metrics" "w2:${SOAK_W2_METRICS:-http://127.0.0.1:${SOAK_W2_HEALTH_PORT:-18082}}/metrics"; do
-      name="${node%%:*}"; url="${node#*:}"
-      m="$(curl -fsS "${AUTH[@]}" --max-time 4 "$url" 2>/dev/null || true)"
-      [[ -z "$m" ]] && continue
-      g="$(grep -E '^go_goroutines ' <<<"$m" | awk '{print $2}')"
-      r="$(grep -E '^process_resident_memory_bytes ' <<<"$m" | awk '{print $2}')"
-      f="$(grep -E '^process_open_fds ' <<<"$m" | awk '{print $2}')"
-      printf '%s\t%s\t%s\t%s\t%s\n' "$now" "$name" "${g:-}" "${r:-}" "${f:-}" >>"$SOAK_WORK/metrics.tsv"
-      if [[ "$name" == "cp" ]]; then
-        # monotonic app counters: durable fault evidence even after recovery
-        uf="$(grep -E '^binlog_server_upload_failures_total' <<<"$m" | awk '{s+=$NF} END{print s+0}')"
-        sw="$(grep -E '^binlog_server_source_switchovers' <<<"$m" | awk '{s+=$NF} END{print s+0}')"
-        printf '%s\tbinlog_server_upload_failures_total\t%s\n' "$now" "${uf:-0}" >>"$SOAK_WORK/appmetrics.tsv"
-        printf '%s\tbinlog_server_source_switchovers\t%s\n' "$now" "${sw:-0}" >>"$SOAK_WORK/appmetrics.tsv"
-      fi
-    done
-    for w in "$SOAK_CONTAINER_PREFIX-w1" "$SOAK_CONTAINER_PREFIX-w2"; do
-      du="$(docker exec "$w" sh -c 'du -sb /data 2>/dev/null | cut -f1' 2>/dev/null || echo 0)"
-      printf '%s\tdisk\t%s\t%s\n' "$now" "$w" "$du" >>"$SOAK_WORK/metrics.tsv"
-    done
-    h="$(curl -fsS "${AUTH[@]}" -o /dev/null -w '%{http_code}' --max-time 4 "$API/api/health" 2>/dev/null || echo 000)"
-    open_crit="$(curl -fsS "${AUTH[@]}" --max-time 4 "$API/api/findings?status=open&severity=CRITICAL&limit=200" 2>/dev/null | jq '[.[] | select(.severity=="CRITICAL")] | length' 2>/dev/null || echo -1)"
-    st_now="$(curl -fsS "${AUTH[@]}" --max-time 4 "$API/api/tasks/$TASK_ID" 2>/dev/null | jq -r '.state // "?"' 2>/dev/null || echo '?')"
-    printf '%s\t%s\t%s\t%s\n' "$now" "$h" "$open_crit" "$st_now" >>"$SOAK_WORK/health.tsv"
-    # capture lag evidence: source gtid_executed vs durable checkpoint gtid_set.
-    # Independent of the product's own delay_seconds — verdict derives the
-    # catch-up time from this series.
-    lag_src="$(src_now || true)"
-    lag_sg="$(docker exec "$SOAK_CONTAINER_PREFIX-$lag_src" mysql -uroot -proot -r -N -B \
-      -e 'SELECT @@GLOBAL.GTID_EXECUTED' 2>/dev/null | tr -d '[:space:]' || true)"
-    lag_cg="$(api "/api/tasks/$TASK_ID/checkpoint" 2>/dev/null | jq -rj '.gtid_set // ""' 2>/dev/null | tr -d '[:space:]' || true)"
-    printf '%s\t%s\t%s\t%s\n' "$now" "$lag_src" "${lag_sg:-?}" "${lag_cg:-?}" >>"$SOAK_WORK/lag.tsv"
-    sleep 10
+    (
+      for node in "cp:$API/metrics" "w1:${SOAK_W1_METRICS:-http://127.0.0.1:${SOAK_W1_HEALTH_PORT:-18081}}/metrics" "w2:${SOAK_W2_METRICS:-http://127.0.0.1:${SOAK_W2_HEALTH_PORT:-18082}}/metrics"; do
+        (
+          name="${node%%:*}"; url="${node#*:}"
+          m="$(curl -fsS "${AUTH[@]}" --max-time 6 "$url" 2>/dev/null || true)"
+          [[ -z "$m" ]] && exit 0
+          g="$(grep -E '^go_goroutines ' <<<"$m" | awk '{print $2}')"
+          r="$(grep -E '^process_resident_memory_bytes ' <<<"$m" | awk '{print $2}')"
+          f="$(grep -E '^process_open_fds ' <<<"$m" | awk '{print $2}')"
+          printf '%s\t%s\t%s\t%s\t%s\n' "$now" "$name" "${g:-}" "${r:-}" "${f:-}" >>"$SOAK_WORK/metrics.tsv"
+          if [[ "$name" == "cp" ]]; then
+            # monotonic app counters: durable fault evidence even after recovery
+            uf="$(grep -E '^binlog_server_upload_failures_total' <<<"$m" | awk '{s+=$NF} END{print s+0}')"
+            sw="$(grep -E '^binlog_server_source_switchovers' <<<"$m" | awk '{s+=$NF} END{print s+0}')"
+            # replication_lag_seconds (now - LastEventAt) is the honest signal
+            # for a degraded-but-alive source link: netem slows the dump and
+            # the lag gauge rises without any hard-failure finding firing.
+            lg="$(grep -E '^binlog_server_replication_lag_seconds' <<<"$m" | awk '{s+=$NF} END{print s+0}')"
+            printf '%s\tbinlog_server_upload_failures_total\t%s\n' "$now" "${uf:-0}" >>"$SOAK_WORK/appmetrics.tsv"
+            printf '%s\tbinlog_server_source_switchovers\t%s\n' "$now" "${sw:-0}" >>"$SOAK_WORK/appmetrics.tsv"
+            printf '%s\tbinlog_server_replication_lag_seconds\t%s\n' "$now" "${lg:-0}" >>"$SOAK_WORK/appmetrics.tsv"
+          fi
+        ) &
+      done
+      for w in "$SOAK_CONTAINER_PREFIX-w1" "$SOAK_CONTAINER_PREFIX-w2"; do
+        (
+          du="$(docker exec "$w" sh -c 'df -B1 /data 2>/dev/null | awk "NR==2{print \$3}"' 2>/dev/null || echo 0)"
+          printf '%s\tdisk\t%s\t%s\n' "$now" "$w" "$du" >>"$SOAK_WORK/metrics.tsv"
+        ) &
+      done
+      wait
+    ) &
+    (
+      h="$(curl -fsS "${AUTH[@]}" -o /dev/null -w '%{http_code}' --max-time 6 "$API/api/health" 2>/dev/null || echo 000)"
+      open_crit="$(curl -fsS "${AUTH[@]}" --max-time 6 "$API/api/findings?status=open&severity=CRITICAL&limit=200" 2>/dev/null | jq '[.[] | select(.severity=="CRITICAL")] | length' 2>/dev/null || echo -1)"
+      st_now="$(curl -fsS "${AUTH[@]}" --max-time 6 "$API/api/tasks/$TASK_ID" 2>/dev/null | jq -r '.state // "?"' 2>/dev/null || echo '?')"
+      printf '%s\t%s\t%s\t%s\n' "$now" "$h" "$open_crit" "$st_now" >>"$SOAK_WORK/health.tsv"
+    ) &
+    (
+      # capture lag evidence: source gtid_executed vs durable checkpoint
+      # gtid_set. Independent of the product's own delay_seconds — verdict
+      # derives the catch-up time from this series.
+      lag_src="$(src_now || true)"
+      lag_sg="$(docker exec "$SOAK_CONTAINER_PREFIX-$lag_src" mysql -uroot -proot -r -N -B \
+        -e 'SELECT @@GLOBAL.GTID_EXECUTED' 2>/dev/null | tr -d '[:space:]' || true)"
+      lag_cg="$(api "/api/tasks/$TASK_ID/checkpoint" 2>/dev/null | jq -rj '.gtid_set // ""' 2>/dev/null | tr -d '[:space:]' || true)"
+      printf '%s\t%s\t%s\t%s\n' "$now" "$lag_src" "${lag_sg:-?}" "${lag_cg:-?}" >>"$SOAK_WORK/lag.tsv"
+    ) &
+    wait
+    # wake at the next wall-clock 10s boundary (10-(ts%10) ∈ 1..10)
+    sleep $(( 10 - ($(ts) % 10) ))
   done
 ) &
 SAMPLE_PID=$!
@@ -542,6 +579,20 @@ if [[ "${SOAK_CACHE_FLUSH_SEC:-0}" =~ ^[1-9][0-9]*$ && "$FLUSH_IMAGE" =~ ^sha256
 fi
 log "background load_pid=$LOAD_PID sampler_pid=$SAMPLE_PID rotation_pid=$ROT_PID"
 
+# Append-only evidence files are identity-checked, not just existence-checked:
+# a deleted file can be recreated by the next sampler append inside one
+# watchdog interval, hiding the loss of every sample written before it.
+for rel in metrics.tsv appmetrics.tsv health.tsv injections.tsv rotations.tsv \
+  lag.tsv snapshots.tsv load.log; do
+  [[ -f "$SOAK_WORK/$rel" ]] || : >"$SOAK_WORK/$rel"
+done
+EVIDENCE_INODES="$(
+  for rel in metrics.tsv appmetrics.tsv health.tsv injections.tsv rotations.tsv \
+    lag.tsv snapshots.tsv load.log; do
+    printf '%s %s\n' "$(stat -f %i "$SOAK_WORK/$rel")" "$rel"
+  done
+)"
+
 ORCHESTRATOR_PID=$$
 ( set +e
   while (( $(ts) < END_TS )); do
@@ -567,6 +618,15 @@ ORCHESTRATOR_PID=$$
       kill -TERM "$ORCHESTRATOR_PID" 2>/dev/null || true
       exit 1
     fi
+    while read -r ino rel; do
+      [[ -n "$ino" && -n "$rel" ]] || continue
+      if [[ "$(stat -f %i "$SOAK_WORK/$rel" 2>/dev/null)" != "$ino" ]]; then
+        printf 'append-only evidence file replaced during run: %s\n' "$rel" >&2
+        kill -TERM "$LOAD_PID" 2>/dev/null || true
+        kill -TERM "$ORCHESTRATOR_PID" 2>/dev/null || true
+        exit 1
+      fi
+    done <<<"$EVIDENCE_INODES"
     for pid in "$LOAD_PID" "$SAMPLE_PID" "$ROT_PID"; do
       if ! kill -0 "$pid" 2>/dev/null; then
         printf 'evidence collection process exited during run: %s\n' "$pid" >&2
@@ -683,6 +743,18 @@ tail -3 "$SOAK_WORK/load.log" | tee -a "$SOAK_WORK/logs/orchestrator.log"
 docker exec "$SOAK_CONTAINER_PREFIX-$(src_now)" mysql -uroot -proot -e "FLUSH BINARY LOGS;"
 sleep "${SOAK_SETTLE_SEC:-90}"
 snapshot "final" || true
+# Durable metadata snapshot: the verdict may run hours after settle and the
+# meta container can die in between (a34 read task_findings live and got
+# "cannot read"). Dump the same rows the verdict queries, after the settle
+# window so late-resolving findings are captured; it prefers live but falls
+# back to these files.
+mkdir -p "$SOAK_WORK/db-dump"
+docker exec "$SOAK_CONTAINER_PREFIX-meta" mysql -uroot -proot -N -B -e \
+  "SELECT task_id,kind,subject,UNIX_TIMESTAMP(first_seen),COALESCE(UNIX_TIMESTAMP(resolved_at),0) FROM soak_meta.task_findings" \
+  >"$SOAK_WORK/db-dump/task_findings.tsv" 2>/dev/null || true
+docker exec "$SOAK_CONTAINER_PREFIX-meta" mysql -uroot -proot -N -B -e \
+  "SELECT task_id,event_type,message,UNIX_TIMESTAMP(event_time) FROM soak_meta.task_events WHERE event_type IN ('FINDING_REPORTED','FINDING_RESOLVED','SOURCE_SWITCHOVER','TASK_START_DISPATCHED','TASK_START_REQUESTED','STARTED','RUNNING','TASK_RUNNER_ERROR','TASK_RETRYING','TASK_FAILED','TASK_LEASE_DEGRADED','TASK_LEASE_LOST','TASK_RUNNING')" \
+  >"$SOAK_WORK/db-dump/task_events.tsv" 2>/dev/null || true
 kill "$SAMPLE_PID" "$ROT_PID" 2>/dev/null || true
 
 log "phase5: verdict"

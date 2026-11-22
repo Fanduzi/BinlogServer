@@ -28,7 +28,11 @@ HERE = Path(__file__).resolve().parent
 # initramfs tree digest over sorted "sha256  relpath" lines (base probe assets)
 INITRAMFS_TREE_SHA = "215ea71af92091457e017a900385b215c5d0582585c0a0270b9f2fe78a5f11eb"
 GUEST_ROOT_SHA = "e7a21338231d09230d075696eb02ef721c57ba37c2b422b5914c1bab8ab1b94e"
-TOOLS_IMAGE = "sha256:4be45df0d819d9c27b6d582b77b1ee451cc6ca025e4bb0c40e8050ba9c86a819"
+# e2fs tools image, pinned by manifest digest so it stays reproducible AND
+# recoverable: `docker pull debian@sha256:734a…` restores it. The previous
+# bare image-ID pin (sha256:4be4…) was unrecoverable once pruned — an image ID
+# cannot be pulled or rebuilt.
+TOOLS_IMAGE = "debian@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc"
 ROOT_DISK_BYTES = 128 << 20
 # data partitions must absorb the clock task's live ingest (the soak rate) for
 # the whole window plus takeover copies, across every round in a run — a
