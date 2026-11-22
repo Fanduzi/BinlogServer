@@ -1,6 +1,6 @@
 // Package api provides module-level functionality for api.
 // input: one ListClusterObservation snapshot per scrape, plus replication/checkpoint progress and worker heartbeats
-// output: Prometheus text for that scrape snapshot, including background sealed-file retry counts, binlog_server_upload_tls_failures_total, binlog_server_retention_blocked_files, binlog_server_recovery_breaks, binlog_server_recovery_earliest_age_seconds, and binlog_server_source_switchovers (continued switches, and stops the task still sits on, each move counted once), plus the phase 3 verifier gauges when a verifier is attached, plus binlog_server_task_healthy and the SLO gauges from the evaluator snapshot; a store list error answers 200 with metric_source_up{_cluster,task_list} 0 and no task series instead of 5xx
+// output: Prometheus text for that scrape snapshot, including background sealed-file retry counts, binlog_server_upload_tls_failures_total, binlog_server_retention_blocked_files, the opt-in (api.metrics.recovery_window) binlog_server_recovery_breaks and binlog_server_recovery_earliest_age_seconds — off by default so a scrape never reads the whole retained chain — and binlog_server_source_switchovers (continued switches, and stops the task still sits on, each move counted once), plus the phase 3 verifier gauges when a verifier is attached, plus binlog_server_task_healthy and the SLO gauges from the evaluator snapshot; a store list error answers 200 with metric_source_up{_cluster,task_list} 0 and no task series instead of 5xx
 // pos: observability edge for control-plane metrics exposure in API layer
 // note: if this file changes, update this header and module README.md.
 package api
@@ -37,6 +37,10 @@ func RuntimeMetricsHandler() http.Handler {
 type apiMetricsCollector struct {
 	tasks       taskService
 	observation []tasks.Task
+	// recoveryWindow gates the opt-in recovery gauges. When false the
+	// collector emits neither descriptor and never calls RecoveryWindow,
+	// so a scrape cannot read the whole retained chain.
+	recoveryWindow bool
 	// listErr is the task list read error. The scrape still answers: it says
 	// the list is unavailable (metric_source_up task_list 0 plus a finding)
 	// instead of a 5xx that drops every series, the finding gauges included.
@@ -57,10 +61,11 @@ type apiMetricsCollector struct {
 	sourceUpDesc            *prometheus.Desc
 }
 
-func newAPIMetricsCollector(taskSvc taskService, observation []tasks.Task) *apiMetricsCollector {
+func newAPIMetricsCollector(taskSvc taskService, observation []tasks.Task, recoveryWindow bool) *apiMetricsCollector {
 	return &apiMetricsCollector{
-		tasks:       taskSvc,
-		observation: observation,
+		recoveryWindow: recoveryWindow,
+		tasks:          taskSvc,
+		observation:    observation,
 		sourceUpDesc: prometheus.NewDesc(
 			"binlog_server_metric_source_up",
 			"0 for each (task_id, source) whose read failed in this scrape, so the series it feeds is missing for a reason; task_id _cluster for worker_heartbeats. One {task_id=\"\",source=\"\"} 1 series is always present.",
@@ -152,8 +157,10 @@ func (c *apiMetricsCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.uploadRetryTotalDesc
 	ch <- c.uploadRetryLastTsGauge
 	ch <- c.retentionBlockedDesc
-	ch <- c.recoveryBreaksDesc
-	ch <- c.recoveryEarliestDesc
+	if c.recoveryWindow {
+		ch <- c.recoveryBreaksDesc
+		ch <- c.recoveryEarliestDesc
+	}
 	ch <- c.sourceSwitchDesc
 	ch <- c.sourceUpDesc
 }
@@ -279,15 +286,19 @@ func (c *apiMetricsCollector) Collect(ch chan<- prometheus.Metric) {
 	}
 	if len(items) == 0 {
 		ch <- prometheus.MustNewConstMetric(c.retentionBlockedDesc, prometheus.GaugeValue, 0, "")
-		ch <- prometheus.MustNewConstMetric(c.recoveryBreaksDesc, prometheus.GaugeValue, 0, "")
-		ch <- prometheus.MustNewConstMetric(c.recoveryEarliestDesc, prometheus.GaugeValue, 0, "")
+		if c.recoveryWindow {
+			ch <- prometheus.MustNewConstMetric(c.recoveryBreaksDesc, prometheus.GaugeValue, 0, "")
+			ch <- prometheus.MustNewConstMetric(c.recoveryEarliestDesc, prometheus.GaugeValue, 0, "")
+		}
 		c.collectSourceSwitchovers(ch, items)
 		return
 	}
 	for _, task := range items {
 		ch <- prometheus.MustNewConstMetric(c.retentionBlockedDesc, prometheus.GaugeValue, float64(blocked[task.ID]), task.ID)
 	}
-	c.collectRecovery(ch, items, now)
+	if c.recoveryWindow {
+		c.collectRecovery(ch, items, now)
+	}
 	c.collectSourceSwitchovers(ch, items)
 }
 
@@ -370,10 +381,10 @@ func countUploadFailures(taskSvc taskService, items []tasks.Task) int64 {
 	return uploadFailuresTotal
 }
 
-func newMetricsHandler(taskSvc taskService) http.Handler {
+func newMetricsHandler(taskSvc taskService, recoveryWindow bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		items, err := taskSvc.ListClusterObservation(r.Context())
-		collector := newAPIMetricsCollector(taskSvc, items)
+		collector := newAPIMetricsCollector(taskSvc, items, recoveryWindow)
 		collector.listErr = err
 		// Collect the task metrics first: their source reads report findings,
 		// and finding_open below must show them in this same scrape.

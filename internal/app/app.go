@@ -546,6 +546,7 @@ func (a *App) Run(ctx context.Context) error {
 		RequestsPerSecond: a.cfg.API.RateLimit.RequestsPerSecond,
 		Burst:             a.cfg.API.RateLimit.Burst,
 	}))
+	apiOptions = append(apiOptions, api.WithRecoveryWindowMetrics(a.cfg.API.Metrics.RecoveryWindow))
 	if a.cfg.Tracing.Enabled && a.cfg.Tracing.Exporter != "disabled" {
 		apiOptions = append(apiOptions, api.WithTracing(api.TracingConfig{
 			Enabled:        true,

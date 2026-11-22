@@ -27,6 +27,8 @@ mode: "standalone"
 #   lease_grace_sec: 30
 
 api:
+  # metrics:
+  #   recovery_window: false # opt-in: each enabled /metrics scrape reads the whole retained chain (cost grows with retention)
   auth:
     enabled: true
     mode: "bearer"

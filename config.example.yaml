@@ -47,6 +47,8 @@ upload:
   #   ca_file: "" # 可选。设置后只信任这份 PEM，主机名仍检查。use_ssl false 时不能写
 
 api:
+  # metrics:
+  #   recovery_window: false # opt-in: each enabled /metrics scrape reads the whole retained chain (cost grows with retention)
   auth:
     enabled: false # 非 loopback listen 与 PRODUCTION=true 时必须为 true
     mode: "bearer" # bearer | api_key

@@ -1,7 +1,7 @@
 // Package api provides module-level functionality for api.
 // input: HTTP authorization headers and auth config for protected routes
 // output: request allow/deny decisions (bearer scheme matched case-insensitively), the anonymous GET /auth/config the Consoles read to pick their auth header; every missing, malformed or wrong credential is 401 (bearer mode adds WWW-Authenticate)
-// pos: API security boundary enforcing auth policy before business handlers
+// pos: API security boundary enforcing auth policy before business handlers; also the ServerOption setters (tracing, rate limit, recovery_window gauges)
 // note: if this file changes, update this header and module README.md.
 package api
 
@@ -35,9 +35,11 @@ type AuthConfig struct {
 }
 
 type serverOptions struct {
-	auth       AuthConfig
-	tracing    TracingConfig
-	rateLimit  RateLimiterConfig
+	auth      AuthConfig
+	tracing   TracingConfig
+	rateLimit RateLimiterConfig
+	// recoveryWindow gates the two opt-in recovery gauges (off by default).
+	recoveryWindow bool
 }
 
 // TracingConfig 控制 API HTTP 入站 tracing 行为。
@@ -68,6 +70,14 @@ func WithTracing(cfg TracingConfig) ServerOption {
 func WithRateLimit(cfg RateLimiterConfig) ServerOption {
 	return func(opts *serverOptions) {
 		opts.rateLimit = cfg
+	}
+}
+
+// WithRecoveryWindowMetrics enables the recovery_window gauges. Off by
+// default: each enabled scrape reads the whole retained chain.
+func WithRecoveryWindowMetrics(enabled bool) ServerOption {
+	return func(opts *serverOptions) {
+		opts.recoveryWindow = enabled
 	}
 }
 

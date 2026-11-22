@@ -23,7 +23,7 @@ import (
 func TestTaskAPI_RecoveryWindowAndMetric(t *testing.T) {
 	dir := t.TempDir()
 	scheduler := tasks.NewScheduler(tasks.WithDataDir(dir))
-	handler := NewServer(scheduler)
+	handler := NewServer(scheduler, WithRecoveryWindowMetrics(true))
 	create(`{"name":"mysql","cluster_key":"mysql-key","source":{"host":"127.0.0.1","port":3306,"user":"repl","password":"secret","flavor":"mysql"}}`, t, handler)
 
 	taskDir := filepath.Join(dir, "1")
@@ -115,7 +115,7 @@ func recoveryReason(window tasks.RecoveryWindow, text string) bool {
 func TestMetricsRecoveryBreakCount(t *testing.T) {
 	dir := t.TempDir()
 	scheduler := tasks.NewScheduler(tasks.WithDataDir(dir))
-	handler := NewServer(scheduler)
+	handler := NewServer(scheduler, WithRecoveryWindowMetrics(true))
 	create(`{"name":"mysql","cluster_key":"mysql-key","source":{"host":"127.0.0.1","port":3306,"user":"repl","password":"secret","flavor":"mysql"}}`, t, handler)
 	taskDir := filepath.Join(dir, "1")
 	if err := os.MkdirAll(taskDir, 0o755); err != nil {

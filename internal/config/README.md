@@ -30,6 +30,7 @@
 - `api.auth.*` - API 鉴权开关、模式（`bearer`/`api_key`）与凭证配置；`enabled=true` 且未显式设置时 `protect_api`/`protect_metrics` 为 true
 - `config.production.example.yaml`（仓库根目录）- 无密钥且可直接加载的生产模板；仅需环境变量注入 bearer token，并同时保护 `/api/*` 与 `/metrics`
 - `api.rate_limit.*` - API 限流配置（enabled/requests_per_second/burst），默认 100 req/s、burst 200
+- `api.metrics.recovery_window` - /metrics 恢复窗口两组 gauge 的 opt-in 开关，默认 false；开启后每次 scrape 读完整条保留链
 - `http.control_plane.*` / `http.worker_health.*` - HTTP 超时配置
 - `meta.timeout.*` - 内部依赖调用超时配置
 - `meta.tls.*` - meta 连接 TLS（ADR 0012）。默认 disabled。`ca`/`cert`/`key` 是路径，启动时读取，错误不包含 PEM

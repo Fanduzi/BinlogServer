@@ -143,7 +143,9 @@ start_suite_server() {
   if [[ -n "$SERVER_PID" ]]; then
     return 0
   fi
-  BINLOG_SERVER_DATA_DIR="$DATA_DIR" BINLOG_SERVER_META_DSN="$META_DSN" nohup "$ROOT_DIR/scripts/e2e/run-server.sh" >"$SERVER_LOG" 2>&1 &
+  # recovery-window gauges are opt-in (api.metrics.recovery_window); the suite
+  # enables them so smoke-recovery-window can assert both series.
+  BINLOG_SERVER_DATA_DIR="$DATA_DIR" BINLOG_SERVER_META_DSN="$META_DSN" BINLOG_SERVER_API_METRICS_RECOVERY_WINDOW=true nohup "$ROOT_DIR/scripts/e2e/run-server.sh" >"$SERVER_LOG" 2>&1 &
   SERVER_PID=$!
   export E2E_SERVER_PID="$SERVER_PID"
   wait_server_ready

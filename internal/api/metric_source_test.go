@@ -43,7 +43,7 @@ func (brokenSources) ListWorkerHeartbeats(int) ([]tasks.WorkerHeartbeat, error) 
 func TestS10_FailedMetricSourceIsVisible(t *testing.T) {
 	sched := tasks.NewScheduler()
 	reg := prometheus.NewRegistry()
-	reg.MustRegister(newAPIMetricsCollector(brokenSources{sched}, []tasks.Task{{ID: "10", State: tasks.StateRunning}}))
+	reg.MustRegister(newAPIMetricsCollector(brokenSources{sched}, []tasks.Task{{ID: "10", State: tasks.StateRunning}}, true))
 	if _, err := reg.Gather(); err != nil {
 		t.Fatal(err)
 	}

@@ -24,7 +24,7 @@
 - control-plane 与 worker-health HTTP server 均应用可配置超时（ReadHeader/Read/Write/Idle）。worker-health 口除 `/healthz`、`/readyz` 外还挂 `/metrics`（`api.RuntimeMetricsHandler`：只出 `go_*`/`process_*` 序列）与 `/debug/pprof/`（DefaultServeMux 堆/goroutine 剖面，供回放欠账期内存诊断），worker-only 节点的 RSS/fd/goroutine 由此可观测（H1 soak 证据面）。
 - 通过 `config.meta.timeout.*` 注入 tasks/meta 的内部依赖调用超时（读/写/lease/上传）；worker 心跳 upsert 与 worker registration 续约的 RPC 预算同为 10s，与 lease 默认预算一致，fsync 抖动不误报节点失活。
 - 对 TCP `meta_dsn` 提取 host/port 并注入 tasks，同端点 source 在 create/update/start 边界被拒绝。
-- API server 支持从 `config.API.Auth` 注入鉴权策略。`/ui/*` 不走这套中间件；`/api/*`、`/metrics`、`/swagger/*` 仍按配置保护。
+- API server 支持从 `config.API.Auth` 注入鉴权策略；`api.metrics.recovery_window` 经 `api.WithRecoveryWindowMetrics` 注入 /metrics 恢复窗口两组 opt-in gauge（默认关）。`/ui/*` 不走这套中间件；`/api/*`、`/metrics`、`/swagger/*` 仍按配置保护。
 - 非空 `PRODUCTION` 用标准布尔值解析；true 时 `EncryptionKey`（`--encryption-key`）为空则拒绝启动。control-plane 在 true 时仍强制 auth 已启用、同时保护 `/api/*` 和 `/metrics`，并复用 `config.ValidateAPIAuthConfig` 校验模式/已解析凭证；worker-only 不暴露该 API 且不套用 auth 约束，但仍拒绝空的 encryption key。
 - control-plane `listen_addr` 非 loopback（含 `:8080`、`0.0.0.0:8080`）时同样强制 `api.auth.enabled` + `protect_api` + `protect_metrics`；`127.0.0.1`/`localhost`/`::1` 可保持未鉴权本地演示。`/healthz` 仍匿名。
 - 创建 meta store 时把 `config.EncryptionKey` 注入，用于 `source_json` 源库密码加解密。

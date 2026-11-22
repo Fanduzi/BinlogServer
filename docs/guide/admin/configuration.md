@@ -448,6 +448,7 @@ export PRODUCTION=true
 | `api.rate_limit.enabled` | bool | true | 是否启用限流 |
 | `api.rate_limit.requests_per_second` | float | 100 | 每秒请求数上限 |
 | `api.rate_limit.burst` | int | 200 | 突发容量 |
+| `api.metrics.recovery_window` | bool | false | 是否暴露恢复窗口指标；开启后每次抓取读取整条保留链，开销随保留量增长 |
 
 **限流机制说明：**
 

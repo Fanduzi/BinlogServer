@@ -944,3 +944,55 @@ func TestUploadCAFile(t *testing.T) {
 		t.Fatalf("error = %v", err)
 	}
 }
+
+func TestLoadConfig_MetricsRecoveryWindowDefaultFalse(t *testing.T) {
+	setRequiredAuthEnv(t)
+	cfg, err := LoadConfig("")
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.API.Metrics.RecoveryWindow {
+		t.Fatal("api.metrics.recovery_window must default false")
+	}
+}
+
+func TestLoadConfig_MetricsRecoveryWindowFromYAML(t *testing.T) {
+	setRequiredAuthEnv(t)
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	content := `
+listen_addr: "127.0.0.1:18080"
+api:
+  metrics:
+    recovery_window: true
+`
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("write config file: %v", err)
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if !cfg.API.Metrics.RecoveryWindow {
+		t.Fatal("yaml api.metrics.recovery_window=true did not load")
+	}
+}
+
+func TestLoadConfig_MetricsRecoveryWindowFromEnv(t *testing.T) {
+	setRequiredAuthEnv(t)
+	t.Setenv("BINLOG_SERVER_API_METRICS_RECOVERY_WINDOW", "true")
+	cfg, err := LoadConfig("")
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if !cfg.API.Metrics.RecoveryWindow {
+		t.Fatal("BINLOG_SERVER_API_METRICS_RECOVERY_WINDOW=true did not bind")
+	}
+}
+
+func TestLoadConfig_MetricsRecoveryWindowInvalid(t *testing.T) {
+	setRequiredAuthEnv(t)
+	t.Setenv("BINLOG_SERVER_API_METRICS_RECOVERY_WINDOW", "notabool")
+	if _, err := LoadConfig(""); err == nil {
+		t.Fatal("invalid api.metrics.recovery_window must fail to load")
+	}
+}

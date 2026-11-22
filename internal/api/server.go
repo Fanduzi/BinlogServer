@@ -92,7 +92,7 @@ func NewServer(taskSvc taskService, opts ...ServerOption) http.Handler {
 		tasks:          taskSvc,
 		gin:            engine,
 		auth:           options.auth,
-		metricsHandler: newMetricsHandler(taskSvc),
+		metricsHandler: newMetricsHandler(taskSvc, options.recoveryWindow),
 		tracing:        options.tracing,
 		rateLimiter:    NewIPRateLimiter(options.rateLimit),
 	}

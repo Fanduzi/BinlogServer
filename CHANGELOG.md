@@ -12,6 +12,9 @@ Maintenance rules:
 
 ## [Unreleased]
 
+### Changed
+- `binlog_server_recovery_breaks` and `binlog_server_recovery_earliest_age_seconds` are now opt-in (`api.metrics.recovery_window`, default off). Previously every `/metrics` scrape opened and parsed every retained segment; with a large retained chain the endpoint could stop answering. `GET /api/tasks/{id}/window` is unchanged.
+
 ### Added
 
 - ADR 0011 PR-4：调度器改走 `ownership.Step`。迁移 `000011` 把 schema 下限抬到 11，增加 `row_generation`、`failed_reason`、`failed_at`、`tail_unreadable_since`、`pending_delete`、`task_chain`、`task_node_refusal`、`cluster_storage`、`meta_canary` 和 `worker_registrations.cluster_protocol_version`，并把 `worker_heartbeats.version` 改名为 `build_version`。不建触发器，也不建 `binlog_server_kill_trx`。应用自己的任务写入共用一处 `row_generation` 加一。过期 owner 的让出写若对不上 epoch 或世代，就是租约已丢。`cluster.side_kill=auto` 在过程没装上时是 `unavailable`，不要求这次杀才能升级。允许名单上的源错误先重试至少 2 分钟再进入 `FAILED`，期望保持 `RUN`。没有 runner 或没有数据目录的进程写出没有 owner 的 `STARTING`。认领登记 `cluster.storage`，模式不一致或仍有协议低于 11 的活注册时拒绝认领并打开 `MIXED_VERSION`。
