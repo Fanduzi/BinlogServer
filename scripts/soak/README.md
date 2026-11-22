@@ -336,7 +336,9 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
   relay 副本存活，而对端发起、本源执行的事务也常只记在对端 binlog
   （h1run21：按属主过滤漏掉 B 源原生的 INSERT，A 源 delete@3809691 即
   确定性 `Can't find record`）。每文件实际发射 `--include-gtids`=
-  `runs ∩ 目标 ∖ got`，got 由判定器 Python 侧跟踪、发射成功才累加——
+  `runs ∩ 目标 ∖ got`（同一 uuid 在一个文件里交错出现多段 run 时逐段累加，
+  不得只留最后一段——a40 r9 因此漏发 B:6792-32638），got 由判定器 Python
+  侧跟踪、发射成功才累加——
   同事务的原生副本与 relay 副本只会应用一次（`--disable-log-bin` 回放
   的 restore `GTID_EXECUTED` 不可靠，不能依赖服务端去重）；emit 为空
   的文件不解码直接跳过。快照源取自 checkpoint 文件 uuid 前缀，无法归

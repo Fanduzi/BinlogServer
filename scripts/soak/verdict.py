@@ -163,7 +163,11 @@ def emit_gtids(runs, target, got):
             continue
         emit = run_intersect(lo, hi, want) - got.get(u, Intervals())
         if emit:
-            out[u] = emit
+            # mutual replication interleaves uuids, so one uuid recurs as
+            # several runs in a file: accumulate, never overwrite (r9 dropped
+            # B:6792-32638 of a B,A,B file and 1032'd on the deletes after it)
+            out.setdefault(u, Intervals())
+            out[u] |= emit
     return out
 
 
@@ -171,8 +175,9 @@ def gtids_raw(interval_map):
     """{uuid: Intervals} -> the 'uuid:lo-hi:lo,...' string --include-gtids takes."""
     parts = []
     for u, iv in interval_map.items():
-        for lo, hi in iv.ranges:
-            parts.append(f"{u}:{lo}" if lo == hi else f"{u}:{lo}-{hi}")
+        if iv.ranges:
+            parts.append(u + "".join(f":{lo}" if lo == hi else f":{lo}-{hi}"
+                                     for lo, hi in iv.ranges))
     return ",".join(parts)
 
 

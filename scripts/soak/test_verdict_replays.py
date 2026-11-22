@@ -238,6 +238,28 @@ class ReplayVerdictTest(unittest.TestCase):
                 [f"{uuid}:1-3", f"{uuid}:4-5"], emitted)
             self.assertEqual(1, result["skipped"])
 
+    def test_interleaved_runs_of_one_uuid_all_emit(self):
+        # Mutual replication writes B,A,B runs into one file. Every run of a
+        # uuid inside the target must be emitted; keeping only the last one
+        # silently skips the earlier transactions and the replay 1032s later
+        # (a40 r9: B:6792-32638 dropped from a B,A,B segment).
+        a = "11111111-1111-1111-1111-111111111111"
+        b = "22222222-2222-2222-2222-222222222222"
+        spec = importlib.util.spec_from_file_location(
+            "soak_verdict", Path(__file__).with_name("verdict.py")
+        )
+        module = importlib.util.module_from_spec(spec)
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(sys, "argv", ["verdict.py", directory]):
+            spec.loader.exec_module(module)
+        target = module.gtid_set(f"{a}:1-10,{b}:1-100")
+        emit = module.emit_gtids([(b, 10, 20), (a, 3, 4), (b, 21, 30), (b, 40, 50)],
+                                 target, module.gtid_set(f"{b}:15-16"))
+        self.assertEqual({a: [(3, 4)], b: [(10, 14), (17, 30), (40, 50)]},
+                         {u: iv.ranges for u, iv in emit.items()})
+        self.assertEqual(f"{b}:10-14:17-30:40-50,{a}:3-4",
+                         module.gtids_raw(emit))
+
     def test_never_copied_target_stays_missing(self):
         # A target GTID that no collected file carries must stay missing —
         # coverage is what files emitted, not what the filter hoped for, or
