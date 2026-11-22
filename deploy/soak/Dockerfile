@@ -2,6 +2,10 @@
 # soak always exercises the tree under test.
 ARG GO_IMAGE=golang:1.26-bookworm
 FROM ${GO_IMAGE} AS build
+# Module proxy for go mod download (SOAK_GOPROXY in compose; proxy.golang.org
+# is unreachable from some build networks and the step then hangs on timeouts).
+ARG GOPROXY=https://proxy.golang.org,direct
+ENV GOPROXY=${GOPROXY}
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download

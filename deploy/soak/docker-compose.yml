@@ -209,6 +209,7 @@ services:
       dockerfile: deploy/soak/Dockerfile
       args:
         GO_IMAGE: "${SOAK_GO_IMAGE:-golang:1.26-bookworm}"
+        GOPROXY: "${SOAK_GOPROXY:-https://proxy.golang.org,direct}"
     container_name: ${SOAK_CONTAINER_PREFIX:-soak}-cp
     networks:
       soaknet:
@@ -256,6 +257,7 @@ services:
       dockerfile: deploy/soak/Dockerfile
       args:
         GO_IMAGE: "${SOAK_GO_IMAGE:-golang:1.26-bookworm}"
+        GOPROXY: "${SOAK_GOPROXY:-https://proxy.golang.org,direct}"
     container_name: ${SOAK_CONTAINER_PREFIX:-soak}-w1
     networks:
       soaknet:
@@ -312,6 +314,7 @@ services:
       dockerfile: deploy/soak/Dockerfile
       args:
         GO_IMAGE: "${SOAK_GO_IMAGE:-golang:1.26-bookworm}"
+        GOPROXY: "${SOAK_GOPROXY:-https://proxy.golang.org,direct}"
     container_name: ${SOAK_CONTAINER_PREFIX:-soak}-w2
     networks:
       soaknet:
