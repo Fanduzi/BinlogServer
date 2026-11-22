@@ -218,6 +218,45 @@ class GTIDVerdictTest(unittest.TestCase):
             checks = {check["name"]: check for check in module.checks}
             return (checks, [Path(file).name for file, _, _ in ordered]) if include_order else checks
 
+    def test_parse_cache_reparses_a_changed_file(self):
+        # Worker files are read in place and an open tail keeps growing; a
+        # tampered file must be re-decoded too. A path-only cache vouched for
+        # whatever the first verdict saw, so a changed file kept its old runs.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "baseline").mkdir()
+            (root / "baseline" / "gtid.txt").write_text(f"{UUID}:1\n")
+            segment = root / "w1" / "bin.1"
+            segment.parent.mkdir()
+            segment.write_bytes(b"x" * 10)
+            spec = importlib.util.spec_from_file_location(
+                "soak_verdict", Path(__file__).with_name("verdict.py")
+            )
+            module = importlib.util.module_from_spec(spec)
+            with patch.object(sys, "argv", ["verdict.py", str(root)]):
+                spec.loader.exec_module(module)
+            module.collect_files = lambda: [str(segment)]
+            module.s3_keys = lambda: ["object"]
+            module.file_prev_gtids = lambda file: {}
+            module.sql = lambda container, query: f"{UUID}:1-4"
+            decoded = []
+
+            def file_gtids(file):
+                decoded.append(file)
+                series = GtidEvents()
+                series.runs.append((UUID, 1, 2 if segment.stat().st_size == 10 else 4))
+                return series, "261101000000", {}
+            module.file_gtids = file_gtids
+            module.verify_gtid_chain()
+            module.verify_gtid_chain()
+            self.assertEqual(1, len(decoded), "an unchanged file is served from the cache")
+            with open(segment, "ab") as fh:
+                fh.write(b"y" * 5)
+            module.checks.clear()
+            ordered, _ = module.verify_gtid_chain()
+            self.assertEqual(2, len(decoded), "a grown file must be re-decoded")
+            self.assertEqual([(UUID, 1, 4)], ordered[0][1].runs)
+
     def test_internal_gap_is_not_excused_as_lag(self):
         checks = self.verdict([("a/bin.1", [1, 2, 4])])
         self.assertFalse(checks["gtid_no_gap"]["ok"])

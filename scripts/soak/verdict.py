@@ -20,7 +20,9 @@
 #       inserts a delete needed — h1run21 A:3809691 → 1032). Per-file emit =
 #       runs ∩ target ∖ got dedups native+relay copies; got is tracked in
 #       Python because --disable-log-bin replay leaves no reliable
-#       GTID_EXECUTED on the restore.
+#       GTID_EXECUTED on the restore. ck0030 — the parse cache is keyed by
+#       path+size+mtime_ns: in-place worker files grow and a path-only key
+#       kept a changed file's first parse.
 # note: if this file changes, update this header and scripts/soak/README.md.
 import glob
 import hashlib
@@ -613,9 +615,11 @@ def verify_gtid_chain():
     dupes = 0
     relayed = 0
     parse_errors = []
-    # per-file parse cache: evidence files are sealed and immutable, so a
-    # path-keyed cache is safe; only successful parses are stored, errors
-    # always retry. Keeps a verdict re-run from re-decoding ~2h of binlog.
+    # per-file parse cache: keeps a verdict re-run from re-decoding ~2h of
+    # binlog. An entry is reused only while the file's size and mtime still
+    # match: worker files are read in place (an open tail keeps growing) and
+    # a changed file must be re-decoded, never vouched for by an old parse.
+    # Only successful parses are stored; errors always retry.
     cache_path = os.path.join(WORK, "logs", "file-parse.json")
     try:
         with open(cache_path) as fh:
@@ -623,8 +627,13 @@ def verify_gtid_chain():
     except (OSError, ValueError):
         cached = {}
     for f in files:
+        try:
+            st = os.stat(f)
+            stamp = [st.st_size, st.st_mtime_ns]
+        except OSError:
+            stamp = None
         ent = cached.get(f)
-        if ent is not None:
+        if ent is not None and stamp is not None and ent.get("stamp") == stamp:
             evs = GtidEvents()
             evs.runs = [tuple(r) for r in ent["runs"]]
             ts = ent["ts"]
@@ -639,8 +648,10 @@ def verify_gtid_chain():
             except ValueError as err:
                 parse_errors.append(str(err))
                 continue
-            cached[f] = {"runs": [list(r) for r in evs.runs], "ts": ts,
-                         "prev": {u: iv.ranges for u, iv in prev.items()}}
+            if stamp is not None:
+                cached[f] = {"runs": [list(r) for r in evs.runs], "ts": ts,
+                             "prev": {u: iv.ranges for u, iv in prev.items()},
+                             "stamp": stamp}
         per_file.append((f, evs, ts))
         prevs[f] = prev
         dset = dir_captured[os.path.dirname(f)]

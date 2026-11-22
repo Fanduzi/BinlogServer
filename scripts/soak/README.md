@@ -300,7 +300,10 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
   故障记录可解释缺口来源，但不能豁免缺失事务；已收集的段不会因曾遭故障
   而从回放链中跳过。
 - `gtid_files_parse`：每个采集段必须由 mysqlbinlog 成功解析；错误退出不能
-  把之前输出的部分事件当作完整段。
+  把之前输出的部分事件当作完整段。解析结果缓存在 `logs/file-parse.json`
+  （重跑判定免去数小时解码），条目带文件大小与 mtime_ns，任一变化即重新
+  解码——worker 段是原地读取的，open 尾会继续增长，被改过的文件不能沿用
+  旧解析。
 - `baseline_gtids` / `initial_source_gtids` / `source_identity` /
   `committed_gtids`：启动时记录双源 UUID 和 replica 的初始 GTID，
   判定时要求 baseline、两个未重建的源和最终快照的 GTID 可读且有效。
