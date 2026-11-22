@@ -291,6 +291,15 @@ func (s *openSegment) rotate(logPos uint32, raw []byte, nextFile string, nextPos
 		return err
 	}
 	s.file = nil
+	// The seal, the next-file checkpoint and the open are one chain update
+	// under the chain lock: an evaluator snapshot taken mid-rotate never
+	// sees the sealed name on disk while a row still names the open copy
+	// (a phantom "on the chain twice" SEGMENT_OVERLAP, h1run9).
+	release := func() {}
+	if r.chainGate != nil {
+		release = r.chainGate.HoldChain(task.ID)
+	}
+	defer release()
 	// Magic only: the file/pos name opened before a 1236 fallback,
 	// or a rotate that arrived before any copied event. Sealing it
 	// catalogs a segment mysqlbinlog --verify-binlog-checksum rejects.
@@ -358,11 +367,6 @@ func (s *openSegment) rotate(logPos uint32, raw []byte, nextFile string, nextPos
 	// The upload is after the open and outside the lock: a hung put must
 	// not pin the lease, and must not leave "checkpoint on the next file,
 	// file not listed" visible for the whole put (#441).
-	release := func() {}
-	if r.chainGate != nil {
-		release = r.chainGate.HoldChain(task.ID)
-	}
-	defer release()
 	if r.checkpointStore != nil {
 		if err := r.checkpointStore.UpsertCheckpoint(ctx, task.ID, s.checkpointAt(s.name, s.pos)); err != nil {
 			return checkpointWriteError(err)

@@ -115,3 +115,25 @@ func TestHandleRotate(t *testing.T) {
 		t.Fatalf("rotate repeat: %v", err)
 	}
 }
+
+func TestHandleRotate_SameNameAfterSealOpensSegment(t *testing.T) {
+	// A source switch seals the previous stint's open segment but keeps its
+	// server name as the cursor. When the new source's dump starts in a
+	// binlog with the same basename — both primaries rotate on the same
+	// cadence — the synthetic rotate must still open the new stint's
+	// segment. The a38 soak run lost f45:3993003-4019119 this way: the
+	// same-name shortcut swallowed all of mysql-bin.000285 while no segment
+	// was open, leaving a permanent GTID hole.
+	l, opened := phaseLoop(t, tasks.StartConfig{Mode: tasks.StartModeGTID, GTIDSet: phaseUUID + ":1"}, phaseUUID+":1")
+	l.seg.name, l.seg.pos = "mysql-bin.000285", 11165022
+	l.seg.file = nil
+	if err := l.handleEvent(rotateEvent("mysql-bin.000285", 4, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if len(*opened) != 1 || (*opened)[0] != "mysql-bin.000285" {
+		t.Fatalf("sealed same-name rotate did not open a segment: opened %v", *opened)
+	}
+	if l.seg.name != "mysql-bin.000285" || l.seg.pos != 4 || l.seg.startPos != 4 {
+		t.Fatalf("new segment did not start at the rotate position: %s:%d", l.seg.name, l.seg.pos)
+	}
+}

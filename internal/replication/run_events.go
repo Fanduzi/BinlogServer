@@ -1,6 +1,6 @@
 // Package replication provides module-level functionality for replication.
 // input: one binlog event from the dump, the open segment, the executed GTID set, and the source session
-// output: what that event does to the backup: an identity check before anything is appended, heartbeats reported as progress and as caught up with the source (TASK_NO_PROGRESS, design 0009 §24.9), the dump's synthetic rotate moving only the cursor, a first rotate opening the named file, a real or artificial rotate sealing and moving on (openSegment.rotate), a mid-file format description held for the first copied event, a stored GTID skipped with the rest of its transaction, a re-sent file header ignored, an event behind the flushed cursor returned as STREAM_REGRESSION, and every other event flushed, with the checkpoint written only at a transaction boundary (txn_boundary.go) and a log line when a transaction streams past longTxnWarnAfter with no commit (#391)
+// output: what that event does to the backup: an identity check before anything is appended, heartbeats reported as progress and as caught up with the source (TASK_NO_PROGRESS, design 0009 §24.9), the dump's synthetic rotate to the open file moving only the cursor (that name with no open segment opens the file — after a source switch it belongs to the new stint), a first rotate opening the named file, a real or artificial rotate sealing and moving on (openSegment.rotate), a mid-file format description held for the first copied event, a stored GTID skipped with the rest of its transaction, a re-sent file header ignored, an event behind the flushed cursor returned as STREAM_REGRESSION, and every other event flushed, with the checkpoint written only at a transaction boundary (txn_boundary.go) and a log line when a transaction streams past longTxnWarnAfter with no commit (#391)
 // pos: phase 4 of MySQLRunner.run (ADR 0008): the event handler shared by the async loop and the semi-sync SynchronousEventHandler
 // note: if this file changes, update this header and module README.md.
 package replication
@@ -188,12 +188,15 @@ func (l *runLoop) handleRotate(event *replication.BinlogEvent, rotate *replicati
 	// 指向下一个文件的是源库重启后 sender 补的 rotate：不落盘，
 	// 按最后一个真实事件封口并切到下一个文件。写进 open 分段会让
 	// 最后一个 log_pos 变成 0，同机接管会把它当成分段不在本机。
-	if event.Header.LogPos == 0 && nextFile == seg.name {
+	if event.Header.LogPos == 0 && nextFile == seg.name && seg.file != nil {
 		// Position 0 is not a binlog position. Assigning it cleared
 		// the cursor, and the next rotate sealed the copied events
 		// with end_pos 0. A redump's synthetic rotate also names
 		// position 4; moving the cursor backward would append the
-		// same events again.
+		// same events again. When no segment is open — after a source
+		// switch sealed the previous stint's file — the same basename on
+		// the new server is a different file that must be opened, or its
+		// whole contents drop silently behind seg.file == nil (#a38).
 		if nextPos > seg.pos {
 			seg.pos = nextPos
 		}

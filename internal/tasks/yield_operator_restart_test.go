@@ -217,7 +217,7 @@ func TestOperatorStartOnAnotherNodeUnblocksTailYield(t *testing.T) {
 	expireHeldLeaseFor(w.leases, id)
 
 	// n2 takes over; the foreign open segment is a permanent tail yield.
-	w.run["n2"].fail = NewPermanentError(CodeSegmentNotOnWorker, "SEGMENT_NOT_ON_WORKER: foreign tail")
+	w.run["n2"].failWith(NewPermanentError(CodeSegmentNotOnWorker, "SEGMENT_NOT_ON_WORKER: foreign tail"))
 	if _, err := n2.ClaimExpiredTasks(); err != nil {
 		t.Fatalf("n2 claim expired: %v", err)
 	}
@@ -247,7 +247,7 @@ func TestOperatorStartOnAnotherNodeUnblocksTailYield(t *testing.T) {
 	cp.mu.Lock()
 	cp.tasks[id] = w.taskRow(t, id)
 	cp.mu.Unlock()
-	w.run["n2"].fail = nil
+	w.run["n2"].fail.Store(nil)
 	if err := cp.StartTask(id); err != nil {
 		t.Fatalf("cp start: %v", err)
 	}
@@ -287,7 +287,7 @@ func TestOpenRefusalStillBlocksReclaim(t *testing.T) {
 	w.waitRowState(t, id, StateRunning)
 	expireHeldLeaseFor(w.leases, id)
 
-	w.run["n2"].fail = NewPermanentError(CodeSegmentNotOnWorker, "SEGMENT_NOT_ON_WORKER: foreign tail")
+	w.run["n2"].failWith(NewPermanentError(CodeSegmentNotOnWorker, "SEGMENT_NOT_ON_WORKER: foreign tail"))
 	if _, err := n2.ClaimExpiredTasks(); err != nil {
 		t.Fatalf("n2 claim expired: %v", err)
 	}

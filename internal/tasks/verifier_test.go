@@ -1,6 +1,6 @@
 // Package tasks provides module-level functionality for tasks.
 // input: a temp data_dir, a fake catalog, and the verifier worker driven pass by pass
-// output: proof that a forced segment is read once per period, that LastVerified stops the next read, that LOCAL_UNREADABLE escalates and stays CRITICAL when that severity is read back, that both byte caps stop a read, that an Allows error skips the task, that .verify.json is saved and loaded, that an object subject round-trips through the file store and closes, that gone segments and tasks leave the progress file, that a deadline keeps the tasks already checked and returns within its own timeout, that a clean second pass does not rewrite .verify.json, that a failed rename leaves no temp and is retried, that a cancelled pass does not mark the task verified and keeps partial progress, that pass_deadline_sec 0 uses every_sec, that an empty scheduler drops stale tasks, that a finished object pass resets the strike streak, that a pass with no tasks does not, that deleting the last task clears object detail without zeroing the streak and the next failure is consecutive 4, that an all-skipped pass neither increments nor clears the streak and keeps a detail that is already set, that the next real failure after an empty or all-skipped pass is consecutive 3, that an all-skipped pass keeps a detail already set so the next real failure is consecutive 4, that an empty pass logs tasks=0 skipped=0, that a mixed pass logs skipped equal to the skipped tasks, that a deadline does not count unreached tasks as skipped, that the object-incomplete warn's consecutive matches the streak, that health detail side_kill and lock_detail stay on both summary returns, that an Allows skip and a catalog-list failure are not checked tasks and the pass log counts them as skipped, that a progress temp name contains the pid, that startup sweep removes both the pid form and the old form and leaves unrelated names, that each object-incomplete marker is enough on its own and an empty object or bucket field is omitted, that stale-temp cleanup unlinks a symlink without touching its target and keeps going after a remove error, that catalog, retention, verify, progress-read, and encode failures are zap warn, that a startup HEAD tells a missing key from auth, a missing bucket, and a network error, and that SealedAt reaches the clock-skew check
+// output: proof that a forced segment is read once per period, that LastVerified stops the next read, that LOCAL_UNREADABLE escalates and stays CRITICAL when that severity is read back, that both byte caps stop a read, that an Allows error skips the task, that .verify.json is saved and loaded, that an object subject round-trips through the file store and closes, that gone segments and tasks leave the progress file, that a deadline keeps the tasks already checked and returns within its own timeout, that a clean second pass does not rewrite .verify.json, that a failed rename leaves no temp and is retried, that a cancelled pass does not mark the task verified and keeps partial progress, that pass_deadline_sec 0 uses every_sec, that an empty scheduler drops stale tasks, that a finished object pass resets the strike streak, that a pass with no tasks does not, that deleting the last task clears object detail without zeroing the streak and the next failure is consecutive 4, that an all-skipped pass neither increments nor clears the streak and keeps a detail that is already set, that the next real failure after an empty or all-skipped pass is consecutive 3, that an all-skipped pass keeps a detail already set so the next real failure is consecutive 4, that an empty pass logs tasks=0 skipped=0, that a mixed pass logs skipped equal to the skipped tasks, that a deadline does not count unreached tasks as skipped, that the object-incomplete warn's consecutive matches the streak, that health detail side_kill and lock_detail stay on both summary returns, that an Allows skip and a catalog-list failure are not checked tasks and the pass log counts them as skipped, that a progress temp name contains the pid, that startup sweep removes both the pid form and the old form and leaves unrelated names, that each object-incomplete marker is enough on its own and an empty object or bucket field is omitted, that stale-temp cleanup unlinks a symlink without touching its target and keeps going after a remove error, that catalog, retention, verify, progress-read, and encode failures are zap warn, that a startup HEAD tells a missing key from auth, a missing bucket, and a network error, that SealedAt reaches the clock-skew check, and that an open I6_MISSING_OBJECT closes on the between-passes recheck once the object is back instead of surviving to the next pass rotation (h1run9), and that the recheck still closes it while a pass is pinned mid-flight by a gated object call (h1run10)
 // pos: worker feedback tests for ADR 0009 phase 3 (docs/design/0009-phase3-verifier.md §10)
 // note: if this file changes, update this header and module README.md.
 package tasks
@@ -14,7 +14,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -211,14 +214,19 @@ func verifierCfg(dir string, extra VerifierConfig) VerifierConfig {
 }
 
 type scriptObjects struct {
+	// mu guards obj: the verifier's heal recheck HEADs from its own
+	// goroutine while a test restores objects.
+	mu          sync.Mutex
 	obj         map[string][]byte
 	blockOpen   bool
 	blockHead   bool
 	headErr     error
 	headStarted chan struct{}
+	heads       atomic.Int64
 }
 
 func (s *scriptObjects) Head(ctx context.Context, key string) (int64, error) {
+	s.heads.Add(1)
 	if s.headErr != nil {
 		return 0, s.headErr
 	}
@@ -233,11 +241,24 @@ func (s *scriptObjects) Head(ctx context.Context, key string) (int64, error) {
 		<-ctx.Done()
 		return 0, ctx.Err()
 	}
-	b, ok := s.obj[key]
+	b, ok := s.get(key)
 	if !ok {
 		return 0, os.ErrNotExist
 	}
 	return int64(len(b)), nil
+}
+
+func (s *scriptObjects) get(key string) ([]byte, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b, ok := s.obj[key]
+	return b, ok
+}
+
+func (s *scriptObjects) put(key string, body []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.obj[key] = body
 }
 
 func (s *scriptObjects) Open(ctx context.Context, key string) (io.ReadCloser, error) {
@@ -245,7 +266,7 @@ func (s *scriptObjects) Open(ctx context.Context, key string) (io.ReadCloser, er
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
-	b, ok := s.obj[key]
+	b, ok := s.get(key)
 	if !ok {
 		return nil, os.ErrNotExist
 	}
@@ -453,11 +474,164 @@ func TestVerifier_ObjectSubjectRoundTripsAndCloses(t *testing.T) {
 	if !ok || got.Subject != health.ObjectSubject(name) {
 		t.Fatalf("after reload %+v %v", got, ok)
 	}
-	objs.obj[key] = body
+	objs.put(key, body)
 	v.Pass(context.Background(), now.Add(2*time.Hour))
 	if _, ok := openKind(s, id, assurance.KindObjectMissing); ok {
 		t.Fatalf("object restored, finding still open: %+v", s.openBookFindings(id))
 	}
+}
+
+// TestVerifier_MissingObjectRecheckClosesWithoutPass is the h1run9 close-lag
+// regression: an I6_MISSING_OBJECT opened by a pass must close on the recheck
+// tick once the object is back — not survive until the pass rotation reaches
+// the row again (~600s at verify.every_sec=300).
+func TestVerifier_MissingObjectRecheckClosesWithoutPass(t *testing.T) {
+	objs := &scriptObjects{obj: map[string][]byte{}}
+	dir, id, files, s, v := newTestVerifier(t, objs)
+	v.cfg = verifierCfg(dir, VerifierConfig{})
+	v.cfg.Objects = objs
+	name := "mysql-bin.000003"
+	size := copyLedger(t, dir, id, name)
+	key := "bucket/" + name
+	body, err := os.ReadFile(filepath.Join(dir, id, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	putSealed(files, id, name, dir, BinlogFile{
+		SizeBytes: size, UploadState: "UPLOADED", ObjectKey: key, State: "SEALED",
+		SealedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), UploadedAt: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC),
+	})
+	v.Pass(context.Background(), time.Date(2026, 10, 14, 12, 0, 0, 0, time.UTC))
+	if _, ok := openKind(s, id, assurance.KindObjectMissing); !ok {
+		t.Fatal("missing object did not open I6_MISSING_OBJECT")
+	}
+	// The object comes back after the pass; no further pass runs. The
+	// recheck alone must close the finding.
+	objs.put(key, body)
+	v.recheckMissingObjects(context.Background())
+	if _, ok := openKind(s, id, assurance.KindObjectMissing); ok {
+		t.Fatalf("recheck left the finding open after the object returned: %+v", s.openBookFindings(id))
+	}
+}
+
+// keyGateObjects blocks the object call for a gated key until released, so a
+// test can pin a pass mid-flight. Other keys pass straight through.
+type keyGateObjects struct {
+	inner *scriptObjects
+	// gate is armed by the test while the heal goroutine reads it.
+	gate atomic.Pointer[chan struct{}]
+	key  string
+	hit  chan struct{}
+	once atomic.Bool
+}
+
+func (g *keyGateObjects) hold(ctx context.Context, key string) bool {
+	gate := g.gate.Load()
+	if gate == nil || key != g.key {
+		return false
+	}
+	if g.once.CompareAndSwap(false, true) && g.hit != nil {
+		close(g.hit)
+	}
+	select {
+	case <-*gate:
+		return false
+	case <-ctx.Done():
+		return true
+	}
+}
+
+func (g *keyGateObjects) Head(ctx context.Context, key string) (int64, error) {
+	if g.hold(ctx, key) {
+		return 0, ctx.Err()
+	}
+	return g.inner.Head(ctx, key)
+}
+
+func (g *keyGateObjects) Open(ctx context.Context, key string) (io.ReadCloser, error) {
+	if g.hold(ctx, key) {
+		return nil, ctx.Err()
+	}
+	return g.inner.Open(ctx, key)
+}
+
+func TestVerifier_MissingObjectRecheckTicksWhilePassesBusy(t *testing.T) {
+	// h1run10: at the byte budget a pass takes the whole period, so a heal
+	// tick sharing the Run select can only fire at a pass boundary (a32
+	// leg 7 closed at +302s, one full pass period, instead of ~60s). The
+	// recheck must tick on its own goroutine; here a gated object call pins
+	// a pass mid-flight and the recheck must still close the finding.
+	objs := &scriptObjects{obj: map[string][]byte{}}
+	dir, id, files, s, v := newTestVerifier(t, objs)
+	v.cfg = verifierCfg(dir, VerifierConfig{
+		Every:        100 * time.Millisecond,
+		PassDeadline: 30 * time.Second,
+	})
+	gate := &keyGateObjects{inner: objs, key: "bucket/mysql-bin.000004", hit: make(chan struct{})}
+	v.cfg.Objects = gate
+	name := "mysql-bin.000003"
+	size := copyLedger(t, dir, id, name)
+	key := "bucket/" + name
+	putSealed(files, id, name, dir, BinlogFile{
+		SizeBytes: size, UploadState: "UPLOADED", ObjectKey: key, State: "SEALED",
+		SealedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), UploadedAt: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC),
+	})
+	// A second segment whose stored object differs from the local copy is
+	// corruption the pass rechecks every pass, so every pass reaches its
+	// object stage and hits the gate on this key.
+	other := "mysql-bin.000004"
+	size2 := copyLedger(t, dir, id, other)
+	putSealed(files, id, other, dir, BinlogFile{
+		SizeBytes: size2, UploadState: "UPLOADED", ObjectKey: gate.key, State: "SEALED",
+		SealedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), UploadedAt: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC),
+	})
+	objs.put(gate.key, bytes.Repeat([]byte{0x5a}, int(size2)))
+	old := healEvery
+	healEvery = 10 * time.Millisecond
+	defer func() { healEvery = old }()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { v.Run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		_, missing := openKind(s, id, assurance.KindObjectMissing)
+		_, corrupt := openKind(s, id, assurance.KindObjectCorrupt)
+		if missing && corrupt {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, ok := openKind(s, id, assurance.KindObjectMissing); !ok {
+		t.Fatal("first pass did not open I6_MISSING_OBJECT")
+	}
+	// Arm the gate, then wait until a pass is provably stuck inside its
+	// object stage; only then restore the missing object.
+	release := make(chan struct{})
+	gate.gate.Store(&release)
+	select {
+	case <-gate.hit:
+	case <-time.After(15 * time.Second):
+		t.Fatal("no pass reached the gated object")
+	}
+	body, err := os.ReadFile(filepath.Join(dir, id, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	objs.put(key, body)
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, ok := openKind(s, id, assurance.KindObjectMissing); !ok {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, ok := openKind(s, id, assurance.KindObjectMissing); ok {
+		buf := make([]byte, 1<<20)
+		n := runtime.Stack(buf, true)
+		t.Fatalf("recheck left the finding open while a pass was in flight:\n%s", buf[:n])
+	}
+	close(release)
 }
 
 func TestVerifier_PruneGoneSegmentsAndTasks(t *testing.T) {
@@ -526,7 +700,7 @@ func TestVerifier_DeadlinePersistsPartialProgress(t *testing.T) {
 	v.cfg.Objects = objs
 	name := "mysql-bin.000003"
 	size := copyLedger(t, dir, id, name)
-	objs.obj["k"] = bytes.Repeat([]byte{7}, int(size))
+	objs.put("k", bytes.Repeat([]byte{7}, int(size)))
 	putSealed(files, id, name, dir, BinlogFile{
 		SizeBytes: size, UploadState: "UPLOADED", ObjectKey: "k", State: "SEALED",
 		SealedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
@@ -727,7 +901,7 @@ func TestVerifier_ZeroDeadlineUsesEvery(t *testing.T) {
 	v.cfg.Objects = objs
 	name := "mysql-bin.000003"
 	size := copyLedger(t, dir, id, name)
-	objs.obj["k"] = bytes.Repeat([]byte{7}, int(size))
+	objs.put("k", bytes.Repeat([]byte{7}, int(size)))
 	putSealed(files, id, name, dir, BinlogFile{
 		SizeBytes: size, UploadState: "UPLOADED", ObjectKey: "k", State: "SEALED",
 		SealedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
@@ -968,7 +1142,7 @@ func TestVerifier_ObjectIncompleteDegradesThenClears(t *testing.T) {
 		t.Fatal(err)
 	}
 	objs.headErr = nil
-	objs.obj["k"] = body
+	objs.put("k", body)
 	from := len(obs.All())
 	v.Pass(context.Background(), now.Add(4*time.Minute))
 	h = s.HealthSummary(context.Background())
@@ -1089,7 +1263,7 @@ func TestVerifier_CompletedPassResetsStreak(t *testing.T) {
 		t.Fatal(err)
 	}
 	objs.headErr = nil
-	objs.obj["k"] = body
+	objs.put("k", body)
 	v.Pass(context.Background(), now.Add(3*time.Minute))
 	if h := s.HealthSummary(context.Background()); h.Status != HealthOK || len(h.Detail) != 0 {
 		t.Fatalf("finished pass left detail %+v", h)
@@ -1657,7 +1831,7 @@ func TestVerifier_DeadlineDoesNotCountUnreachedAsSkipped(t *testing.T) {
 	v.cfg.Objects = objs
 	name := "mysql-bin.000003"
 	size := copyLedger(t, dir, id, name)
-	objs.obj["k"] = bytes.Repeat([]byte{7}, int(size))
+	objs.put("k", bytes.Repeat([]byte{7}, int(size)))
 	putSealed(files, id, name, dir, BinlogFile{
 		SizeBytes: size, UploadState: "UPLOADED", ObjectKey: "k", State: "SEALED",
 		SealedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),

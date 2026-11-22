@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -180,17 +181,20 @@ func (l *dumpLog) overlaps() bool {
 }
 
 // nodeRunner is one scheduler's dump. fail, when set, ends the run at once.
+// Tests arm it while a dump may already be running, so it is atomic.
 type nodeRunner struct {
 	node string
 	log  *dumpLog
-	fail error
+	fail atomic.Pointer[error]
 }
+
+func (r *nodeRunner) failWith(err error) { r.fail.Store(&err) }
 
 func (r *nodeRunner) Run(ctx context.Context, task Task) error {
 	end := r.log.begin(r.node, task.Epoch)
 	defer end()
-	if r.fail != nil {
-		return r.fail
+	if err := r.fail.Load(); err != nil {
+		return *err
 	}
 	<-ctx.Done()
 	return context.Canceled
@@ -583,7 +587,7 @@ func TestFailedTaskIsNotClaimed(t *testing.T) {
 	for _, node := range w.nodes {
 		node.terminalRetry = 0
 	}
-	w.runner("n1").fail = NewPermanentError(CodeSourceAccessDenied, "denied")
+	w.runner("n1").failWith(NewPermanentError(CodeSourceAccessDenied, "denied"))
 	s := w.owner()
 	task := ownedIdleTask(t, s, "", 0, StateStopped)
 	if err := s.startTask(task.ID, taskStart{acquireLease: true}); err != nil {
@@ -691,7 +695,7 @@ func TestDeadOwnerTailRefusalStaysUnclaimedButEscalates(t *testing.T) {
 	w := newP29World(t, 2*time.Second, 15*time.Millisecond, 80*time.Millisecond, true, false)
 	id, _ := w.start()
 	for _, n := range []string{"n1", "n2", "n3"} {
-		w.runner(n).fail = errors.New(CodeSegmentNotOnWorker + ": open tail is on n1")
+		w.runner(n).failWith(errors.New(CodeSegmentNotOnWorker + ": open tail is on n1"))
 	}
 	w.outagePastGrace(id)
 	deadline := time.Now().Add(2 * time.Second)

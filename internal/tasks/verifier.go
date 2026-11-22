@@ -1,6 +1,6 @@
 // Package tasks provides module-level functionality for tasks.
 // input: the in-memory task list, a complete catalog listing, the task directory under data_dir, an object store that can HEAD and GET, and the open findings (severity and detail)
-// output: one assurance.Verify pass per allowed task, findings written through the existing sink (and the standalone file store when one is set), Report.VerifiedAt and Report.Read stored for the next pass (including a pass the deadline cuts short), progress for a gone segment or task removed from .verify.json, and the verify gauges. A pass that checks nothing does not write .verify.json. Write, Sync, Close, and Rename failures remove the temp file; a failed write is zap warn and dirty stays set until a write succeeds. Startup removes leftover .verify-*.tmp in the data dir only, unlinking a symlink without touching its target; a remove error is zap warn and the other temps are still removed. Temp names include the process id. Each pass logs at info: tasks, skipped, bytes, findings newly opened, findings currently open, findings closed, cut short, object incomplete, and duration. An object-storage error is zap warn and names the task, plus the object key and bucket when they are known (an empty object key uses the segment name; no per-object row omits the object field); three consecutive ones set health detail without changing status, and a finished object pass clears it. A pass with no tasks clears that detail but does not change the streak. A pass that skips every existing task changes neither. VerifierObjectBucket reports the bucket startVerifier stored. The streak is memory only. A corrupt .verify.json, a directory at that name, a catalog-list error, a retention-marker error, a per-task Verify error, and an encode error are zap warn and do not stop the process. pass_deadline_sec 0 uses every_sec. A cancelled pass keeps the partial progress it already applied and does not mark the task verified. An empty scheduler drops tasks that are no longer listed
+// output: one assurance.Verify pass per allowed task, findings written through the existing sink (and the standalone file store when one is set), Report.VerifiedAt and Report.Read stored for the next pass (including a pass the deadline cuts short), progress for a gone segment or task removed from .verify.json, and the verify gauges. A pass that checks nothing does not write .verify.json. Write, Sync, Close, and Rename failures remove the temp file; a failed write is zap warn and dirty stays set until a write succeeds. Startup removes leftover .verify-*.tmp in the data dir only, unlinking a symlink without touching its target; a remove error is zap warn and the other temps are still removed. Temp names include the process id. Each pass logs at info: tasks, skipped, bytes, findings newly opened, findings currently open, findings closed, cut short, object incomplete, and duration. An object-storage error is zap warn and names the task, plus the object key and bucket when they are known (an empty object key uses the segment name; no per-object row omits the object field); three consecutive ones set health detail without changing status, and a finished object pass clears it. A pass with no tasks clears that detail but does not change the streak. A pass that skips every existing task changes neither. VerifierObjectBucket reports the bucket startVerifier stored. The streak is memory only. A corrupt .verify.json, a directory at that name, a catalog-list error, a retention-marker error, a per-task Verify error, and an encode error are zap warn and do not stop the process. pass_deadline_sec 0 uses every_sec. A cancelled pass keeps the partial progress it already applied and does not mark the task verified. An empty scheduler drops tasks that are no longer listed; on its own goroutine between passes an open I6_MISSING_OBJECT is re-HEADed every healRecheckInterval and a restored object closes through ResolveWithReason (h1run9; h1run10 leg7 showed a tick sharing the Run select starves behind saturated passes)
 // pos: ADR 0009 phase 3 worker (docs/design/0009-phase3-verifier.md §10). Cluster Allows is VerifyAllows: only the task lease holder verifies, per ADR 0011 per_node. This file does not import internal/ownership
 // note: if this file changes, update this header and module README.md.
 package tasks
@@ -240,8 +240,20 @@ func (v *Verifier) Metrics() VerifyMetrics {
 	return out
 }
 
+// healRecheckInterval bounds how long an open I6_MISSING_OBJECT can outlive
+// the object's return between full passes: a restored object is proven
+// present by one HEAD, so it closes at the next recheck instead of whenever
+// the pass rotation reaches the row again (h1run9 ~600s close lag at
+// verify.every_sec=300).
+const healRecheckInterval = 60 * time.Second
+
+// healEvery is the test seam for healRecheckInterval: production passes take
+// minutes at the byte budget, so tests shrink it to exercise the tick.
+var healEvery = healRecheckInterval
+
 // Run passes immediately and then every VerifierConfig.Every until ctx ends.
-// Every <= 0 runs one pass and returns.
+// Every <= 0 runs one pass and returns. Between passes an open
+// I6_MISSING_OBJECT is re-HEADed every healRecheckInterval.
 func (v *Verifier) Run(ctx context.Context) {
 	v.Pass(ctx, time.Now())
 	if v.cfg.Every <= 0 {
@@ -249,12 +261,74 @@ func (v *Verifier) Run(ctx context.Context) {
 	}
 	t := time.NewTicker(v.cfg.Every)
 	defer t.Stop()
+	if v.cfg.Every > healEvery {
+		// On its own goroutine: a pass can run for the whole period, so a
+		// tick waited behind Pass would only fire at pass boundaries.
+		go func() {
+			heal := time.NewTicker(healEvery)
+			defer heal.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-heal.C:
+					v.recheckMissingObjects(ctx)
+				}
+			}
+		}()
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case now := <-t.C:
 			v.Pass(ctx, now)
+		}
+	}
+}
+
+// recheckMissingObjects re-HEADs the objects behind open I6_MISSING_OBJECT
+// findings between full passes. The finding asserts what the last check
+// saw; a restored object is proven present by one HEAD, so it closes here
+// through the same ResolveWithReason the pass uses. An object still absent
+// or unobservable is left to the pass's verdict.
+func (v *Verifier) recheckMissingObjects(ctx context.Context) {
+	if v == nil || v.sched == nil || v.cfg.Objects == nil {
+		return
+	}
+	for _, task := range v.sched.ListTasks() {
+		if v.cfg.Allows != nil {
+			ok, err := v.cfg.Allows(ctx, task.ID)
+			if err != nil || !ok {
+				continue
+			}
+		}
+		var keys map[string]string
+		for _, f := range v.sched.openBookFindings(task.ID) {
+			if string(f.Kind) != assurance.KindObjectMissing {
+				continue
+			}
+			if keys == nil {
+				keys = map[string]string{}
+				if files, err := v.sched.ListFiles(task.ID, segmentInventoryLimit); err == nil {
+					for _, file := range files {
+						if name := segmentInventoryBasename(file); name != "" && file.ObjectKey != "" {
+							keys[name] = file.ObjectKey
+						}
+					}
+				}
+			}
+			key := keys[verifierOpenSubject(string(f.Kind), f.Subject)]
+			if key == "" {
+				continue
+			}
+			headCtx, cancel := context.WithTimeout(ctx, objectListTimeout)
+			_, err := v.cfg.Objects.Head(headCtx, key)
+			cancel()
+			if err != nil {
+				continue // still missing, or unobservable: the pass owns the verdict
+			}
+			v.sched.ResolveWithReason(task.ID, f.Kind, f.Subject, assurance.ReasonObjectFound)
 		}
 	}
 }

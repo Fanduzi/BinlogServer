@@ -60,6 +60,19 @@ const (
 	ReasonConfirm EvalReason = "CONFIRM"
 )
 
+// chainSnapshotLedger lists a task directory's ledger already materialized:
+// it runs inside the chain-lock hold that produces the order and rows so a
+// rotate that lands between the reads cannot split the snapshot and pair a
+// sealed segment with the open copy it replaced (phantom SEGMENT_OVERLAP,
+// h1run9). A lazy LedgerAt would not list the directory until CheckBody
+// asks, after the hold is released. It is a var so tests can observe when
+// the listing happens relative to the lock.
+var chainSnapshotLedger = func(dir string) (*binlog.Ledger, error) {
+	l := binlog.LedgerAt(dir)
+	_, err := l.Segments()
+	return l, err
+}
+
 // EvaluatorConfig configures NewEvaluator.
 type EvaluatorConfig struct {
 	Store healthstore.Store
@@ -1189,6 +1202,11 @@ func (e *Evaluator) chainFactsInto(task Task, now time.Time, facts *health.Facts
 			return nil
 		}
 	}
+	// The ledger is materialized inside the same hold that produced the
+	// order and rows: a lazy LedgerAt lists the directory inside CheckBody,
+	// after the hold is released, and could pair a sealed segment with the
+	// open copy a rotate renamed after the order was read.
+	local, _ := chainSnapshotLedger(dir)
 	release()
 	switches := e.s.assuranceSwitches(task.ID)
 	obj := e.objectView(task.ID, now, rows, facts)
@@ -1199,7 +1217,7 @@ func (e *Evaluator) chainFactsInto(task Task, now time.Time, facts *health.Facts
 		Flavor:     task.Source.Flavor,
 		StartGTID:  StartGTIDText(task),
 		Checkpoint: cp, // used only for CheckCheckpoint below; body cache ignores it
-		Local:      binlog.LedgerAt(dir),
+		Local:      local,
 		Order:      order,
 		Rows:       rows,
 		NoCatalog:  !catalog,
@@ -1212,7 +1230,7 @@ func (e *Evaluator) chainFactsInto(task Task, now time.Time, facts *health.Facts
 		// §20.1: the planner's legacy failback (I3_LEGACY_FAILBACK),
 		// which also suppresses the legacy row size rule (§20.2).
 		Plan: func() []assurance.Violation {
-			return e.s.plannedProblems(task, dir, binlog.LedgerAt(dir))
+			return e.s.plannedProblems(task, dir, local)
 		},
 	}
 	uploadLag := uploadLagOf(obj.storage, rows, cached, hit && cached.fp == fp && !catalog, now)

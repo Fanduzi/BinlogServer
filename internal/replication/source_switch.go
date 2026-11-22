@@ -613,6 +613,14 @@ func (r *MySQLRunner) sealOpenSegmentFile(ctx context.Context, task tasks.Task, 
 			log.Printf("open tail cut unfinished transaction on seal task=%s path=%s gtid=%s offset=%d", task.ID, path, tail.PartialGTID, tail.CutOffset)
 		}
 	}
+	// The name change (remove or seal) runs under the chain lock so a
+	// health-evaluator snapshot never sees a catalog row naming the open
+	// copy beside the sealed file it became (phantom SEGMENT_OVERLAP, h1run9).
+	release := func() {}
+	if r.chainGate != nil {
+		release = r.chainGate.HoldChain(task.ID)
+	}
+	defer release()
 	if !segmentHasEvents(path) {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err
@@ -631,6 +639,7 @@ func (r *MySQLRunner) sealOpenSegmentFile(ctx context.Context, task tasks.Task, 
 	if err != nil {
 		return err
 	}
+	release()
 	return r.uploadSealed(ctx, meta)
 }
 
