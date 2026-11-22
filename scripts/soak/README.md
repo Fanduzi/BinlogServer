@@ -21,6 +21,7 @@ H1 仍 NOT MET，直到一次 ≥24h、≥500 TPS、含全部故障的孤立长�
 | `load.go` | TPS 驱动：共享令牌桶控速，DML 混合（55% insert / 25% update / 15% delete / 5% marker）+ DDL 旁路；输出 TPS 和脱敏失败分类 |
 | `load_test.go` | 负载错误分类回归：保留 MySQL 错误码，不记录原始错误、SQL 或凭据 |
 | `verdict.py` | 独立验证：GTID 连续性/无重叠、N 点回放校验、注入↔finding 交叉、健康分钟比、资源有界 |
+| `verdict_fixture.py` | 判定器变异校验：对一份冻结的金标准证据副本分别做"整段丢失/字节篡改/伪造 checksum"三种变异，每种都必须使判定失败——金标准证明判定器不冤枉好证据，变异证明它不放过坏证据 |
 | `gtid_intervals.py` | 判定器的 GTID 区间集合和保序事件段，避免把连续序号逐个保留在内存中 |
 | `test_gtid_intervals.py` / `test_verdict_gtids.py` | 区间集合、事件顺序及 GTID 判项的离线等价与规模回归 |
 | `test_shutdown.py` | 不启动容器的退出回归：信号、证据丢失或采样退出时回收负载和后台任务 |
@@ -281,6 +282,25 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
   失败；所有超时/认领失败/探针异常都不记录成功注入。`SOAK_VM_AGENT_PORT`、
   `SOAK_VM_API_PORT` 是宿主机上 agent/worker-health 的唯一入向端口，孤立运行
   必须显式指定互不相同端口。快照槽位在 VM 持任务期间延期（不消耗、不伪造）。
+
+## 判定器金标准夹具
+
+判定器的 mock 单测只能测编码者的心智模型；双源互复制 + 对象丢失 +
+本地副本的真实证据在 a40 上连续揪出多轮回放缺陷（ck0029）。金标准
+夹具用真实编排器跑一次短跑（示例：`deploy/soak/docker-compose.yml`
+经 `SOAK_NET_PREFIX` 并开第二项目，故障集含三种换源+对象删除+worker
+断电，快照各源至少一次），冻结证据、栈与 golden verdict：
+
+- 原样重判必须全绿（含 `replay_checksums`）；之后每次改 verdict.py 先
+  跑它再跑 24h 判定，把"判定器缺陷"的反馈环从 24h 缩到分钟级。
+- `verdict_fixture.py <work> <s3> <w1> <w2>` 在证据副本上跑三种变异
+  （整段删除、S3 blob 字节篡改、伪造快照 checksum），任一变异判过即
+  fail-closed 失效，退出码非零；判定器中途崩溃或留下陈旧
+  `verdict.json` 也计为失效。调用方须按重判同款环境导出
+  `SOAK_CONTAINER_PREFIX`/`COMPOSE_PROJECT_NAME`/`SOAK_S3_HTTP` 及
+  profile 阈值（见夹具 `launch.sh`），脚本只覆盖三个数据目录变量。
+- 夹具证据与启动脚本放在证据仓 `verdict-fixture.<prefix>/`（本次实例：
+  `verdict-fixture.gold1`，含 `launch.sh` 完整环境记录）。
 
 ## verdict 判项（ADR §6）
 
