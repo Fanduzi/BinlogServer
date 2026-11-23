@@ -41,7 +41,10 @@ def run_verdict(work, name, scratch):
         [sys.executable, os.path.join(HERE, "verdict.py"), work],
         capture_output=True, text=True, env=env)
     vpath = os.path.join(work, "verdict.json")
-    if proc.returncode != 0 or not os.path.exists(vpath):
+    # verdict.py exits nonzero on a FAILING verdict — that is the clean
+    # fail-closed path this script exists to prove. Only a missing or
+    # unreadable verdict.json means the run actually crashed.
+    if not os.path.exists(vpath):
         tail = (proc.stderr or proc.stdout or "").strip().splitlines()[-3:]
         raise RuntimeError(
             f"verdict {name} crashed rc={proc.returncode}: {' | '.join(tail)}")
