@@ -562,12 +562,15 @@ SAMPLE_PID=$!
 ROT_PID=$!
 
 # Source binlog archive: copy each source's completed files before MySQL can
-# purge them (expire policy or the switchover-purged fault). The verdict's
-# source_event_compare reads SOAK_WORK/source-archive — captured content is
-# proven faithful against the source's own bytes, not a PITR replay model
-# (ck0030). The index's last entry is the active file and is skipped; the
-# post-run sweep copies it once the load has stopped. A file purged between
-# polls is reported unverifiable by the coverage fraction, never guessed.
+# purge them (expire policy or the switchover-purged fault), gzipped — a 24h
+# run archives ~150GiB raw and gzip keeps it near a third of that on the
+# host disk (a41's diskfull lesson). The verdict's source_event_compare reads
+# SOAK_WORK/source-archive — captured content is proven faithful against the
+# source's own bytes, not a PITR replay model (ck0030); verdict.py decodes
+# .gz through zcat|mysqlbinlog -. The index's last entry is the active file
+# and is skipped; the post-run sweep copies it once the load has stopped. A
+# file purged between polls is reported unverifiable by the coverage
+# fraction, never guessed.
 ARCHIVE_SEC="${SOAK_ARCHIVE_SEC:-5}"
 export SOAK_SOURCE_ARCHIVE_DIR="$SOAK_WORK/source-archive"
 ( set +e
@@ -577,9 +580,9 @@ export SOAK_SOURCE_ARCHIVE_DIR="$SOAK_WORK/source-archive"
       idx="$SOAK_CONTAINER_PREFIX-src-$s"
       docker exec "$idx" sh -c 'head -n -1 /var/lib/mysql/mysql-bin.index 2>/dev/null' |
         while read -r f; do
-          b="$(basename "$f")"; d="$SOAK_WORK/source-archive/src-$s/$b"
+          b="$(basename "$f")"; d="$SOAK_WORK/source-archive/src-$s/$b.gz"
           [[ -s "$d" ]] && continue
-          docker exec "$idx" cat "/var/lib/mysql/$b" >"$d.tmp" 2>/dev/null \
+          docker exec "$idx" cat "/var/lib/mysql/$b" 2>/dev/null | gzip >"$d.tmp" \
             && mv -f "$d.tmp" "$d" || rm -f "$d.tmp"
         done
     done
@@ -590,9 +593,9 @@ export SOAK_SOURCE_ARCHIVE_DIR="$SOAK_WORK/source-archive"
     idx="$SOAK_CONTAINER_PREFIX-src-$s"
     docker exec "$idx" sh -c 'cat /var/lib/mysql/mysql-bin.index 2>/dev/null' |
       while read -r f; do
-        b="$(basename "$f")"; d="$SOAK_WORK/source-archive/src-$s/$b"
+        b="$(basename "$f")"; d="$SOAK_WORK/source-archive/src-$s/$b.gz"
         [[ -s "$d" ]] && continue
-        docker exec "$idx" cat "/var/lib/mysql/$b" >"$d.tmp" 2>/dev/null \
+        docker exec "$idx" cat "/var/lib/mysql/$b" 2>/dev/null | gzip >"$d.tmp" \
           && mv -f "$d.tmp" "$d" || rm -f "$d.tmp"
       done
   done

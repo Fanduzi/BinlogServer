@@ -339,7 +339,8 @@ src_now，供判定器归因快照属于哪一侧源表）；失败时保留已�
 - `source_event_compare`：**权威的内容保真判项**（ck0030 之后取代回放
   的裁决地位）。运行期把每个源未被 purge 的 binlog 归档进
   `source-archive/`（见 run-soak.sh 的 archive 循环——文件轮转完成即
-  拷贝，不等过期边界），判定环境 `SOAK_SOURCE_ARCHIVE_DIR` 指向它。
+  拷贝，不等过期边界；归档以 `.gz` 落盘，判定器经 `zcat|mysqlbinlog -`
+  解码），判定环境 `SOAK_SOURCE_ARCHIVE_DIR` 指向它。
   判定器把归档与捕获流各自按 GTID 解码成行级文本、去掉"忠实副本可以
   合法改写"的框架行（位置/服务ID/Xid/会话环境块/commit 时间戳标记/
   隔离级与版本尾标/解码器添加行/mysqlbinlog 按文件内上下文发射的

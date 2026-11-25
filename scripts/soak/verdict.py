@@ -32,6 +32,7 @@ import math
 import os
 import re
 import secrets
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -614,11 +615,27 @@ def txn_digests(lines):
     return out
 
 
+def event_digest_args(path):
+    """docker argv decoding one binlog to row-image text. Source archives are
+    stored gzipped (run-soak.sh archive loop); mysqlbinlog cannot read gzip,
+    so .gz files decode through `zcat | mysqlbinlog -` inside the tool image
+    (stdin verified against percona 8.0.46)."""
+    inner = rpath(path)
+    if path.endswith(".gz"):
+        return ["docker", "run", "--rm", "--pull=never", "--network=none",
+                "--label", VERDICT_LABEL] + mount_list() + [
+                "--entrypoint", "sh", BINLOG_IMAGE, "-c",
+                "zcat %s | mysqlbinlog -v --base64-output=DECODE-ROWS -"
+                % shlex.quote(inner)]
+    return ["docker", "run", "--rm", "--pull=never", "--network=none",
+            "--label", VERDICT_LABEL] + mount_list() + [
+            "--entrypoint", "mysqlbinlog", BINLOG_IMAGE,
+            "-v", "--base64-output=DECODE-ROWS", inner]
+
+
 def file_event_digests(path):
     """txn_digests for one binlog file, decoded to row-image text."""
-    args = ["docker", "run", "--rm", "--pull=never", "--network=none", "--label", VERDICT_LABEL] + mount_list() + [
-            "--entrypoint", "mysqlbinlog", BINLOG_IMAGE,
-            "-v", "--base64-output=DECODE-ROWS", rpath(path)]
+    args = event_digest_args(path)
     try:
         with tempfile.TemporaryFile() as stderr:
             with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=stderr, text=True) as process:
@@ -671,7 +688,7 @@ def archive_files():
         paths = sorted(
             os.path.join(root, n)
             for root, _, names in os.walk(d)
-            for n in names if re.fullmatch(r"(?:.*[-~])?mysql-bin\.\d+", n))
+            for n in names if re.fullmatch(r"(?:.*[-~])?mysql-bin\.\d+(?:\.gz)?", n))
         if paths:
             out[name] = paths
     return out

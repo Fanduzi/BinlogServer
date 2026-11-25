@@ -528,6 +528,41 @@ class CanonicalDigestTest(unittest.TestCase):
                             m.txn_digests(changed)[UUID_A][9])
 
 
+class EventDigestArgsTest(unittest.TestCase):
+    """Source archives now land gzipped (run-soak.sh archive loop); the
+    decoder must route .gz through zcat|mysqlbinlog - and keep raw files on
+    the direct mysqlbinlog path."""
+
+    def module(self):
+        with tempfile.TemporaryDirectory() as d:
+            return load_verdict(d)
+
+    def test_gz_archive_decodes_via_zcat_pipe(self):
+        m = self.module()
+        args = m.event_digest_args("/data/src-a/mysql-bin.000123.gz")
+        self.assertEqual(args[args.index("--entrypoint") + 1], "sh")
+        self.assertIn("zcat", args[-1])
+        self.assertIn("mysqlbinlog -v --base64-output=DECODE-ROWS -", args[-1])
+
+    def test_plain_binlog_decodes_directly(self):
+        m = self.module()
+        args = m.event_digest_args("/data/src-a/mysql-bin.000123")
+        self.assertEqual(args[args.index("--entrypoint") + 1], "mysqlbinlog")
+        self.assertNotIn("zcat", " ".join(args))
+
+    def test_archive_files_accepts_gz_suffix(self):
+        m = self.module()
+        with tempfile.TemporaryDirectory() as arc:
+            os.makedirs(os.path.join(arc, "src-a"))
+            for n in ("mysql-bin.000001", "mysql-bin.000002.gz", "notes.txt"):
+                open(os.path.join(arc, "src-a", n), "w").close()
+            m.ARCHIVE_DIR = arc
+            self.assertEqual(
+                m.archive_files(),
+                {"src-a": [os.path.join(arc, "src-a", "mysql-bin.000001"),
+                           os.path.join(arc, "src-a", "mysql-bin.000002.gz")]})
+
+
 class SourceEventCompareTest(unittest.TestCase):
     """verify_source_compare: each captured stream vs the archive of the
     SAME source stream, transaction by transaction."""
