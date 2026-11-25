@@ -17,7 +17,8 @@ GTID = "11111111-1111-1111-1111-111111111111:1-2"
 
 
 class ReplayVerdictTest(unittest.TestCase):
-    def verdict(self, plan, records, outcome, gtid=GTID, minimum=1, evidence=None):
+    def verdict(self, plan, records, outcome, gtid=GTID, minimum=1, evidence=None,
+                replay_points=0, called=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             if plan is not None:
@@ -45,6 +46,9 @@ class ReplayVerdictTest(unittest.TestCase):
                         value = (evidence or {}).get((parts[1], name), text)
                         if value is not None:
                             (folder / name).write_text(value)
+                    for (lbl, name), value in (evidence or {}).items():
+                        if lbl == parts[1] and name not in files and value is not None:
+                            (folder / name).write_text(value)
             spec = importlib.util.spec_from_file_location(
                 "soak_verdict", Path(__file__).with_name("verdict.py")
             )
@@ -53,7 +57,13 @@ class ReplayVerdictTest(unittest.TestCase):
                     patch.dict(os.environ, {"SOAK_CONTAINER_PREFIX": "soak"}):
                 spec.loader.exec_module(module)
             module.MIN_SNAPSHOTS = minimum
-            module.replay_point = lambda *args, **kwargs: (dict(outcome), None)
+            module.REPLAY_POINTS = replay_points
+
+            def replay_point(*args, **kwargs):
+                if called is not None:
+                    called.append(args[2])
+                return dict(outcome), None
+            module.replay_point = replay_point
             module.verify_replays([], {})
             return {check["name"]: check for check in module.checks}
 
@@ -238,6 +248,35 @@ class ReplayVerdictTest(unittest.TestCase):
                 [f"{uuid}:1-3", f"{uuid}:4-5"], emitted)
             self.assertEqual(1, result["skipped"])
 
+    def test_snapshot_source_attribution(self):
+        # Pre-switchover worker segments have plain names (no uuid prefix),
+        # so old evidence cannot attribute s1-s3 from checkpoint.json's file
+        # field alone (vfy1). The recorded source.txt wins; absent that, a
+        # single-uuid checkpoint gtid_set identifies the source; a multi-uuid
+        # checkpoint is ambiguous under mutual replication and must stay
+        # unattributed (fail closed), never guessed.
+        uuid_a = "11111111-1111-1111-1111-111111111111"
+        uuid_b = "22222222-2222-2222-2222-222222222222"
+        plan = "s1\nlatest\nfinal\n"
+        records = ("1\ts1\tbin.1\t4\t123\n"
+                   "2\tlatest\tbin.1\t5\t123\n3\tfinal\tbin.1\t6\t123\n")
+        outcome = {"covered": True, "checksum": "123"}
+        checks = self.verdict(plan, records, outcome, evidence={
+            ("final", "checkpoint.json"): '{"file":"mysql-bin.000033"}\n',
+            ("final", "source.txt"): "src-a\n",
+        })
+        self.assertTrue(checks["replay_checksums"]["ok"])
+        checks = self.verdict(plan, records, outcome, evidence={
+            ("final", "checkpoint.json"):
+                f'{{"file":"mysql-bin.000033","gtid_set":"{uuid_a}:1-913354"}}\n',
+        })
+        self.assertTrue(checks["replay_checksums"]["ok"])
+        checks = self.verdict(plan, records, outcome, evidence={
+            ("final", "checkpoint.json"):
+                f'{{"file":"mysql-bin.000033","gtid_set":"{uuid_a}:1-9,{uuid_b}:1-3"}}\n',
+        })
+        self.assertFalse(checks["replay_checksums"]["ok"])
+
     def test_interleaved_runs_of_one_uuid_all_emit(self):
         # Mutual replication writes B,A,B runs into one file. Every run of a
         # uuid inside the target must be emitted; keeping only the last one
@@ -390,6 +429,20 @@ esac
         )
         self.assertFalse(checks["replay_checksums"]["ok"])
 
+    def test_replay_points_samples_evenly(self):
+        # ck0030 spot-check demotion: with SOAK_REPLAY_POINTS=N the replay
+        # covers an evenly-spaced sample, never the whole list, and the
+        # unsampled points are reported, not silently skipped.
+        called = []
+        checks = self.verdict(
+            "s1\nlatest\nfinal\n",
+            "1\ts1\tbin.1\t4\t123\n2\tlatest\tbin.1\t5\t123\n3\tfinal\tbin.1\t6\t123\n",
+            {"covered": True, "checksum": "123"}, replay_points=2, called=called,
+        )
+        self.assertEqual(["s1", "final"], called)
+        self.assertTrue(checks["replay_checksums"]["ok"])
+        self.assertIn("1 unsampled", checks["replay_checksums"]["detail"])
+
     def test_empty_gtid_or_null_checksum_fails(self):
         for gtid, checksum in (("", "123"), (GTID, "NULL")):
             with self.subTest(gtid=gtid, checksum=checksum):
@@ -400,6 +453,188 @@ esac
                     {"covered": True, "checksum": checksum}, gtid=gtid,
                 )
                 self.assertFalse(checks["replay_checksums"]["ok"])
+
+
+def load_verdict(directory):
+    spec = importlib.util.spec_from_file_location(
+        "soak_verdict", Path(__file__).with_name("verdict.py")
+    )
+    module = importlib.util.module_from_spec(spec)
+    with patch.object(sys, "argv", ["verdict.py", str(directory)]), \
+            patch.dict(os.environ, {"SOAK_CONTAINER_PREFIX": "soak"}):
+        spec.loader.exec_module(module)
+    return module
+
+
+UUID_A = "11111111-1111-1111-1111-111111111111"
+
+
+class CanonicalDigestTest(unittest.TestCase):
+    """Framing noise must not move the digest; payload must. The noise list
+    was proven on real streams: a relayed copy rewrites positions, server
+    ids, Xids, env blocks, commit stamps and decoder trailers, while row
+    images stay verbatim (vfy1: 5066/5066 origin==relay, 10676/10676
+    origin==capture)."""
+
+    def module(self):
+        with tempfile.TemporaryDirectory() as d:
+            return load_verdict(d)
+
+    def stream(self, uuid, gno, noise, tail=""):
+        lines = [f"SET @@SESSION.GTID_NEXT= '{uuid}:{gno}'/*!*/;"]
+        lines += noise.splitlines()
+        lines += ["SET TIMESTAMP=1/*!*/;", "BEGIN", "/*!*/;",
+                  "### UPDATE `soak`.`t`", "### WHERE", "###   @1=5",
+                  "COMMIT/*!*/;"]
+        lines += tail.splitlines()
+        return lines
+
+    def test_framing_noise_does_not_move_digest(self):
+        m = self.module()
+        variants = [
+            "# at 4\n#261123  6:40:22 server id 9101  end_log_pos 84 CRC32 0x1 \tQuery",
+            "# at 999\n#261124 16:00:00 server id 9202  end_log_pos 1234 CRC32 0x2 \tQuery",
+            "SET @@session.pseudo_thread_id=7/*!*/;\n/*!50718 SET TRANSACTION ISOLATION LEVEL READ COMMITTED*//*!*/;\n# original_commit_timestamp=1\n/*!80001 SET @@session.original_commit_timestamp=1*//*!*/;\n/*!80014 SET @@session.original_server_version=80046*//*!*/;",
+        ]
+        digests = [m.txn_digests(self.stream(UUID_A, 9, v))[UUID_A][9] for v in variants]
+        self.assertEqual(digests[0], digests[1])
+        self.assertEqual(digests[0], digests[2])
+
+    def test_use_context_line_does_not_move_digest(self):
+        # mysqlbinlog emits `use` per in-file db context: a capture that
+        # starts mid-stream prints it where the origin's full file suppresses
+        # it. a41: A:5583461 diverged across two capture copies solely on
+        # `use `soak``; A:3716716 mismatched capture-vs-archive likewise.
+        m = self.module()
+        clean = m.txn_digests(self.stream(UUID_A, 9, ""))[UUID_A][9]
+        used = m.txn_digests(self.stream(UUID_A, 9, "use `soak`/*!*/;"))[UUID_A][9]
+        self.assertEqual(clean, used)
+
+    def test_decoder_eof_trailer_does_not_move_digest(self):
+        # The last transaction in a file absorbs mysqlbinlog's EOF trailer;
+        # the same transaction mid-file carries none (vfy1: relay digest
+        # drifted on src-a/mysql-bin.000241's tail txn).
+        m = self.module()
+        tail = "# End of log file\n/*!50003 SET COMPLETION_TYPE=@OLD_COMPLETION_TYPE*/;\n/*!50530 SET @@SESSION.PSEUDO_SLAVE_MODE=0*/;"
+        clean = m.txn_digests(self.stream(UUID_A, 9, "n"))[UUID_A][9]
+        dirty = m.txn_digests(self.stream(UUID_A, 9, "n", tail))[UUID_A][9]
+        self.assertEqual(clean, dirty)
+
+    def test_payload_change_moves_digest(self):
+        m = self.module()
+        lines = self.stream(UUID_A, 9, "noise")
+        changed = [l.replace("@1=5", "@1=6") if "@1=5" in l else l for l in lines]
+        self.assertNotEqual(m.txn_digests(lines)[UUID_A][9],
+                            m.txn_digests(changed)[UUID_A][9])
+
+
+class SourceEventCompareTest(unittest.TestCase):
+    """verify_source_compare: each captured stream vs the archive of the
+    SAME source stream, transaction by transaction."""
+
+    def module(self, archive, captured, explained=None, stream_of=None):
+        """archive: {subdir: {path: digestmap}}; captured: {path: digestmap};
+        stream_of: {captured_path: 'src-a'|'src-b'} (default all 'src-a')."""
+        with tempfile.TemporaryDirectory() as d:
+            m = load_verdict(d)
+        m.ARCHIVE_DIR = tempfile.mkdtemp()
+        m.archive_files = lambda: {n: sorted(fs) for n, fs in archive.items()}
+        fake = {p: dm for fs in archive.values() for p, dm in fs.items()}
+        fake.update(captured)
+        m.file_event_digests = lambda p: fake[p]
+        m.owner_stream = lambda p: (stream_of or {}).get(p, "src-a")
+        ordered = [(p, None, None) for p in captured]
+        m.verify_source_compare(ordered, explained or {})
+        return {c["name"]: c for c in m.checks}
+
+    def test_matching_streams_pass(self):
+        arch = {"src-a": {"a/bin.1": {UUID_A: {1: b"x" * 16, 2: b"y" * 16}}}}
+        cap = {"c/bin.1": {UUID_A: {1: b"x" * 16, 2: b"y" * 16, 3: b"z" * 16}}}
+        checks = self.module(arch, cap)
+        self.assertTrue(checks["source_event_compare"]["ok"])
+        self.assertIn("matched=2/3", checks["source_event_compare"]["detail"])
+
+    def test_missing_unset_archive_fails_closed(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = load_verdict(d)
+        m.ARCHIVE_DIR = ""
+        m.verify_source_compare([], {})
+        checks = {c["name"]: c for c in m.checks}
+        self.assertFalse(checks["source_event_compare"]["ok"])
+
+    def test_payload_mismatch_fails(self):
+        arch = {"src-a": {"a/bin.1": {UUID_A: {1: b"x" * 16}}}}
+        cap = {"c/bin.1": {UUID_A: {1: b"y" * 16}}}
+        self.assertFalse(self.module(arch, cap)["source_event_compare"]["ok"])
+
+    def test_archive_gtid_missing_from_capture_fails(self):
+        arch = {"src-a": {"a/bin.1": {UUID_A: {1: b"x" * 16, 2: b"y" * 16}}}}
+        cap = {"c/bin.1": {UUID_A: {1: b"x" * 16}}}
+        checks = self.module(arch, cap)
+        self.assertFalse(checks["source_event_compare"]["ok"])
+        self.assertIn("missing=[", checks["source_event_compare"]["detail"])
+
+    def test_explained_missing_is_not_a_loss(self):
+        # Pre-join archive history was committed before the task attached:
+        # never captured, legitimately (same rule as gtid_no_gap).
+        from gtid_intervals import Intervals
+        iv = Intervals(); iv.update(range(1, 3))
+        arch = {"src-a": {"a/bin.1": {UUID_A: {1: b"x" * 16, 2: b"y" * 16}}}}
+        cap = {"c/bin.1": {UUID_A: {3: b"z" * 16}}}
+        checks = self.module(arch, cap, explained={UUID_A: iv})
+        self.assertTrue(checks["source_event_compare"]["ok"])
+
+    def test_divergent_copies_within_one_stream_fail(self):
+        # One GTID, two different payloads inside ONE stream — evidence
+        # inconsistency, never averageable to a pass.
+        cap = {"c/bin.1": {UUID_A: {1: b"x" * 16}},
+               "c/bin.2": {UUID_A: {1: b"y" * 16}}}
+        checks = self.module({"src-a": {"a/bin.1": {}}}, cap)
+        self.assertFalse(checks["source_event_compare"]["ok"])
+        self.assertIn("divergent", checks["source_event_compare"]["detail"])
+
+    def test_cross_stream_payload_drift_is_not_divergence(self):
+        # replica_exec_mode=IDEMPOTENT legitimately rewrites a relayed
+        # INSERT into UPDATE on a duplicate (vfy1: A:3373375). The same
+        # GTID may therefore digest differently in the two streams; each
+        # captured copy is judged only against ITS OWN stream's archive.
+        cap = {"c/bin.1": {UUID_A: {1: b"y" * 16}}}
+        arch = {"src-a": {"a/bin.1": {UUID_A: {1: b"x" * 16}}},
+                "src-b": {"b/bin.9": {UUID_A: {1: b"y" * 16}}}}
+        checks = self.module(arch, cap, stream_of={"c/bin.1": "src-b"})
+        self.assertTrue(checks["source_event_compare"]["ok"])
+        self.assertIn("matched=1/1", checks["source_event_compare"]["detail"])
+
+    def test_gtid_captured_via_peer_stream_is_not_missing(self):
+        # Task attached to src-a sees B's txn only as relayed: it is in
+        # cap[src-a] but not cap[src-b]. arch[src-b]'s origin copy is still
+        # covered — "missing" means absent from EVERY captured stream.
+        arch = {"src-b": {"b/bin.9": {UUID_A: {1: b"y" * 16}}}}
+        cap = {"c/bin.1": {UUID_A: {1: b"y" * 16}}}
+        checks = self.module(arch, cap, stream_of={"c/bin.1": "src-a"})
+        self.assertTrue(checks["source_event_compare"]["ok"])
+
+    def test_unattributed_capture_fails_closed(self):
+        cap = {"c/bin.1": {UUID_A: {1: b"x" * 16}}}
+        arch = {"src-a": {"a/bin.1": {UUID_A: {1: b"x" * 16}}}}
+        checks = self.module(arch, cap, stream_of={"c/bin.1": None})
+        self.assertFalse(checks["source_event_compare"]["ok"])
+        self.assertIn("unattributed", checks["source_event_compare"]["detail"])
+
+    def test_coverage_below_threshold_fails(self):
+        arch = {"src-a": {"a/bin.1": {UUID_A: {1: b"x" * 16}}}}
+        cap = {"c/bin.1": {UUID_A: {1: b"x" * 16, 2: b"y" * 16, 3: b"z" * 16}}}
+        with tempfile.TemporaryDirectory() as d:
+            m = load_verdict(d)
+        m.ARCHIVE_DIR = tempfile.mkdtemp(); m.ARCHIVE_COVERAGE = 0.9
+        m.archive_files = lambda: {"src-a": ["a/bin.1"]}
+        fake = dict(arch["src-a"]) | dict(cap)
+        m.file_event_digests = lambda p: fake[p]
+        m.owner_stream = lambda p: "src-a"
+        m.verify_source_compare([(p, None, None) for p in cap], {})
+        checks = {c["name"]: c for c in m.checks}
+        self.assertFalse(checks["source_event_compare"]["ok"])
+        self.assertIn("coverage=0.333", checks["source_event_compare"]["detail"])
 
 
 if __name__ == "__main__":

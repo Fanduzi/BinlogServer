@@ -139,7 +139,8 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
 等待期间仍采样和安排快照。若长跑结束时仍未恢复，未执行的计划故障使判定失败。
 快照标签必须是新目录；worker 已退出时复制到新建的唯一目录，不递归删除旧证据。
 快照只有在 checkpoint、对象列表和目标 worker 文件清单采集成功后才写入
-`snapshots.tsv`，并在目录中保存 `owner.txt`；失败时保留已采集文件但不记成功。
+`snapshots.tsv`，并在目录中保存 `owner.txt` 与 `source.txt`（锁表时刻的
+src_now，供判定器归因快照属于哪一侧源表）；失败时保留已采集文件但不记成功。
 
 ## 依赖
 
@@ -335,7 +336,28 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
 - `topology_identity`：启动时记录前缀、Compose 项目、对象端点和专用
   restore 容器 ID；判定前必须与当前配置及容器 ID 一致，否则不执行回放。
   历史证据缺少这些记录时拒绝判定。重新判定须沿用本次的前缀、项目和端口。
-- `replay_checksums`：快照在源上 FTWRL 下同点取 `gtid_executed`+
+- `source_event_compare`：**权威的内容保真判项**（ck0030 之后取代回放
+  的裁决地位）。运行期把每个源未被 purge 的 binlog 归档进
+  `source-archive/`（见 run-soak.sh 的 archive 循环——文件轮转完成即
+  拷贝，不等过期边界），判定环境 `SOAK_SOURCE_ARCHIVE_DIR` 指向它。
+  判定器把归档与捕获流各自按 GTID 解码成行级文本、去掉"忠实副本可以
+  合法改写"的框架行（位置/服务ID/Xid/会话环境块/commit 时间戳标记/
+  隔离级与版本尾标/解码器添加行/mysqlbinlog 按文件内上下文发射的
+  `use` 行——中途起点副本必打、完整文件省略，a41 实证），对每事务算摘要后**按源流分组**
+  比对：归档按 `source-archive/src-a|src-b` 子目录分开，捕获文件按
+  对象键 uuid 归属到各自源流，同组内逐事务核对。分组是硬要求——
+  互备拓扑开 `replica_exec_mode=IDEMPOTENT` 时，接力 applier 会把重复
+  行的 INSERT 改写成 UPDATE 再写进自己的 binlog，同一 GTID 在两源流里
+  载荷合法不同（vfy1 实测 A:3373375 原生=INSERT、relay=UPDATE）。判
+  失败的条件：归档 GTID 在所有捕获流里都没有（扣除 pre-join 可解释
+  段）、捕获 GTID 与其所属源流的归档副本摘要不同、同一 GTID 在**同
+  一源流内**出现不同摘要、捕获文件无法归属源流。捕获集中超出归档
+  覆盖的 GTID 记 `unverifiable`（归档须 purge 前做，否则只能靠
+  `SOAK_ARCHIVE_COVERAGE` 下限放行）——在 vfy1 真实数据上原生↔捕获
+  10676/10676、原生↔relay 副本 5066/5066 摘要一致。
+- `replay_checksums`：**降级为抽查**（`SOAK_REPLAY_POINTS=N`，0=全部；
+  ck0030：文件末时间戳序的跨源 PITR 回放因果不安全，命中即确定性
+  `Can't find record`，不再是裁决判项）。快照在源上 FTWRL 下同点取 `gtid_executed`+
   `CHECKSUM`；回放用 `mysqlbinlog --include-gtids=<快照集>` 精确到快照
   点（快照后提交的事务不会越界应用）；文件顺序按**末事件时间**排
   （首事件序在切换后会错——新主自己的文件以旧 own-uuid 事务开头，
@@ -361,8 +383,11 @@ localhost 转发器并在退出时回收它。每个连接通过新 proxy 的 `d
   侧跟踪、发射成功才累加——
   同事务的原生副本与 relay 副本只会应用一次（`--disable-log-bin` 回放
   的 restore `GTID_EXECUTED` 不可靠，不能依赖服务端去重）；emit 为空
-  的文件不解码直接跳过。快照源取自 checkpoint 文件 uuid 前缀，无法归
-  因的快照不得判通过；回放分源两遍、restore 重置间播种各源记录的
+  的文件不解码直接跳过。快照源取自快照目录记录的 `source.txt`
+  （run 侧在锁表时写入 src_now），老证据回退到 checkpoint 文件的
+  uuid 前缀、再退到单 uuid 的 checkpoint gtid_set（互备拓扑下
+  多 uuid 集合无法区分宿主，无法归因的快照不得判通过）；回放分
+  源两遍、restore 重置间播种各源记录的
   baseline GTID_PURGED（baseline/source-b-gtid.txt 含 replica 的
   pre-join 集合），遍内快照 GTID 集单调时累积复用。注入能解释的数据
   丢失标为 `LOSSY`，仍不算 checksum 通过。回放重置专用 `soak-restore`

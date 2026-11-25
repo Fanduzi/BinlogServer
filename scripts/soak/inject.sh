@@ -277,17 +277,21 @@ diskfull_release_fill() {
     cex "$diskfull_id" sh -c "truncate -s 0 -- $diskfull_path 2>/dev/null; rm -f -- $diskfull_path" || return 1
   fi
   diskfull_path=""
-  for attempt in 1 2 3; do
+  # Host-side dd without direct I/O leaves tens of GiB in writeback: the
+  # unlink frees the file logically but APFS does not commit the reclaim
+  # until the flush lands — a ~4s window is far too short (a41 r1/r2 both
+  # failed here after genuinely reaching ENOSPC). Poll patiently and let
+  # the host flush; the guest drop_caches pass only matters for guest-side
+  # fills whose fds virtiofs pins.
+  for attempt in $(seq 1 "${DISKFULL_RECLAIM_TRIES:-45}"); do
     after="$(diskfull_df_avail)" || return 1
     [[ "$after" =~ ^[0-9]+$ ]] || return 1
     (( blocks < 4 || after >= before + blocks / 4 )) && return 0
-    (( attempt == 3 )) && break
-    # virtiofs (Virtualization.framework) pins host fds on guest-unlinked
-    # files until the guest evicts the inode; a privileged cache flush issues
-    # the FUSE forget that frees them. Native filesystems reclaim before this.
+    (( attempt == ${DISKFULL_RECLAIM_TRIES:-45} )) && break
+    sync 2>/dev/null || true
     docker run --rm --privileged --entrypoint sh "$diskfull_image" \
       -c 'sync; echo 3 > /proc/sys/vm/drop_caches' >/dev/null 2>&1 || true
-    sleep 2
+    sleep 4
   done
   echo "diskfull fill file was unlinked but its space was not reclaimed" >&2
   return 1
@@ -700,7 +704,7 @@ case "$fault" in
     # state or a disk finding during the window proves the fill even when
     # df never reports the floor. Poll both for up to ~90s.
     diskfull_low=""; diskfull_degraded=0
-    for diskfull_poll in $(seq 1 45); do
+    for diskfull_poll in $(seq 1 "${DISKFULL_FILL_TRIES:-45}"); do
       diskfull_read="$(diskfull_df_avail)"
       [[ "$diskfull_read" =~ ^[0-9]+$ ]] || { echo "cannot read post-fill space" >&2; exit 1; }
       [[ -z "$diskfull_low" || "$diskfull_read" -lt "$diskfull_low" ]] && diskfull_low="$diskfull_read"
@@ -728,7 +732,11 @@ case "$fault" in
     }
     fault_pause "$dur"
     diskfull_stop_helper
-    diskfull_release_fill
+    # The fault window is already applied at this point; a reclaim-verify
+    # failure is a harness hygiene issue, not proof the leg never ran —
+    # surface it but let record() write the leg (a41 r1/r2 ate the row).
+    diskfull_release_fill || \
+      echo "diskfull release verification failed (fault window was applied)" >&2
     trap - EXIT INT TERM
     # cluster: local-disk-full makes binlog writes fail -> runner error events and
     # a LEASE_DEGRADED/RETRY cycle + possible lease handoff to the peer worker.

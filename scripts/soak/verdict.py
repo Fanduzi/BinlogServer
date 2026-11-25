@@ -24,6 +24,7 @@
 #       path+size+mtime_ns: in-place worker files grow and a path-only key
 #       kept a changed file's first parse.
 # note: if this file changes, update this header and scripts/soak/README.md.
+import concurrent.futures
 import glob
 import hashlib
 import json
@@ -80,6 +81,16 @@ RESOURCE_SAMPLE_INTERVAL_SEC = 10
 RESOURCE_SAMPLE_COVERAGE = 0.8
 RESOURCE_MIN_SAMPLES = 20
 RESOURCE_EDGE_TOLERANCE_SEC = 30
+# Source-archive event comparison: SOAK_SOURCE_ARCHIVE_DIR points at a
+# directory of pre-purge source binlogs (<dir>/<src>/**/mysql-bin.*) archived
+# by the harness before MySQL could expire them. SOAK_ARCHIVE_COVERAGE sets
+# the minimum fraction of captured GTIDs the archive must cover (0 = report
+# only; a run archiving continuously should use ~1.0). SOAK_REPLAY_POINTS
+# demotes PITR replay to an evenly-spaced sample (0 = every point).
+ARCHIVE_DIR = os.environ.get("SOAK_SOURCE_ARCHIVE_DIR", "")
+ARCHIVE_COVERAGE = float(os.environ.get("SOAK_ARCHIVE_COVERAGE", "0"))
+REPLAY_POINTS = int(os.environ.get("SOAK_REPLAY_POINTS", "0"))
+COMPARE_WORKERS = int(os.environ.get("SOAK_COMPARE_WORKERS", "8"))
 
 checks = []
 
@@ -541,6 +552,215 @@ def file_prev_gtids(path):
     return out
 
 
+# ---------- source-archive event-level comparison ----------
+# The PITR replay oracle rebuilt cross-source state by file-timestamp order,
+# which is causally unsafe (ck0030: a delete replays while its insert sat in a
+# differently-ordered file). The authoritative check instead compares the
+# captured stream against the source's own pre-purge archive TRANSACTION BY
+# TRANSACTION: decode both to row images, canonicalize, and digest each GTID's
+# payload. Ordering never enters — a transaction either matches or it does not.
+#
+# Framing noise a faithful copy legitimately rewrites is stripped: byte
+# offsets, server ids, Xids, session-env blocks, commit-timestamp markers,
+# isolation/version trailers, decoder-added ROLLBACK/DELIMITER lines. Left in:
+# GTID_NEXT, SET TIMESTAMP, BEGIN/COMMIT, statements and row images.
+GTID_NEXT_RE = re.compile(r"GTID_NEXT=\s*'([0-9a-fA-F-]+):(\d+)'")
+CANON_RES = tuple(re.compile(p) for p in (
+    r"^# at \d+",                     # byte-offset comments
+    r"^#[0-9]{6} \d",                 # '#YYMMDD h:m:s server id … end_log_pos'
+    r"^#.*\bserver id\b",             # residual server-id mentions
+    r"^#.*commit_timestamp",          # original/immediate commit stamps
+    r"^Xid\b",                        # per-server xid counter
+    r"^use `",                        # db-context echo; mysqlbinlog emits it by
+    # in-file context, so a mid-stream copy prints `use` where the full file
+    # suppresses it. The schema stays visible on qualified statements.
+    r"^SET @@session",                # session env block (relays rewrite it)
+    r"^/\*!\\C ",                     # charset env marker
+    r"^/\*!(5\d{4}|80001|80011|80014)\b",  # decoder/relay trailers: 50003
+    # COMPLETION_TYPE, 50530 PSEUDO_SLAVE_MODE, 50718 isolation, plus
+    # commit-ts and server-version markers
+    r"^# End of log file",            # decoder trailer at physical EOF
+    r"^DELIMITER",                    # client framing
+    r"added by mysqlbinlog",          # decoder-added framing (ROLLBACK etc.)
+))
+
+
+def canonical_line(line):
+    """None when the line is framing noise a faithful copy may rewrite."""
+    return None if any(rx.search(line) for rx in CANON_RES) else line
+
+
+def txn_digests(lines):
+    """{uuid: {gno: digest}} of canonical transaction payloads in a decoded
+    mysqlbinlog -v stream. The digest covers GTID_NEXT through the next
+    GTID boundary, minus framing noise."""
+    out = defaultdict(dict)
+    uuid = gno = None
+    h = None
+    for line in lines:
+        m = GTID_NEXT_RE.search(line)
+        if m:
+            if h is not None:
+                out[uuid][gno] = h.digest()[:16]
+            uuid, gno = m.group(1).lower(), int(m.group(2))
+            h = hashlib.sha256()
+        if h is None:
+            continue
+        keep = canonical_line(line)
+        if keep is not None:
+            h.update(keep.encode("utf-8", "replace") + b"\x00")
+    if h is not None:
+        out[uuid][gno] = h.digest()[:16]
+    return out
+
+
+def file_event_digests(path):
+    """txn_digests for one binlog file, decoded to row-image text."""
+    args = ["docker", "run", "--rm", "--pull=never", "--network=none", "--label", VERDICT_LABEL] + mount_list() + [
+            "--entrypoint", "mysqlbinlog", BINLOG_IMAGE,
+            "-v", "--base64-output=DECODE-ROWS", rpath(path)]
+    try:
+        with tempfile.TemporaryFile() as stderr:
+            with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=stderr, text=True) as process:
+                out = txn_digests(process.stdout)
+                code = process.wait()
+            if code:
+                stderr.seek(0)
+                detail = stderr.read(1024).decode("utf-8", errors="replace").strip()
+                raise ValueError(f"{os.path.basename(path)}: mysqlbinlog exited {code}: {detail}")
+    except OSError as err:
+        raise ValueError(f"{os.path.basename(path)}: cannot run mysqlbinlog: {err}") from err
+    return out
+
+
+def digest_file_set(paths):
+    """Merge per-file txn digests; same GTID appearing in several files (a
+    relayed copy, an open+sealed pair) must digest identically."""
+    merged = defaultdict(dict)
+    errors = []
+    divergent = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=COMPARE_WORKERS) as pool:
+        futs = {pool.submit(file_event_digests, p): p for p in paths}
+        for fut in concurrent.futures.as_completed(futs):
+            path = futs[fut]
+            try:
+                per = fut.result()
+            except ValueError as err:
+                errors.append(str(err))
+                continue
+            for u, gmap in per.items():
+                tgt = merged[u]
+                for g, d in gmap.items():
+                    old = tgt.setdefault(g, d)
+                    if old != d:
+                        divergent.append(f"{u}:{g} {os.path.basename(path)}")
+    return merged, errors, divergent
+
+
+def archive_files():
+    """{subdir: [paths]} of source binlogs under SOAK_SOURCE_ARCHIVE_DIR.
+    Each first-level directory is one source's stream — mutual replication
+    with replica_exec_mode=IDEMPOTENT lets one GTID carry different payloads
+    in the two streams (a replayed INSERT rewrites to UPDATE on a duplicate),
+    so streams are digested and compared separately, never merged."""
+    out = {}
+    for name in sorted(os.listdir(ARCHIVE_DIR)):
+        d = os.path.join(ARCHIVE_DIR, name)
+        if not os.path.isdir(d):
+            continue
+        paths = sorted(
+            os.path.join(root, n)
+            for root, _, names in os.walk(d)
+            for n in names if re.fullmatch(r"(?:.*[-~])?mysql-bin\.\d+", n))
+        if paths:
+            out[name] = paths
+    return out
+
+
+def owner_stream(path):
+    """The archive subdir naming the source stream a captured file was read
+    from: 'src-a'/'src-b' mapped from the object-key/dir owner uuid."""
+    owner = file_source(path)
+    for name, u in zip(("src-a", "src-b"), source_uuids()):
+        if u and owner == u:
+            return name
+    return None
+
+
+def verify_source_compare(ordered, explained):
+    """Compare each captured stream against the archive of the SAME source
+    stream, transaction by transaction. A captured GTID must digest-match
+    its source's archived copy; archive GTIDs absent from every captured
+    stream are a loss modulo the explained set; a GTID whose source-side
+    copy was purged before archiving is unverifiable, not a failure.
+    Same-GTID digest disagreement WITHIN one stream's files is evidence
+    inconsistency and fails."""
+    if PROFILE == "smoke":
+        return
+    if not ARCHIVE_DIR or not os.path.isdir(ARCHIVE_DIR):
+        check("source_event_compare", False,
+              "SOAK_SOURCE_ARCHIVE_DIR absent — no pre-purge source archive to compare")
+        return
+    arch_sets = archive_files()
+    if not arch_sets:
+        check("source_event_compare", False, f"no mysql-bin.* under {ARCHIVE_DIR}")
+        return
+    INPLACE.append(os.path.abspath(ARCHIVE_DIR))
+    errors = []
+    divergent = []
+    arch = {}
+    for name, paths in arch_sets.items():
+        arch[name], errs, divs = digest_file_set(paths)
+        errors += [f"archive:{e}" for e in errs]
+        divergent += [f"archive:{d}" for d in divs]
+    groups = defaultdict(list)
+    for f, _, _ in ordered:
+        stream = owner_stream(f)
+        if stream is None:
+            errors.append(f"unattributed captured file: {file_name(f)}")
+        else:
+            groups[stream].append(f)
+    cap = {}
+    for name, paths in groups.items():
+        cap[name], errs, divs = digest_file_set(paths)
+        errors += [f"capture:{e}" for e in errs]
+        divergent += [f"capture:{d}" for d in divs]
+    cap_any = defaultdict(dict)
+    for cmap in cap.values():
+        for u, gmap in cmap.items():
+            cap_any[u].update(gmap)
+    missing = []
+    for u, gmap in {u: m for cmap in arch.values() for u, m in cmap.items()}.items():
+        unexplained = (explained or {}).get(u, Intervals())
+        for g in gmap:
+            if g not in cap_any.get(u, {}) and g not in unexplained:
+                missing.append(f"{u}:{g}")
+    mismatch = []
+    matched = 0
+    cap_total = 0
+    for name, cmap in cap.items():
+        amap = arch.get(name, {})
+        for u, gmap in cmap.items():
+            for g, d in gmap.items():
+                cap_total += 1
+                ad = amap.get(u, {}).get(g)
+                if ad is None:
+                    continue
+                matched += 1
+                if ad != d:
+                    mismatch.append(f"{name}:{u}:{g}")
+    coverage = matched / cap_total if cap_total else 0.0
+    ok = (not errors and not divergent and not mismatch and not missing
+          and coverage >= ARCHIVE_COVERAGE)
+    detail = (f"matched={matched}/{cap_total} coverage={coverage:.3f} "
+              f"unverifiable={cap_total - matched} "
+              f"missing={missing[:3]}{'…' if len(missing) > 3 else ''} "
+              f"mismatch={mismatch[:3]}{'…' if len(mismatch) > 3 else ''} "
+              f"divergent={divergent[:3]}{'…' if len(divergent) > 3 else ''} "
+              f"errors={errors[:2]}{'…' if len(errors) > 2 else ''}")
+    check("source_event_compare", ok, detail)
+
+
 def explained_missing(per_file, committed, prevs=None):
     """GTIDs that legitimately cannot appear in the captured chain:
     1. pre-join: inside the earliest captured file's Previous-GTIDs per
@@ -862,19 +1082,38 @@ def file_source(path):
 
 
 def snapshot_source(label):
-    """The source whose table the snapshot checksummed: the checkpoint file
-    the task was pulling at that instant carries the source uuid as a name
-    prefix. Unattributed snapshots cannot be verified."""
+    """The source whose table the snapshot checksummed. Preferred evidence is
+    the recorded source.txt written at snapshot time; older evidence falls
+    back to the checkpoint file name's uuid prefix, then to a checkpoint
+    gtid_set that covers exactly one source uuid (a task reading a single
+    source can only carry that source's transactions). Under mutual
+    replication a multi-uuid checkpoint is genuinely ambiguous — the two
+    executed sets mirror each other — so it stays unattributed."""
+    snap_dir = os.path.join(WORK, "snapshots", label)
     try:
-        with open(os.path.join(WORK, "snapshots", label, "checkpoint.json")) as fh:
-            name = json.load(fh).get("file", "")
+        with open(os.path.join(snap_dir, "source.txt")) as fh:
+            sc = fh.read().strip()
+        if sc == "src-a":
+            return source_uuids()[0] or None
+        if sc == "src-b":
+            return source_uuids()[1] or None
+    except OSError:
+        pass
+    try:
+        with open(os.path.join(snap_dir, "checkpoint.json")) as fh:
+            ck = json.load(fh)
     except (OSError, ValueError):
         return None
-    name = re.sub(r"\.(open|sealed)\.e\d+$", "", name)
+    name = re.sub(r"\.(open|sealed)\.e\d+$", "", ck.get("file", "") or "")
     for u in source_uuids():
         if u and (name.startswith(u + ".") or name.startswith(u + "~")):
             return u
-    return None
+    try:
+        ck_gtids = gtid_set(ck.get("gtid_set", "") or "")
+        owners = [u for u in source_uuids() if u and ck_gtids.get(u)]
+        return owners[0] if len(owners) == 1 else None
+    except ValueError:
+        return None
 
 
 def replay_setup(source=""):
@@ -1064,6 +1303,17 @@ def verify_replays(ordered, explained):
             continue
         raw = re.sub(r"\\n|\s+", "", gtid_text)  # mysql client prints GTID_EXECUTED's newline as literal \n
         targets.append((label, target, raw))
+    # Spot-check demotion (ck0030): ts-ordered cross-source PITR replay is
+    # causally unsafe, so source_event_compare is the authoritative gate.
+    # SOAK_REPLAY_POINTS replays an evenly-spaced sample of points instead of
+    # all of them; unsampled points are covered by the event comparison.
+    labels = [row[1] for row in snaps]
+    if REPLAY_POINTS and REPLAY_POINTS < len(snaps):
+        step = max(1, REPLAY_POINTS - 1)
+        sampled = {labels[round(i * (len(snaps) - 1) / step)]
+                   for i in range(REPLAY_POINTS)}
+    else:
+        sampled = set(labels)
     # Snapshot GTID sets are chronological and monotone, so one restore serves
     # all points cumulatively: replay with each point's own --include-gtids and
     # the server skips executed transactions, leaving exactly that point's
@@ -1088,13 +1338,13 @@ def verify_replays(ordered, explained):
             continue
         union = defaultdict(Intervals)
         for label, target, _raw in (t for t in targets if t):
-            if snapshot_source(label) == source:
+            if label in sampled and snapshot_source(label) == source:
                 for u, iv in target.items():
                     union[u] |= iv
         files_u = [fe for fe in ordered if file_contributes(fe[1], union)]
         got = None
         for label, entry in zip([row[1] for row in snaps], targets):
-            if entry is None or snapshot_source(label) != source:
+            if entry is None or label not in sampled or snapshot_source(label) != source:
                 continue
             label, target, _raw = entry
             res, err = replay_point(files_u, target, label, explained,
@@ -1102,8 +1352,11 @@ def verify_replays(ordered, explained):
             if res:
                 got = res.get("got", got)
             results[label] = (res, err)
+    # A sampled point must verify: one with an unreadable GTID record or a
+    # null checksum stays in the denominator so it can never green the check.
+    expected = len(sampled)
     for row, (label, entry) in zip(snaps, zip([row[1] for row in snaps], targets)):
-        if entry is None:
+        if entry is None or label not in sampled:
             continue
         chk = row[4]
         res, err = results.get(label, (None, f"{label}:unattributed-source"))
@@ -1127,7 +1380,9 @@ def verify_replays(ordered, explained):
             details.append(f"{label}:replay-failed {err}")
         else:
             details.append(f"{label}:MISMATCH exp={chk} got={res and res['checksum']}")
-    check("replay_checksums", ok_n == len(snaps), f"{ok_n}/{len(snaps)} points verified " + ";".join(details[:5]))
+    suffix = f" ({len(snaps) - expected} unsampled)" if expected < len(snaps) else ""
+    check("replay_checksums", ok_n == expected,
+          f"{ok_n}/{expected} points verified{suffix} " + ";".join(details[:5]))
 
 
 # ---------- injection -> finding cross-evidence (meta read directly) ----------
@@ -1719,6 +1974,7 @@ def main():
         base = os.path.join(WORK, "baseline/gtid.txt")
         check("baseline_present", os.path.exists(base) and os.path.getsize(base) > 10, "")
         ordered, explained = verify_gtid_chain()
+        verify_source_compare(ordered, explained)
         verify_replays(ordered, explained)
         verify_injections()
         verify_health()

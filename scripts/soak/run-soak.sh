@@ -561,6 +561,44 @@ SAMPLE_PID=$!
 ) &
 ROT_PID=$!
 
+# Source binlog archive: copy each source's completed files before MySQL can
+# purge them (expire policy or the switchover-purged fault). The verdict's
+# source_event_compare reads SOAK_WORK/source-archive — captured content is
+# proven faithful against the source's own bytes, not a PITR replay model
+# (ck0030). The index's last entry is the active file and is skipped; the
+# post-run sweep copies it once the load has stopped. A file purged between
+# polls is reported unverifiable by the coverage fraction, never guessed.
+ARCHIVE_SEC="${SOAK_ARCHIVE_SEC:-5}"
+export SOAK_SOURCE_ARCHIVE_DIR="$SOAK_WORK/source-archive"
+( set +e
+  mkdir -p "$SOAK_WORK/source-archive/src-a" "$SOAK_WORK/source-archive/src-b"
+  while (( $(ts) < END_TS )); do
+    for s in a b; do
+      idx="$SOAK_CONTAINER_PREFIX-src-$s"
+      docker exec "$idx" sh -c 'head -n -1 /var/lib/mysql/mysql-bin.index 2>/dev/null' |
+        while read -r f; do
+          b="$(basename "$f")"; d="$SOAK_WORK/source-archive/src-$s/$b"
+          [[ -s "$d" ]] && continue
+          docker exec "$idx" cat "/var/lib/mysql/$b" >"$d.tmp" 2>/dev/null \
+            && mv -f "$d.tmp" "$d" || rm -f "$d.tmp"
+        done
+    done
+    sleep "$ARCHIVE_SEC"
+  done
+  # final sweep: load has stopped, the still-active file is now stable.
+  for s in a b; do
+    idx="$SOAK_CONTAINER_PREFIX-src-$s"
+    docker exec "$idx" sh -c 'cat /var/lib/mysql/mysql-bin.index 2>/dev/null' |
+      while read -r f; do
+        b="$(basename "$f")"; d="$SOAK_WORK/source-archive/src-$s/$b"
+        [[ -s "$d" ]] && continue
+        docker exec "$idx" cat "/var/lib/mysql/$b" >"$d.tmp" 2>/dev/null \
+          && mv -f "$d.tmp" "$d" || rm -f "$d.tmp"
+      done
+  done
+) &
+ARCHIVE_PID=$!
+
 # optional: periodically flush the guest page/inode caches so virtiofs releases
 # the host-side fds it pins on guest-deleted files; without this, worker disks
 # backed by sparse dmgs fill with phantom usage over a long run. Off by
@@ -652,6 +690,7 @@ snapshot() { # label
     SHOW MASTER STATUS;
     CHECKSUM TABLE soak.t;
     UNLOCK TABLES;" >"$out/locked.txt" 2>"$out/locked.err" || { log "snapshot $n lock failed"; return 1; }
+  printf '%s\n' "$sc" >"$out/source.txt"
   local master_file master_pos gset chk
   gset="$(sed -n 1p "$out/locked.txt")"
   master_file="$(awk 'NR==2{print $1}' "$out/locked.txt")"

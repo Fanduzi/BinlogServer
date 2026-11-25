@@ -85,7 +85,7 @@ esac
 """)
             docker.chmod(0o755)
             curl = fakebin / "curl"
-            curl.write_text('#!/bin/sh\necho \'{"owner_worker_id":"soak-w1"}\'\n')
+            curl.write_text('#!/bin/sh\necho \'{"owner_worker_id":"soak-w1","state":"RUNNING"}\'\n')
             curl.chmod(0o755)
             env = os.environ.copy()
             env.update({
@@ -104,6 +104,12 @@ esac
                 env["SOAK_DISKFULL_MAX_KIB"] = max_kib
             else:
                 env["SOAK_DISKFULL_MAX_KIB"] = "170000000"
+            # Production polls reclaim patiently (~45 tries) because host
+            # writeback lags APFS unlink by tens of seconds; the fake df
+            # never progresses on its own, so keep the same fail-closed path
+            # but at test speed.
+            env["DISKFULL_RECLAIM_TRIES"] = "2"
+            env["DISKFULL_FILL_TRIES"] = "2"
             log = root / "docker.log"
             command = ["bash", str(Path(__file__).with_name("inject.sh")), "diskfull",
                        "30" if interrupt else "0"]
@@ -314,11 +320,15 @@ esac
                 if mode == "identity-changed":
                     self.assertNotIn("stop -t 5 ", commands)
 
-    def test_unlinked_file_without_reclaimed_space_is_not_success(self):
+    def test_unlinked_file_without_reclaimed_space_still_records_leg(self):
+        # Release-verify failure is post-window hygiene (a41 r1/r2: the fault
+        # was applied and verified, only the host writeback reclaim lagged) —
+        # it warns but must not eat the leg's record.
         result, commands = self.run_injection("no-reclaim", "1")
-        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("rm -f -- /data/.soak-fill.ABC123", commands)
-        self.assertEqual(result.records, "")
+        self.assertIn("space was not reclaimed", result.stderr)
+        self.assertNotEqual(result.records, "")
 
     def test_helper_success_without_full_disk_is_not_success(self):
         result, commands = self.run_injection("no-fill", "1")
