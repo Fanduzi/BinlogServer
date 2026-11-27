@@ -514,7 +514,8 @@ LOAD_PID=$!
       done
       for w in "$SOAK_CONTAINER_PREFIX-w1" "$SOAK_CONTAINER_PREFIX-w2"; do
         (
-          du="$(docker exec "$w" sh -c 'df -B1 /data 2>/dev/null | awk "NR==2{print \$3}"' 2>/dev/null || echo 0)"
+          du="$(docker exec "$w" sh -c 'df -B1 /data 2>/dev/null | awk "NR==2{print \$3}"' 2>/dev/null || true)"
+          [[ "$du" =~ ^[0-9]+$ ]] || exit 0
           printf '%s\tdisk\t%s\t%s\n' "$now" "$w" "$du" >>"$SOAK_WORK/metrics.tsv"
         ) &
       done
