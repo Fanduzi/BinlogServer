@@ -14,17 +14,9 @@ Console 构建生成的静态资源子目录。
 ## Exports
 
 - 作为 `/ui/assets/` 被浏览器按需加载，与 `internal/ui/static/index.html` 成对发布。
-- `make ui-build` 用字节拼接写入 L3 头，不改 minified 正文，正文没变的 chunk 保留原文件；随后 `scripts/check-ui-bundle.sh` 检查整个 import 图的 ESM 语法和 Console 标记。
+- `make ui-build` 复制 Vite 的构建产物，随后 `scripts/check-ui-bundle.sh` 检查整个 import 图的 ESM 语法和 Console 标记。
 
 ## Dependencies
 
 - Upstream: console 构建输出。
 - Downstream: 浏览器资源请求。
-
-## Update Rule
-
-- 资源组织方式变化时，更新本文件。
-
-## Package Comment Rule
-
-- Go 文件的软件包注释采用 `Package [package name] ...` 形式。

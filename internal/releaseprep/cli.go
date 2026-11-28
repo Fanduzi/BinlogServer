@@ -1,8 +1,4 @@
 // Package releaseprep: the release-check command line, so the gate and its tests live in one package.
-// input: release-check arguments ([-published=auto|gh|off] vX.Y.Z [git-ref]), a repo directory, and the repo's published GitHub releases (gh)
-// output: one line per check; exit 1 when a release surface is missing or stale, 2 on a usage error
-// pos: cmd/release-check's main calls Main; run by `make release-check` (scripts/check-release-prep.sh) and release.yml's release-prep job (-published=gh)
-// note: if this file changes, update this header and README.md.
 package releaseprep
 
 import (

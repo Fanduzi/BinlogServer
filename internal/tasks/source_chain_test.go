@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: source-chain lines and SOURCE_SWITCHOVER event text
-// output: assertions for continued and stopped chains, file ownership, and the scheduler read
-// pos: unit coverage for the VIP source-chain view
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

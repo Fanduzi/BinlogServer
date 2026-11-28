@@ -1,8 +1,3 @@
-// Package api provides module-level functionality for api.
-// input: HTTP GET /api/cluster/overview, /api/workers, /metrics, /api/dashboard, and /api/sources/lookup
-// output: cluster observation and source lookup from the store ownership copy; single-process meta keeps overview worker_count aligned with /api/workers; /metrics uses one snapshot per scrape
-// pos: control-plane HTTP seam tests for cluster-wide ownership observation
-// note: if this file changes, update this header and module README.md.
 package api
 
 import (

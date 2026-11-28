@@ -1,8 +1,3 @@
-// Package binlog provides module-level functionality for binlog.
-// input: one task segment directory and its optional sealed resume index (or, for bytes that are not in one, a single segment reader)
-// output: the segment ledger: the segments in binlog order, each segment's GTID ranges and previous-GTIDs header, the stored GTID set and the sealed segments' set, holes inside it, the first damaged segment with its recovery sets, and the resumable open tail with the GTID set a resume continues from (seed, sealed segments and tail, #391)
-// pos: the one answer to "what does this task directory durably hold"; the runner's resume, /window, /replay, storage alerts, stored-hole detection, legacy failback repair and observability all ask it (ADR 0006)
-// note: if this file changes, update this header and module README.md.
 package binlog
 
 import (

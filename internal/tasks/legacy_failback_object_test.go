@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: legacy failback directories whose first-stint segment is kept only in object storage (fits, missing, or holding the wrong transactions), a failback directory with a segment removed between stored transactions, a retention-trimmed one, an unparseable switch gtid_set, and window views with an interior GTID gap
-// output: assertions that Start fetches a fitting object back before the repair and refuses otherwise without touching disk or catalog, that upload retry holds the legacy rows until the repair, that STORAGE_REPAIRED lists orphaned object keys, that a stored GTID hole sets storage_alert and stops /replay and /window before it while retention is not a hole, that an unparseable gtid_set still names a cut segment, and that /window never reports continuous with an interior gap
-// pos: unit coverage for the QA bbc2c88b findings (first stint only in object storage, refuse path side effects)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

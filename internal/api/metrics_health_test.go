@@ -1,8 +1,3 @@
-// Package api provides module-level functionality for api.
-// input: a health sample list and a live evaluator sweep behind /metrics
-// output: the exposition text for task_healthy and the SLO gauges
-// pos: F2 metrics contract
-// note: if this file changes, update this header and module README.md.
 package api
 
 import (

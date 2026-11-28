@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: the run plan, a syncer factory, the open segment's flushed cursor, the executed GTID set, and the source session
-// output: the run's dump connection: the first open (with the noted-connection KILL before it and the identity check and 1236 text after a failure), one event at a time with the 1236 GTID fallback before the first event, up to maxDumpReconnectAttempts reconnects from the flushed file/pos (executed set as the 1236 fallback), and the GTID reopen after a source switch; plus the classification of how a stream error ends the run
-// pos: phases 2 and 5 of MySQLRunner.run (ADR 0008): connect/handshake, reconnect, and error/retry classification
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

@@ -1,8 +1,3 @@
-// input: frontend mock scenario definitions for dashboard, cluster, task detail, and auth states
-// output: reusable mock datasets, including server-pagination/current-page filter scenarios, the single-process owner, a leftover directory beside a catalog task, a stopped-task resume identity, a source-switch chain for a continued task and a stopped task, a sealed-plus-open replay inventory, and task owner/epoch copies, shared by Vite dev mode and Playwright E2E adapters
-// pos: shared frontend mock scenario source of truth under the API abstraction layer
-// note: if this file changes, update this header and frontend/src/mocks/README.md.
-
 const now = "2026-03-25T08:00:00Z";
 
 function buildTask(id, overrides = {}) {

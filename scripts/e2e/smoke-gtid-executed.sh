@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# input: mysql80 with GTID on, the suite API, the task data directory, and the Percona 8.0 mysqlbinlog client
-# output: a MySQL 8.0 restored from a midpoint dump, then rolled forward with the returned command to exactly the rows before the stop, for both stop_gtid and stop_datetime, plus the empty note and the plain-text 400 sentences
-# pos: docker coverage for replaying from a restored backup's executed GTID set
-# note: if this file changes, update this header and scripts/e2e/README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

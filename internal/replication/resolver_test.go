@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: task start strategy, fake MasterStatusFetcher, dump file/pos fixtures
-// output: resolver coverage for start modes and conservative dump-vs-master file/pos comparison
-// pos: start-point resolver and idle at-tip comparison test boundary
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

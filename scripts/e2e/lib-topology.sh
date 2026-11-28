@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# input: optional E2E database endpoint and credential environment overrides
-# output: validated/exported E2E database topology and direct/failover metadata DSNs
-# pos: canonical database-topology contract shared by E2E orchestration and scenarios
-# note: if this file changes, update this header and module README.md.
-
 e2e_require_value() {
   local name="$1"
   if [[ -z "${!name:-}" ]]; then

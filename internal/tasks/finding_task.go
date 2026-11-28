@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: task row write results from persistTaskLocked
-// output: TASK_PERSIST_FAILED findings (S2/S3) and a retry of the in-memory row on the sink tick until a write succeeds, fenced by the row's (owner, epoch) and dropped after a lease handoff (dropUnpublishedLocked); a yielded STOPPED row with desired RUN and an empty owner is not republished (#454); staleStoppedRow tells a lost owner's late STOPPED (desired RUN, other owner/epoch, no newer ask) from a Stop (#425)
-// pos: makes a lost state transition a visible, retried condition instead of a log line
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

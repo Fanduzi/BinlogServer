@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a store that reports an open refusal, and a cluster gate that reports a storage mode or an older protocol
-// output: proof that a claim does not Acquire while a stored refusal is open, the registered storage mode differs, or a live registration is still below protocol 11
-// pos: the guards in front of Acquire for ADR 0011 F11 and the stored half of F12
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

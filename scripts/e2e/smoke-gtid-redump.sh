@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# input: mysql80 with GTID on, the suite API, the task data directory, the Percona 8.0 mysqlbinlog client, and E2E_SERVER_PID, E2E_SERVER_LOG, and BINLOG_SERVER_META_DSN to restart the suite server
-# output: GTID and LATEST tasks that survive several Binlog Dump kills, a kill storm during large multi-event transactions, one rotation, a kill -9 of the server mid-load and a restart on the same data dir, and an out-of-order GTID_NEXT hole plus a second UUID, without ever reaching FAILED or STREAM_REGRESSION, with every new transaction stored once, a window that matches the files, and a replay of each task from an empty database whose checksum matches the source
-# pos: CI coverage for a dump reconnect, process restart, or upgrade that must resume from what the open segment already holds, and for legal GTID holes and order
-# note: if this file changes, update this header and scripts/e2e/README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

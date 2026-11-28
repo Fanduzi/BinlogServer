@@ -1,10 +1,5 @@
 //go:build unix
 
-// Package app provides module-level functionality for app.
-// input: the standalone data_dir
-// output: lockDataDir: an exclusive non-blocking flock on {data_dir}/.tasks.lock held for the process lifetime, with the holder pid written in the file; a held lock is an error naming the file and that pid
-// pos: ADR 0010 §Single writer (#393 QA P2-2): one standalone process per data_dir
-// note: if this file changes, update this header and module README.md.
 package app
 
 import (

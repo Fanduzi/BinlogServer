@@ -1,8 +1,3 @@
-// Package health provides module-level functionality for health.
-// input: a managed signal kind (META_UNREACHABLE) open in the store, and signal states with and without SuccessFactAt
-// output: proof that the CLOSE of a signal that succeeded carries SuccessFactAt as its FactAt (the first answer, not the closing pass), and the pass time when no SuccessFactAt was given
-// pos: ADR 0009 phase 2, docs/design/0009-phase2-health-evaluator.md §25.8 R3 (#427 QA r1)
-// note: if this file changes, update this header and module README.md.
 package health
 
 import (

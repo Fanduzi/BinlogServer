@@ -18,11 +18,3 @@
 
 - Upstream: `frontend` 构建流程（文案来自 `console/src/locales`）。
 - Downstream: 浏览器静态资源加载。
-
-## Update Rule
-
-- 构建产物布局或挂载约定变化时，更新本文件。
-
-## Package Comment Rule
-
-- Go 文件的软件包注释采用 `Package [package name] ...` 形式。

@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: MemoryLease + fenced fake store where A holds epoch 2 while the task row still names B@1; TaskFacts inputs where the row disagrees with the lease
-// output: P2-6a: failSafeStopLocked's STOPPED/STOPPING write is refused and the row keeps the newer owner's state (#355 run 3 / #360); TaskFacts is nil and task.state incomplete on row/lease mismatch so health is not HEALTHY
-// pos: ADR 0009 P2-6a acceptance tests (no dockerd)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

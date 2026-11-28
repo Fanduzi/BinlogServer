@@ -1,8 +1,3 @@
-// Package meta provides module-level functionality for meta.
-// input: BINLOG_TEST_MYSQL_ROOT_DSNS and QA_PRE_HOLD_MS (default 1500); one scratch database per server
-// output: proof that a health-row pre-hold followed by a stalled lease holder ends as ErrLockWait, either server error 1205 or classified by elapsed time, and that a plain context deadline is not accepted; 40 health writes on a 32-connection pool all come back as ErrLockWait
-// pos: ADR 0011 PR-2 deadline margin, the QA repro for one client deadline around the whole write
-// note: if this file changes, update this header and module README.md.
 package meta
 
 import (

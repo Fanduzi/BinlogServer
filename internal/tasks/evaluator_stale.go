@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: the stale-subject list (the task store alone in cluster mode; this process's task list when there is no store) and task_health.evaluated_at, aged against StoreClock.StoreNow when the store has one
-// output: Facts for one _cluster pass that derives HEALTH_STALE only (task.state complete, no signals, no chain, no store scope) and the process-local knownSince of tasks that have no health row; stale_after is ownership.EffectiveStaleAfter (default 125s)
-// pos: ADR 0009 P2-6.1 (docs/design/0009-phase2-health-evaluator.md §28); only the _health holder runs this
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

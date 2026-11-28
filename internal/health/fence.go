@@ -1,8 +1,3 @@
-// Package health provides module-level functionality for health.
-// input: the writer's view of the task lease, and a transition
-// output: Fence (which counter and node guard a health write, design §8), RecordChainOwner (ADR 0011 PR-3: task_health.chain_owner changes only when this cluster holder read the directory), and TransitionDigest (content identity for replay, §5.4)
-// pos: pure fence and replay identity shared by every health store
-// note: if this file changes, update this header and module README.md.
 package health
 
 import (

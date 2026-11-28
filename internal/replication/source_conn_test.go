@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: a TCP listener that accepts and never answers (black-holed source)
-// output: proof that every source connection is bounded and that nothing opens one outside connectSource
-// pos: #338 QA P1 regression tests for ADR 0009 S12
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

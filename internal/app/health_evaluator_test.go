@@ -1,8 +1,3 @@
-// Package app provides module-level functionality for app.
-// input: standalone and cluster-role configs fed to startHealthEvaluator and healthEvaluatorIdentity
-// output: the evaluator is always constructed and started; standalone persists the node id and writes .health.json; a control-plane-only node resolves a node id (cluster.worker_id, else persisted) yet never evaluates as a task holder
-// pos: P2-3 / design 0009 §24.13 wiring tests
-// note: if this file changes, update this header and module README.md.
 package app
 
 import (

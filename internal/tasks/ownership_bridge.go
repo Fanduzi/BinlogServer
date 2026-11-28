@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: the in-memory task row, ownership.Step, and the cluster storage mode
-// output: task phase, desired, failed_reason, and lease fields copied from one Step result; SOURCE_SWITCHOVER and a used SOURCE_UNREACHABLE budget are terminal FAILED and are not claimed again; a loaded row_generation of 0 still fences the yield; a memory lease has no task_leases row, so that step is kept and the task upsert writes it; a holder event synthesizes a lease only for the decision and does not invent an epoch on a row that had none; a late event that updates nothing is a no-op; with the lease in meta the task_node_refusal row is the cross-process record — Start and DumpReady delete it on any node, and a cached copy may not outlive it; an open row (or a cached one under a memory lease) blocks Acquire
-// pos: the only place the scheduler asks ADR 0011 what the next phase is
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

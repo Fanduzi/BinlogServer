@@ -1,8 +1,3 @@
-// Package api provides module-level functionality for api.
-// input: HTTP GET /api/tasks/{id}/replay and /replay/archive with start_gtid_set, including segments that exist only as uploaded objects
-// output: assertions for --exclude-gtids, the covered note, plain-text 400 sentences, and bucket bytes in the tar
-// pos: HTTP coverage for rolling forward from a restored backup's executed GTID set
-// note: if this file changes, update this header and module README.md.
 package api
 
 import (

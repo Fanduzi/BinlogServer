@@ -1,8 +1,3 @@
-// Package healthstore provides module-level functionality for healthstore.
-// input: transitions and health of standalone tasks
-// output: FileStore: {data_dir}/.health.json written atomically (temp file, fsync, rename); standalone fence only; pending transitions saved in the same file; WaiverStore for GTID_HOLE (§22.3)
-// pos: standalone (no meta DSN) Store
-// note: if this file changes, update this header and module README.md.
 package healthstore
 
 import (

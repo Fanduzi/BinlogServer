@@ -1,9 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a task directory whose open segment is sealed (renamed) between listing steps
-// output: proof the disk listing and the replay archive read the directory again instead of failing with lstat ENOENT (#322),
-// and that an OPEN member missing for another reason still fails as ErrSegmentNotOnProcess
-// pos: scheduler tests for the open-segment seal race
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

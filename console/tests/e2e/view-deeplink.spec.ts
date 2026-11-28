@@ -1,8 +1,3 @@
-// input: hash-route view state with shared mock routes in Playwright
-// output: regression coverage for shareable URL deep-linking to specific operations views
-// pos: frontend E2E route-state test for /#/tasks /#/sources /#/alerts navigation
-// note: if this file changes, update this header and console/tests/e2e/README.md
-
 import { test, expect } from '@playwright/test'
 import { registerMockRoutes } from './fixtures/mock-routes'
 

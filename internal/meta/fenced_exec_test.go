@@ -1,8 +1,3 @@
-// Package meta provides module-level functionality for meta.
-// input: sqlmock lease rows and backup_tasks upserts under FencedExec / UpsertTaskFenced
-// output: P2-6a coverage for ADR 0009 §8.4 / #360: a stale owner's STOPPED write is refused when task_leases names a newer holder; a matching lease or one released at the writer's epoch allows the write; a release at a newer epoch refuses it (#421); with no lease row the task row decides
-// pos: unit tests for meta.fencedExec (P2-6a); no dockerd
-// note: if this file changes, update this header and module README.md.
 package meta
 
 import (

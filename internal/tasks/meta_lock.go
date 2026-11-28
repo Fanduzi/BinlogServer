@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a metadata lock wait (1205 or the session-kill bound) and a later acquisition of that task_leases row
-// output: META_LOCK_STALLED on _cluster after two observations, closed by the same observer's two acquisitions inside lock_wait, or by the _health holder after the observer heartbeat is older than node_gone_after
-// pos: ADR 0011 PR-2 F12 and N6. The transition is ownership.Step. Reconcile does not own this kind
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

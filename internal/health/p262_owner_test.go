@@ -1,8 +1,3 @@
-// Package health provides module-level functionality for health.
-// input: an open chain-directory finding observed by a new owner, and Facts.NodeGone
-// output: PR-5 monotonicity proof — an incomplete observation never closes a chain finding (the old OWNER_CHANGED close is deleted), a still-desired key stays open without a close-then-open pair, UPLOAD_UNVERIFIED is untouched, and NodeGone still yields UNKNOWN(node gone) unless a non-chain CRITICAL is open
-// pos: unit coverage for ADR 0009 P2-6.2 reconcile and health (design §30)
-// note: if this file changes, update this header and module README.md.
 package health
 
 import (

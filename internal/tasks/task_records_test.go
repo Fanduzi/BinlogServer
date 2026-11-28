@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a standalone data_dir with the encrypted task record (ADR 0010), a recording runner, and leftover segments
-// output: #385 as tests: a restart restores every recorded task and Starts the desired-RUN ones with the source password and a start computed from disk (never the record); LATEST with nothing on disk fails RESUME_POSITION_UNKNOWN; a stopped task stays stopped; a worker FAILED survives a restart; delete leaves a tombstone (no TASK_UNADOPTED) and adopt clears it; wrong key, corrupt file and missing key are TASK_RECORDS_FAILED, restore nothing, refuse writes and leave the file as it was; a failed save refuses the action; rotation re-saves on the current key; ids are not reused; an evaluator attached before Restore leaves the previous process's TASK_RECORDS_FAILED open until EvaluateClusterNow; source.tls survives the encrypted record (ADR 0012)
-// pos: ADR 0010 (docs/adr/0010-standalone-task-records.md)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

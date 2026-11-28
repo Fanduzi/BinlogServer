@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: one row per path that leaves a task FAILED, STOPPED with desired RUN, or held without progress, in cluster (two Schedulers sharing a task table, MemoryLease and a lease-fenced health store; the _health holder proxies unowned tasks) and standalone (MemoryLease, worker "standalone"); a deliberate operator Stop, a healthy advancing run, and a relative data_dir taking over its own segment recorded at an absolute path as controls
-// output: proof that every failure row opens its CRITICAL finding (TASK_FAILED or TASK_NO_PROGRESS), that Scheduler.HealthSummary (GET /api/health) is degraded and names it on every node, and that the stored state and last_error survive another round (the other node's remote-stop poll, the control loop, a second sweep); the controls open nothing CRITICAL and stay ok
-// pos: ADR 0009 P2-6d failure-path matrix (docs/design/0009-phase2-health-evaluator.md §24.10); runs in the per-PR go test. RULE: a new code path that can leave a task FAILED, STOPPED or stalled gets a row here.
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

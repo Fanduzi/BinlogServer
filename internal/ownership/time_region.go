@@ -1,8 +1,4 @@
 // Package ownership is the pure task-ownership transition from ADR 0011.
-// input: the clock comparisons in Step and the predicates Step calls
-// output: the boundary list and the saturated deadline delta of the fair-search key
-// pos: one table of (field, constant, comparison); a new Step guard has to be listed here
-// note: if this file changes, update this header and module README.md.
 package ownership
 
 import (

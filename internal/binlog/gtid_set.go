@@ -1,8 +1,3 @@
-// Package binlog provides module-level functionality for binlog.
-// input: MySQL GTID set text (uuid:a-b:c, several UUIDs, optional tags) and single GTIDs read from segments
-// output: GTIDSet, the one GTID interval type of this repository: add, union, subtract, contain, interior gaps, and the canonical text
-// pos: GTID arithmetic behind the segment ledger (stored set, holes, recovery sets) and every caller that asks it
-// note: if this file changes, update this header and module README.md.
 package binlog
 
 import (

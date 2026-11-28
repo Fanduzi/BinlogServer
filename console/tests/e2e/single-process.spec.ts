@@ -1,8 +1,3 @@
-// input: shared frontend mock route registration with the single-process scenario
-// output: regression coverage that overview and the workers page both describe local pull
-// pos: Playwright E2E coverage for single-process console copy
-// note: if this file changes, update this header and console/tests/e2e/README.md
-
 import { test, expect } from "@playwright/test";
 import { registerMockRoutes } from "./fixtures/mock-routes";
 

@@ -1,8 +1,3 @@
-// input: empty dashboard mock scenario with split-view navigation
-// output: regression coverage for zero-state KPIs plus workers/sources/tasks empty views
-// pos: Playwright E2E coverage for empty-state rendering across overview and workspaces
-// note: if this file changes, update this header and console/tests/e2e/README.md
-
 import { test, expect } from "@playwright/test";
 import { registerMockRoutes } from "./fixtures/mock-routes";
 

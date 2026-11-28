@@ -1,8 +1,4 @@
 // Package ownership is the pure task-ownership transition from ADR 0011.
-// input: Step, Check, and FairStepBound
-// output: seeded configs, including CanRead recovery, whose fair-step count stays within FairStepBound. Overflow fails the test. Bottom SCCs are counted by kind
-// pos: the randomized check that forced clocks and terminal paths stay inside the bound
-// note: if this file changes, update this header and module README.md.
 package ownership
 
 import (

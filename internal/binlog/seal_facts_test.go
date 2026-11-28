@@ -1,8 +1,3 @@
-// Package binlog provides module-level functionality for binlog.
-// input: the ledger testdata segments, a magic-only file and a missing path
-// output: assertions that ReadSealFacts matches EventTimeSpan and sha256 of the bytes, has no span for a magic-only file, and fails for a missing file
-// pos: unit coverage for the catalog seal facts (ADR 0009 phase 1, P1-4)
-// note: if this file changes, update this header and module README.md.
 package binlog
 
 import (

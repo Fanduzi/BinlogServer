@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: health-store reads and writes that return healthstore.ErrSchemaAbsent, and the seal-fact probe's schema version
-// output: an in-memory CRITICAL HEALTH_STORE_UNAVAILABLE (task _cluster, subject this node's id) while migration 000009 cannot be used; one WARN on open and one on close; after the store answers, standalone OPEN then CLOSE transitions (fact times are the first absence and the first successful write) or, in cluster, one resolved legacy row and one FINDING_RESOLVED
-// pos: ADR 0009 phase 2, docs/design/0009-phase2-health-evaluator.md §27 (#436)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

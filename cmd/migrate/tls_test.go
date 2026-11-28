@@ -1,8 +1,4 @@
 // Package main proves migrate --config prefixes a private-CA dial error.
-// input: a local server that speaks a MySQL greeting and then TLS, and a --config whose CA or server_name does not match
-// output: the up command's error contains meta.tls and x509, once
-// pos: unit coverage for the same prefix server startup puts on a meta dial
-// note: if this file changes, update this header and module README.md.
 package main
 
 import (

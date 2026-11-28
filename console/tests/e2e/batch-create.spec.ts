@@ -1,8 +1,3 @@
-// input: shared batch API mock, batch-create form interactions, and browser request events
-// output: regression coverage for local batch limits, safe ordered partial results, one batch request, and auto-start isolation
-// pos: Playwright coverage for the frontend batch task creation contract
-// note: if this file changes, update this header and console/tests/e2e/README.md.
-
 import { test, expect } from '@playwright/test'
 import { handleMockRequest } from '../../../frontend/src/mocks/mock-handler.js'
 import { registerMockRoutes } from './fixtures/mock-routes'

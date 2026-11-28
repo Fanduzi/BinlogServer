@@ -1,8 +1,4 @@
 // Package mysqltls proves the greeting bit and the verify-failure classifier.
-// input: a v10 greeting payload and an error string
-// output: CLIENT_SSL is read from the lower capability bytes; an x509 text is a verify failure and a dial timeout is not
-// pos: unit coverage for ADR 0012 preferred and terminal TLS errors
-// note: if this file changes, update this header and module README.md.
 package mysqltls
 
 import (

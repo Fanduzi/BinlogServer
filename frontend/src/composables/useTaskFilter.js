@@ -1,7 +1,3 @@
-// input: dashboard task page plus required total/limit/offset, i18n t(), sourceLabel helper
-// output: uiFilter state, server pager/query builder, current-page filteredTasks, pagedTasks, quick filter actions
-// pos: task list filtering and server pagination coordination
-// note: if this file changes, update this header and frontend/src/composables/README.md.
 import { computed, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 

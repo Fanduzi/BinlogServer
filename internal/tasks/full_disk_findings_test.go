@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a full data_dir whose .health.json and .findings.json reads work but every write fails ENOSPC until space returns
-// output: TASK_RECORDS_FAILED/write is still served by GET /api/findings and degrades GET /api/health; the in-memory finding state stays authoritative, the failed persistence is its own finding, and both clear once the disk has room
-// pos: #395 QA P2
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

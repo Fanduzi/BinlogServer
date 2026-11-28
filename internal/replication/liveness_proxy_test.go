@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: a target TCP address
-// output: faultProxy, an in-test TCP proxy that forwards, black-holes (like SIGSTOP on a proxy: connections are accepted and kept, nothing is forwarded either way) or kills (every connection closed, new ones refused) the source
-// pos: test helper for the source liveness e2e tests (ADR 0009 P2-4, #383 QA)
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

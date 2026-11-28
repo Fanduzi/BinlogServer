@@ -11,10 +11,3 @@
 ## Dependencies
 - Upstream: shell/system process manager。
 - Downstream: `internal/config`, `internal/logging`, `internal/app`。
-
-## Update Rule
-- 入口参数、启动流程、信号处理变化时，更新本文件。
-
-## Package Comment Rule
-
-- Go 文件的软件包注释采用 `Package [package name] ...` 形式。

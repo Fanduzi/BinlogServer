@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# input: meta MySQL, a source MySQL, and a data directory
-# output: proof that a sealed UPLOADED segment stays in the catalog and in the printed restore command after a later open epoch of the same source file name
-# pos: integration coverage for one catalog row per durable epoch
-# note: if this file changes, update this header and scripts/e2e/README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

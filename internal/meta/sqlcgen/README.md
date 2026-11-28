@@ -1,6 +1,6 @@
 # internal/meta/sqlcgen
 
-sqlc 生成包。不要手改这里的 Go 文件。改 `internal/meta/sql/*.sql` 后执行 `make sqlc-generate`。生成器不写 L3 文件头，`internal/meta/stamp_sqlc_headers.sh` 会补上。
+sqlc 生成包。不要手改这里的 Go 文件。改 `internal/meta/sql/*.sql` 后执行 `make sqlc-generate`。
 
 ## Files
 

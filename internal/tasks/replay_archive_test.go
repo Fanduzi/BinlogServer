@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: on-disk segments, catalog rows, task state, and an optional object opener
-// output: proof OpenReplayArchive returns one complete ustar and leaves no archive when a selected segment cannot be read; archive temps for this test binary live under a private TMPDIR, the leak count includes both the seam directory and os.TempDir, and TestReplayTempCount_CountsOnlyTheSeamDir counts only the seam directory; -syscall-walk re-execs this binary to run one cold evaluator pass
-// pos: scheduler tests for the replay archive
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

@@ -1,8 +1,3 @@
-// Package health provides module-level functionality for health.
-// input: a Registry, the stored open findings of one task, and that task's Facts
-// output: Desire (findings that should be open), Reconcile (transitions; a signal's CLOSE carries SignalState.SuccessFactAt when the success named one, §25.8 R3; a finding stays open across an ownership change while its fact still derives, and an incomplete scope neither opens nor closes it (ADR 0011 PR-5); it closes with EVAL only when chain.local is complete and the key is no longer derived), HealthOf (verdict; Facts.NodeGone forces chain.local unknown and ignores chain-directory severity, §30), Candidates and Pending (the two-pass Confirm of design §20.3: a Confirm kind opens only when the previous pass derived it too)
-// pos: the one lifecycle function; pure and idempotent
-// note: if this file changes, update this header and module README.md.
 package health
 
 import (

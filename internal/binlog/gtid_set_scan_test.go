@@ -1,8 +1,3 @@
-// Package binlog provides module-level functionality for binlog.
-// input: a segment built from a MySQL GTID set encoding plus GTID events, including a checksum tail
-// output: assertions that previous-GTIDs text round-trips and each GTID event keeps its start offset
-// pos: regression coverage for the segment scan used by executed-GTID replay
-// note: if this file changes, update this header and module README.md.
 package binlog
 
 import (

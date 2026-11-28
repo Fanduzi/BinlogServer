@@ -1,8 +1,3 @@
-// Package assurance provides module-level functionality for assurance.
-// input: VERIFY_MINIO_ENDPOINT, VERIFY_MINIO_ACCESS_KEY, VERIFY_MINIO_SECRET_KEY, VERIFY_MINIO_BUCKET; a reachable MinIO
-// output: TestVerifyAgainstMinIO reports a deleted object, a one-byte object change and a one-byte local change against that MinIO; skipped when the endpoint is unset
-// pos: real-object check for the phase 3 verifier, driven by scripts/e2e/smoke-verify.sh
-// note: if this file changes, update this header and module README.md.
 package assurance
 
 import (

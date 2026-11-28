@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: the retained replay inventory, one ScanCover of each segment, the recovery-window breaks, and an optional full-backup GTID set
-// output: GET /coverage for one task or one source, and POST /restore-plan (prechecks, manifest, restore.sh). Cluster mode returns ErrCoverageUnsupported. A limit is not applied
-// pos: adapter for ADR 0009 phases 4 and 5; the decision is internal/assurance.Cover
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

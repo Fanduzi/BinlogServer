@@ -1,8 +1,3 @@
-// Package api provides module-level functionality for api.
-// input: HTTP GET /api/tasks/{id}/replay and /replay/archive with stop_gtid, including a segment that exists only as an uploaded object
-// output: assertions for the stop-position command, the matching tar, plain-text 400 sentences, and the existing 404 when the segment cannot be opened
-// pos: HTTP coverage for stopping replay before one MySQL GTID
-// note: if this file changes, update this header and module README.md.
 package api
 
 import (

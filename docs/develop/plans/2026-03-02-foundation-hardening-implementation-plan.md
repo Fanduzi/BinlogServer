@@ -256,8 +256,7 @@
 2. `go test -race ./internal/tasks ./internal/api ./internal/replication`
 3. `go vet ./...`
 4. `make e2e-quick`
-5. 三层文档协议最低要求（L3 文件头、受影响模块 L2 README；不含 `docs/guide`）
-6. 产出阶段总结：变更清单、风险、回滚命令、未决事项
+5. 产出阶段总结：变更清单、风险、回滚命令、未决事项
 
 ---
 

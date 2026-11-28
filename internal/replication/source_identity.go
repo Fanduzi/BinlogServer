@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: source connection results, network/stream disconnects, flavor, log_bin and identity variables
-// output: stable source identity strings, MariaDB flavor hint when @@server_uuid is missing, and typed permanent/retryable source errors
-// pos: flavor-aware source probe and operator-error classification boundary
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

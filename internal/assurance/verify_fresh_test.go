@@ -1,8 +1,3 @@
-// Package assurance provides module-level functionality for assurance.
-// input: the live ledger fixture, synthetic object-only segments, a backlog of not-uploaded local segments, hourly arrivals, objects whose bytes match a wrong catalog row, and stores that stall on HEAD
-// output: proof that the recent tier holds a row only until it is content-verified after its last change, that its share of a pass is capped so a backlog cannot starve the slot and overdue tiers (design §5.3 bound with the share counted), that a new upload is read at most twice in its first day, that a VERIFY_FAILED with no local file closes only when the object parses and matches the row, that a removed row leaves chain kinds to the chain, and that the HEAD phase stops at the deadline
-// pos: QA r3 regression tests for the phase 3 verifier (docs/design/0009-phase3-verifier.md §5.2, §5.3, §6.2)
-// note: if this file changes, update this header and module README.md.
 package assurance
 
 import (

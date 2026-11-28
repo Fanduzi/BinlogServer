@@ -1,8 +1,3 @@
-// Package taskrecords provides module-level functionality for taskrecords.
-// input: a 32-byte key (BINLOG_SERVER_TASK_KEY or a 0600 key file), an optional previous key, data_dir, and an opaque plaintext snapshot from the scheduler
-// output: {data_dir}/.tasks.enc as a versioned JSON envelope (format, version, key_id, nonce, AES-256-GCM ciphertext with the header in the AAD) written atomically (O_EXCL temp 0600, fsync, rename, directory fsync); Load that tells a missing file, a missing key, a wrong key and a corrupt or unknown-version file apart and decrypts a file on the previous key so the caller re-saves it on the current key; LoadKey and GenerateKeyFile
-// pos: ADR 0010 (#385): the standalone task record; the only reader and writer of .tasks.enc
-// note: if this file changes, update this header and module README.md.
 package taskrecords
 
 import (

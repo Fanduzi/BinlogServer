@@ -1,8 +1,3 @@
-// Package app provides module-level functionality for app.
-// input: an HTTP server built by buildHTTPServer, a raw connection that never sends a request, and one slow in-flight request
-// output: shutdownHTTP returns within 2s while the in-flight request still receives its full body; a connection that becomes StateNew after closeIdle has started does not keep Server.Shutdown busy for the HTTP budget; a connection dialed after shutting is stored is closed by ConnState before the idle snapshot, which a read inside that gap observes
-// pos: regression coverage for the HTTP shutdown that closes StateNew and StateIdle without cutting StateActive
-// note: if this file changes, update this header and module README.md.
 package app
 
 import (

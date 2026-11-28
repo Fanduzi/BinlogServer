@@ -1,16 +1,4 @@
 #!/usr/bin/env bash
-# input: canonical E2E database topology (compose mysql57 as source), two to
-#   three workers on per_node storage with separate data_dirs, one meta DSN;
-#   the row-15 cell also needs passwordless sudo to swap the owner's data_dir
-#   onto a 30MB tmpfs (skipped with a reason where sudo -n is unavailable)
-# output: ADR 0011 §4.2 fault-injection matrix as a release-tier e2e: each
-#   cell asserts on meta rows, /api/health, findings and the source's Binlog
-#   Dump thread count (never on logs). Cells without a deterministic fault
-#   hook are reported SKIP with a reason; cells owned by a dedicated
-#   scenario are reported COVERED-BY so the summary is honest rather than
-#   green-by-omission
-# pos: integration-test automation layer validating end-to-end cluster failover
-# note: if this file changes, update this header and scripts/e2e/README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

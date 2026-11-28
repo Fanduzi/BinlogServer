@@ -1,8 +1,3 @@
-// Package main provides module-level functionality for main.
-// input: migration files, META_DSN/env flags, a --config meta.tls block, golang-migrate driver dependencies
-// output: schema migration commands (up/down/version/force/goto) execution results; proof that --config applies meta.tls and that disabled leaves an existing tls=, that crossing version 11 is detected from the current and target schema, and that only a dirty version 11 is recovered without a manual force
-// pos: database schema migration CLI for operational change management
-// note: if this file changes, update this header and module README.md.
 package main
 
 import (

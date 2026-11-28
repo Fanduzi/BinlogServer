@@ -1,8 +1,3 @@
-// input: source-switch mock with one continued RUNNING task and one stopped FAILED task
-// output: proof the task drawer shows the server chain, the current server, and a continued banner that is distinct from a stopped SOURCE_SWITCHOVER
-// pos: Playwright coverage for the operator-visible VIP source switch
-// note: if this file changes, update this header and console/tests/e2e/README.md
-
 import { test, expect } from '@playwright/test'
 import { registerMockRoutes } from './fixtures/mock-routes'
 

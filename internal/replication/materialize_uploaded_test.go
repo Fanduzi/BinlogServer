@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: an object body larger than one copy buffer, and a download that ends short or errors
-// output: proof that takeover writes the object through a bounded read, keeps the catalog checksum flag unchanged, leaves no open segment or temp file when the download does not finish, removes a crashed .takeover-* on startup and before the next materialize, keeps an in-flight temp, and leaves every other name in that task directory
-// pos: regression for streaming an uploaded segment onto the worker during takeover
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

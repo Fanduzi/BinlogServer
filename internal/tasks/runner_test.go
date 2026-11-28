@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: task commands/events, retryable/permanent runner callbacks, store/lease/uploader dependencies
-// output: runner invocation, the retry allowlist (SOURCE_UNREACHABLE cap, uncapped OBJECT_PURGE_FAILED and transient metadata), readiness, stop, and first-occurrence failure assertions, and a running dump that keeps its password and retention until stop
-// pos: public Scheduler seam tests for runner-driven task lifecycle behavior
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

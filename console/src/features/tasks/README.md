@@ -22,7 +22,3 @@
 
 - Upstream: `/api/dashboard` 和 `src/locales` 的 `table.desiredRun`。
 - Downstream: 任务详情路由。
-
-## Update Rule
-
-- 列表列变化时更新本文件。

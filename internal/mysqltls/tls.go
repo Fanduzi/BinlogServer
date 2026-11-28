@@ -1,8 +1,4 @@
 // Package mysqltls builds one TLS mode for the meta DSN and the source.
-// input: a tls block (mode, ca, cert, key, server_name) and the host being dialed
-// output: a tls.Config for go-mysql, or a meta DSN whose tls= parameter selects the same mode; errors that name the path and never the PEM; GreetingOffersTLS reads CLIENT_SSL from a server greeting; IsVerifyFailure marks an x509 check failure; PrefixMeta names a bare driver error as the meta pool when the text does not already contain meta.tls:
-// pos: the only place source and meta TLS modes are interpreted (ADR 0012)
-// note: if this file changes, update this header and module README.md.
 package mysqltls
 
 import (

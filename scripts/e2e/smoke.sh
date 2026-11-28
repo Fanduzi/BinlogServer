@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# input: local tooling, e2e services, and the canonical E2E database topology
-# output: a running dump on MySQL 5.7, 8.0, 8.4 LTS, Percona 5.7 and Percona 8.0, each with a checkpoint that advances after a source write
-# pos: integration-test automation layer validating end-to-end system behavior
-# note: if this file changes, update this header and module README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

@@ -1,8 +1,3 @@
-// Package lintguard provides module-level functionality for lintguard.
-// input: Go source directories and the set of FindingKind constant names whose kind the health evaluator manages
-// output: Site values (kind managed-write) for every call named Report, Resolve, report or resolve, as a method (s.Report, logger.Report, r.report) or a plain function value, whose arguments name a managed Finding constant
-// pos: ADR 0009 phase 2 P2-4 (design §5.6, #342): a managed kind has one writer, the evaluator; hot paths call SignalFailure/SignalSuccess
-// note: if this file changes, update this header and module README.md.
 package lintguard
 
 import (

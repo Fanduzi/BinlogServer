@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: two in-process cluster schedulers with separate data directories, one MemoryLease, and a health store that checks healthstore.CheckFence
-// output: acceptance for ADR 0009 P2-6.2 (design §30): a new lease rejects a delegated write; a node that is not the last owner is fenced; the last owner still opens and closes a chain finding after release; a restart on another node retires the old directory's finding with EVAL; a gone last owner makes health UNKNOWN while the chain finding stays open; standalone is unchanged
-// pos: regression for non-shared chain delegation; the in-process stand-in for the §13 QA row (the three-node e2e stays workflow_dispatch)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

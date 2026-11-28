@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: task directories laid out the way v0.5.57 / 0a84917a left a real failback A→B→A (the third stint's open file under A's first-stint name, the catalog row pointed at it, a .source-chain of A,B, and a phantom B→A recorded on restart), the same directory with a file whose stint cannot be proven, and healthy directories
-// output: assertions that reads raise storage_alert and stop replay before the collision, that the repair renames the later stint to {A}~2, writes the catalog rows, the checkpoint file name and the chain without deleting a file, that a crash part way finishes on the next try, that an unprovable directory is refused, and that healthy directories are never flagged
-// pos: unit coverage for the QA 6c88ad5b P1 (legacy failback directories)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

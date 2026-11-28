@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# input: canonical E2E database topology, metadata DSN, and local Go tooling
-# output: metadata DSN masking and schema-migration helpers
-# pos: shared metadata migration adapter for E2E orchestration and standalone scenarios
-# note: if this file changes, update this header and module README.md.
-
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-topology.sh"
 
 e2e_mask_dsn() {

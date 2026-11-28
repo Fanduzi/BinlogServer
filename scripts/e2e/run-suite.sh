@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# input: local tooling, canonical E2E database topology, scenarios, and profile selection
-# output: deterministic e2e orchestration, scenario execution, verification logs, and E2E_SERVER_PID for the suite process (also passed with the server log and metadata DSN to the scenarios that restart it: smoke-unreachable-giveup and smoke-gtid-redump). quick includes smoke-least-privilege-migrate and smoke-version-restore (MySQL 5.7 and 8.4 LTS checksum restore). smoke-coverage compares /coverage and /restore-plan with mysqlbinlog
-
-# pos: integration-test automation layer validating end-to-end system behavior
-# note: if this file changes, update this header and module README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

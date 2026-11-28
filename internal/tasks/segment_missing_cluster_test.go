@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a cluster holder, a catalog of sealed LOCAL_ONLY segments, and the task directory on that holder's data_dir; a second node that has not read the directory; a second holder that has read a directory where the file is present; the recorded owner's directory made unreadable while SEGMENT_MISSING is open; an OPEN catalog row whose .open.eN file is deleted
-// output: proof that deleting a sealed segment on the verified owner opens CRITICAL SEGMENT_MISSING after Confirm and Scheduler.HealthSummary becomes degraded (GET /api/health maps any status other than ok to 503), that the finding detail, ListFindings and the health reason name chain_owner, that restoring the file to the same directory closes it with EVAL, that an unverified owner change neither closes it nor writes chain_owner, and that a holder who never read the directory does not write chain_owner, that a recorded owner whose directory read fails keeps SEGMENT_MISSING open and chain_owner unchanged (QA mutant Q02), that deleting the open segment does not open SEGMENT_MISSING (QA mutant Q08), and that an unreadable owner directory is logged once when it starts and once when it ends and is listed on HealthSummary.Detail without closing the finding or changing chain_owner (QA P3 5)
-// pos: ADR 0011 PR-3 acceptance for issue #462 (docs/adr/0011-cluster-ownership-and-failover.md rollout row 3 and §3.5); runs in go test
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

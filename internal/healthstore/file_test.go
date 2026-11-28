@@ -1,8 +1,3 @@
-// Package healthstore_test provides module-level functionality for healthstore_test.
-// input: a temp .health.json and health.Fence values
-// output: the file-store contract, restart and pending persistence, and the CheckFence table including delegated chain-owner cases (design §30)
-// pos: tests for the standalone file store and the shared fence rule
-// note: if this file changes, update this header and module README.md.
 package healthstore_test
 
 import (

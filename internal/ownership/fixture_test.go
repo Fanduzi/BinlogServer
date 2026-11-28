@@ -1,8 +1,4 @@
 // Package ownership is the pure task-ownership transition from ADR 0011.
-// input: Step, Check, and CheckStep
-// output: test fixtures shared by the model tests
-// pos: deterministic clock and the running-task setup the trajectories start from
-// note: if this file changes, update this header and module README.md.
 package ownership
 
 import (

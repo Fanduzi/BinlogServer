@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# input: local go toolchain, make target e2e-quick, and repository source tree
-# output: unified phase verification execution logs and per-step duration summary
-# pos: repository-level hardening verification entry for test/race/vet/e2e quick gates
-# note: if this file changes, update this header and module README.md.
-
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

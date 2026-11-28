@@ -21,6 +21,6 @@
 - Upstream: `GET /api/tasks/{id}/replay` 的 `paths` 和 `client`；定点恢复用响应里的 `command`。
 - Downstream: 任务详情抽屉的复制按钮。
 
-## Update Rule
+## Maintenance
 
-- 回放命令形状变化时，更新本文件，并保持与 Go 生成的 `command` 一致。
+- 回放命令形状变化时，保持与 Go 生成的 `command` 一致。

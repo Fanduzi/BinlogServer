@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: a dead worker's segment directory recorded in binlog_files.file_path, and a second worker data dir
-// output: proof that takeover continues in a readable catalog directory under this worker's data_dir, fails with SEGMENT_NOT_ON_WORKER naming the segment when the path is missing or readable but outside data_dir (#421 sc1), continues a readable epoch-0 bare OPEN file on this worker as .open.eN, does not fail SEGMENT_NOT_ON_WORKER when a local open segment ends with an artificial rotate whose end_log_pos is 0, and does not seal or upload an already-uploaded source file again when the dump rotates to the next file
-// pos: regression for lease takeover that must not rebuild a fresh directory from position 4 or write into a foreign data_dir
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

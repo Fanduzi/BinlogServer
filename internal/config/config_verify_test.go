@@ -1,8 +1,3 @@
-// Package config provides module-level functionality for config.
-// input: YAML verify blocks and the built-in defaults
-// output: proof that the phase 3 verifier keys load, that verify.recent_share_percent rejects 0 and values outside 1–100, and that a negative budget is rejected while 0 is kept
-// pos: config tests for the verifier keys (docs/design/0009-phase3-verifier.md §9)
-// note: if this file changes, update this header and module README.md.
 package config
 
 import (

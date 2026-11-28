@@ -1,8 +1,4 @@
 // Package ownership is the pure task-ownership transition from ADR 0011.
-// input: DefaultParams and explicit lease and registration durations
-// output: proof of SessionKillBound and SameNodeRestartBound
-// pos: the PR-2 session-kill cap and the F10 same-node restart sum
-// note: if this file changes, update this header and module README.md.
 package ownership
 
 import "testing"

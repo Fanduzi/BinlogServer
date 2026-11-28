@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: runner options from process startup, and one sealed UPLOADED object body
-// output: the dump file and position a takeover reaches when that object is the only copy of the checkpoint
-// pos: production-wiring proof that startup options can read an uploaded segment
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

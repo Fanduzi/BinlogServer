@@ -1,8 +1,3 @@
-// input: the flag and path lines of one binlog client invocation
-// output: the full copy-paste restore command Playwright expects from the Console
-// pos: shared expected text for multi-file restore commands
-// note: if this file changes, update this header and console/tests/e2e/fixtures/README.md.
-
 export function mysqlRestoreCommand(body: string[]) {
   return [
     'set -o pipefail',

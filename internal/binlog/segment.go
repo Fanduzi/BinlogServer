@@ -1,8 +1,3 @@
-// Package binlog provides module-level functionality for binlog.
-// input: an on-disk binlog segment basename
-// output: the source file, numeric index, epoch, and whether the name is an open segment, plus OpenName, SealedName and SealedRenameCandidates (the names an open file may already hold after a seal); a rejected name including .takeover-* is neither
-// pos: the one segment-name classifier shared by the runner, durable resume, and the tasks disk scan
-// note: if this file changes, update this header and module README.md.
 package binlog
 
 import (

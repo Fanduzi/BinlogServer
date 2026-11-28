@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: the non-test Go files of package tasks
-// output: assertions that the storage-health verdict and the replay cut are read from internal/assurance: tasks does not call Ledger.Damage or define excludeDamagedSegments
-// pos: structural guard for ADR 0009 phase 1 (P1-3)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

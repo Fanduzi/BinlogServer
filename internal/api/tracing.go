@@ -1,8 +1,3 @@
-// Package api provides module-level functionality for api.
-// input: inbound HTTP request context, tracing config, and handler execution result
-// output: OpenTelemetry server spans for API entrypoint requests
-// pos: API ingress observability middleware between auth and business handlers
-// note: if this file changes, update this header and module README.md.
 package api
 
 import (

@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: claim-loop ticks, recorded runner errors, an unreachable or disconnecting source, and restart cycles
-// output: proof that a same-owner restart keeps the source-failure budget and epoch, a held lease is resumed not re-acquired, restarts continue the persisted budget, the claim loop starts an idle owned RETRY_BACKOFF, an open-dump disconnect counts toward the budget, and a consecutive-unreachable streak skips only this start
-// pos: scheduler claim/retry regression coverage for restart and resume, split from claim_retry_test.go
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

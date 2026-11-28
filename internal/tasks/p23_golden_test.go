@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: the live ledger fixture with a stale .open.e4 copy of a sealed .sealed.e5 (#372 openstale), and with a 4-byte .open.e3 next to its sealed file (#357)
-// output: a byte-for-byte golden of GET /replay and the storage-health verdict for those two cases (testdata/replay/p2-3.json; REPLAY_GOLDEN_RECORD=1 rewrites it); the 47 phase 1 cases stay frozen in golden.json
-// pos: the one golden P2-3 adds (design §13: open ≡ sealed); the empty leftover proves replay is not cut
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: lease acquire/renew/lose events from the scheduler, and the (task, owner, epoch) identity a run writes under
-// output: LeaseClock, the worker's monotonic view of whether its lease epoch is still fresh (a write boundary refuses once ttl*4/5 has passed since the last confirmed acquire or renew, or once the scheduler marked the epoch lost); Lost reports that exact epoch so a resume does not open a dump whose writes stay fenced (§29); FenceIdentity carried on the run context so metadata stores can check the epoch against task_leases in the same transaction as the write; ErrWriteFenced (ADR 0009 P2-6, #417)
-// pos: shared fencing token for every side effect a non-owner could produce (segment bytes, seal, checkpoint, catalog rows, uploads)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

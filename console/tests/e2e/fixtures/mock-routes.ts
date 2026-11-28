@@ -1,8 +1,3 @@
-// input: Playwright Page route interception, shared mock session options, and optional first-start failure injection
-// output: browser request interception wired to the shared frontend mock handler, including raw segment download bytes
-// pos: Playwright adapter layer between browser requests and frontend shared mock responses
-// note: if this file changes, update this header and console/tests/e2e/README.md
-
 import type { Page } from '@playwright/test'
 import { createMockSession } from '../../../../frontend/src/mocks/mock-handler.js'
 import type { MockScenario } from './mock-data'

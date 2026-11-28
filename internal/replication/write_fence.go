@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: the run's task (owner, epoch), the injected tasks.WriteFence lease clock, and the lease verifier
-// output: fenceWrite, the local write-boundary check every run side effect passes (append, checkpoint/OPEN row, open segment, seal, covered-open release, upload; ADR 0009 P2-6, #417); missingOpenHandoff, which turns ENOENT on this run's .open.eN into a lease handoff after that epoch is lost or no longer held (#457); and renameNoReplace so two owners sealing the same name cannot overwrite each other
-// pos: data-plane half of the end-to-end write fence; the metadata half is in meta (task_leases FOR UPDATE in the write's transaction)
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

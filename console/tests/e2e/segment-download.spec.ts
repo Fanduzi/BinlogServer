@@ -1,8 +1,3 @@
-// input: healthy dashboard mock with a sealed name and two open epochs for one index
-// output: proof each files-table row downloads that on-disk basename, including the current open epoch, while the replay command stays one path per index
-// pos: Playwright coverage for Console segment download
-// note: if this file changes, update this header and console/tests/e2e/README.md
-
 import { test, expect, type Download } from '@playwright/test'
 import { registerMockRoutes } from './fixtures/mock-routes'
 import { mysqlRestoreCommand } from './fixtures/restore-command'

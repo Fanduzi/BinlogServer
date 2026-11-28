@@ -1,8 +1,3 @@
-// Package meta provides module-level functionality for meta.
-// input: sqlmock for one health apply with a cluster fence, with and without Fence.ChainVerified
-// output: proof that task_health.chain_owner is assigned only when the holder read the directory, and is left as chain_owner = chain_owner otherwise
-// pos: ADR 0011 PR-3 call site in applyOnce (the in-memory lease store uses the same Fence.RecordChainOwner predicate)
-// note: if this file changes, update this header and module README.md.
 package meta
 
 import (

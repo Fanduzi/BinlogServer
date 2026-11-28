@@ -1,8 +1,3 @@
-// Package meta provides module-level functionality for meta.
-// input: sqlmock for the task_findings statements; optionally BINLOG_TEST_META_DSN pointing at a schema 7 database
-// output: assertions that a finding upsert binds every column (NULL resolved_at while open), a missing table maps to tasks.ErrFindingStoreAbsent, and on real MySQL an update of an open row keeps first_seen, a resolve keeps the row, and a resolved row that opens again takes the new first_seen and count (§25.8 R4)
-// pos: persistence coverage for ADR 0009 findings
-// note: if this file changes, update this header and module README.md.
 package meta
 
 import (

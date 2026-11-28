@@ -1,8 +1,3 @@
-// Package binlog provides module-level functionality for binlog.
-// input: a real sealed segment followed by 64 MiB of padding
-// output: assertions that ReadSealFacts streams: it allocates well under the file size, and its digest and span match the bytes
-// pos: regression for #351 QA P2 (a 1 GiB seal cost about 1 GiB of memory)
-// note: if this file changes, update this header and module README.md.
 package binlog
 
 import (

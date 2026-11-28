@@ -1,8 +1,3 @@
-// Package assurance provides module-level functionality for assurance.
-// input: a sealed catalog row, an object listing and whether local retention already removed the local file
-// output: proof that a retention marker suppresses I6_ORPHAN_ROW, that a listed-and-missing object on that row is I6_MISSING_OBJECT, and that an incomplete prefix judges neither (design 0009 §26.4)
-// pos: P2-5.4 red tests for the retention marker on I6
-// note: if this file changes, update this header and module README.md.
 package assurance
 
 import (

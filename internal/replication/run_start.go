@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: a task, the source status fetcher, the checkpoint and catalog stores, the task directory, and the sealed-file handler
-// output: the run plan: the source identity session, the dump start (fresh LATEST anchor, local durable resume, takeover of a catalog file_path or an UPLOADED object, or the stored checkpoint), the executed GTID seed with the open tail reconciled, the 1236 GTID fallback, whether the dump starts at tip, and the segment directory; or the error that stops the run before any dump opens (source identity, purged sealed uploads, SEGMENT_NOT_ON_WORKER, STORAGE_INCONSISTENT)
-// pos: phase 1 of MySQLRunner.run (ADR 0008): resume-position resolution; no dump connection exists yet
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

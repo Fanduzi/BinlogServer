@@ -1,8 +1,3 @@
-// Package cmd provides module-level functionality for cmd.
-// input: root cobra command construction, test-time output capture, startup hook overrides
-// output: CLI regression tests for version command, version flag, and arg validation
-// pos: command-layer behavioral safety net for binlog-server user-facing CLI semantics
-// note: if this file changes, update this header and module README.md.
 package cmd
 
 import (

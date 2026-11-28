@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: runner/source failures and stable operator error codes
-// output: typed permanent/retryable source errors, SEALED_FILE_EXISTS and CHECKPOINT_WRITE_FAILED, STREAM_REGRESSION when a dump contradicts stored bytes, STORAGE_INCONSISTENT when a checkpoint or segment already does, the SOURCE_UNREACHABLE budget predicate, the retry allowlist (SOURCE_UNREACHABLE, transient metadata text, OBJECT_PURGE_FAILED), a lease-handoff error that must not be written as FAILED, EPOCH_NOT_ACQUIRED when a cluster runner is asked to run at epoch 0, SEGMENT_NOT_ON_WORKER for a takeover segment that is not on this worker, permanent SOURCE_SWITCHOVER when a VIP reaches a different server and the backup cannot continue, and OperatorError whose Status is the HTTP code from ownership.Step
-// pos: shared operator-error types used by scheduler retry policy and source probing
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

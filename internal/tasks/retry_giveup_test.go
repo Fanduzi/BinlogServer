@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: runner errors for a sealed local file, a lease epoch mismatch, a retryable source failure, and a non-allowlisted error during Stop
-// output: proof that a sealed file and an unclassified runner error yield once and release the lease, SOURCE_SWITCHOVER stays FAILED with desired RUN and is not claimed again, a memory lease with no task_leases row still writes that FAILED, a stored lease fences the yield on the loaded row_generation, a lease mismatch hands the task off, a retryable source error stays in RETRY_BACKOFF, Start after a yield arms the task again, including a data directory plus a memory lease where the released epoch must not stick the row in STARTING, and a non-allowlisted error during Stop (in memory, or a newer stored Stop whose KILL could not reach the source) stays STOPPED with pending_dump_cleanup and does not write TASK_FAILED
-// pos: scheduler retry-policy regression coverage for permanent local errors and source retry
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

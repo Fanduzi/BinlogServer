@@ -1,8 +1,3 @@
-// input: shared frontend mock route registration and left-menu multi-view interactions
-// output: regression coverage ensuring view switching reduces cross-section scrolling burden
-// pos: Playwright scenario test for functional navigation split without UI style coupling
-// note: if this file changes, update this header and console/tests/e2e/README.md
-
 import { test, expect } from '@playwright/test'
 import { registerMockRoutes } from './fixtures/mock-routes'
 

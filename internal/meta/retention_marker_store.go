@@ -1,8 +1,3 @@
-// Package meta provides module-level functionality for meta.
-// input: a task id and a binlog_files (source_file, epoch) whose local file local retention deleted while the uploaded object stayed
-// output: retention_removed_at (migration 000010) written under the run's fence token when the context carries one; ListRetentionMarkers for the chain; ErrRetentionMarkerUnsupported and one warning when the column is absent, re-probed on the next call (design 0009 §26.2, #341)
-// pos: the catalog half of the local-retention deletion marker; the schema floor stays 6
-// note: if this file changes, update this header and module README.md.
 package meta
 
 import (

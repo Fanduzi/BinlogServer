@@ -1,8 +1,3 @@
-// Package api provides module-level functionality for api.
-// input: GET /api/tasks/{id}/coverage?at=|gtid=, GET /api/coverage?source=host:port&at=|gtid=, POST /api/tasks/{id}/restore-plan with at, gtid, or latest and an optional full_backup_gtid
-// output: the coverage JSON or the restore plan JSON, 200 when the point is outside the window, 400 for a bad query, 404 for an unknown task, 405 for the wrong method, 501 when the process is in cluster mode
-// pos: HTTP for ADR 0009 phases 4 and 5; the decision stays in assurance.Cover
-// note: if this file changes, update this header and module README.md.
 package api
 
 import (

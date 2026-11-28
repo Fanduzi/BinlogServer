@@ -1,8 +1,3 @@
-// Package assurance provides module-level functionality for assurance.
-// input: a bucket-recovery backlog of not-uploaded segments uploaded together, objects-only queues with a tight pass cap, local files that fail to open or fail once mid-read, object bodies cut short with a clean EOF, sealed_at in the future, and a forced segment checked hourly with Report.Read fed back
-// output: proof that recent work past the share is paid from leftover budget instead of skipped, that the slot and overdue tiers keep room for one segment, that unreadable local files raise LOCAL_UNREADABLE and close when read, that a short object body is ERROR, that a future sealed_at is clock skew and does not pin the recent tier, and that a forced segment is re-read at most once per period unless it changed
-// pos: QA r4 regression tests for the phase 3 verifier (docs/design/0009-phase3-verifier.md §5.2, §5.3, §6.2, §6.3)
-// note: if this file changes, update this header and module README.md.
 package assurance
 
 import (

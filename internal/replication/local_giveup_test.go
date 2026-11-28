@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: a sealed file that is already on disk, and checkpoint upsert errors
-// output: proof that an existing sealed file and a non-transient checkpoint write are permanent, a transient checkpoint write is not, and a lease epoch mismatch leaves Run as a handoff
-// pos: runner-level regression coverage for local errors that must not retry forever
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

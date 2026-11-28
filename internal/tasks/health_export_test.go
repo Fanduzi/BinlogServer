@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: HealthOf verdicts, chain rows, and a cluster task owned by another worker
-// output: sample values and the rule that only a responsible task is exported
-// pos: F2 snapshot tests
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

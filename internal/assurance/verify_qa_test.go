@@ -1,8 +1,3 @@
-// Package assurance provides module-level functionality for assurance.
-// input: pass state fed back the way the worker does (last_verified_at, ReadMark, open findings with severity and detail), catalog rows, a temp directory and an in-memory object store
-// output: proof that a backlog sorts as never verified, that LOCAL_UNREADABLE escalates and closes across passes, that collapse and split keep severity and detail, that a future uploaded_at within tolerance is not a change, and that a dangling symlink on a pending segment is LOCAL_MISSING
-// pos: QA r5 follow-ups for the phase 3 verifier (docs/design/0009-phase3-verifier.md §5.2, §5.3, §6.2)
-// note: if this file changes, update this header and module README.md.
 package assurance
 
 import (

@@ -1,8 +1,3 @@
-// Package api provides module-level functionality for api.
-// input: HTTP GET /api/tasks/{id}/replay and /replay/archive with stop_datetime and start_datetime
-// output: assertions for the point-in-time paths, command flags, 400 datetime errors, flavor client, the matching tar, and the executed-GTID note field on the same JSON body
-// pos: HTTP coverage for the datetime restore window on the existing replay routes
-// note: if this file changes, update this header and module README.md.
 package api
 
 import (

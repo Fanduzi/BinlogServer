@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a task's catalog rows (when there is a catalog) and its task directory listing
-// output: HoldChain (one lock per task, release is idempotent; TryHoldChain gives up after a bounded wait for the evaluator, §27.8) plus chainOrder, the segment order, catalog rows and an error the health evaluator's chain reads: without a catalog the /replay order of the directory; with one, the catalog's rows reconciled with the directory, so a segment on disk with no row (a hand-added copy) is on the order and is I4/I6 evidence, and every catalogued segment carries its row (no I6_MISSING_ROW flood); RetentionRemoved comes from ListRetentionMarkers, and a real marker-query error is returned so the chain scope stays incomplete (1054 is an empty marker set)
-// pos: ADR 0009 phase 2 P2-3 QA round 1 (#380): the chain order with meta
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

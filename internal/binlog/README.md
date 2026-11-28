@@ -27,12 +27,8 @@
 - Upstream: `internal/replication`。
 - Downstream: 本地文件系统。
 
-## Update Rule
-- 文件写入语义、checkpoint 语义变化时，更新本文件。
+## Maintenance
 
-## Package Comment Rule
-
-- Go 文件的软件包注释采用 `Package [package name] ...` 形式。
 - `seal_facts.go`: `ReadSealFacts(path)` 流式读取封存分段一次（字节经 TeeReader 进 SHA-256，内存不随段大小增长），给出首尾事件头 UTC 时间（无定时事件时 `HasSpan=false`）、整文件 SHA-256 和字节数，供封存写入目录行（ADR 0009 P1-4）。
 - `sealed_truncated_test.go`: #381 回归。封存读法对 0 字节、断在 magic 里、断在事件头中间的字节返回包着 `ErrSegmentTruncated` 的 ErrCorruptEventSize，open 读法仍按撕裂尾；截在事件边界、本地大小与 `.seal-sha256` 不同的封存段由 `Ledger.Unreadable` 点名并带封存时大小。
 - `seal_sums.go`: 封存校验和账本 `{任务目录}/.seal-sha256`：每次封存追加一行“sha256 大小 名字”（同名以最后一行为准）并 fsync，超过 1MiB 时去掉磁盘上已不存在的名字；`LoadSealSums` 读回，`sealSumAt`（导出 `SealSumAt`）按账本文件 stamp 缓存。没有目录行 sha256 时（standalone 无 meta，或 meta 缺 000008）它是复核器的预期校验和（#380 QA P1）。

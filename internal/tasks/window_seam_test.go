@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: the non-test Go files of package tasks
-// output: an assertion that the recoverable-window derivation is no longer defined here
-// pos: structural guard for ADR 0009 phase 1 (P1-2): the window is derived once, in internal/assurance
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

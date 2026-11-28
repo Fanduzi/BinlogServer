@@ -1,8 +1,3 @@
-// Package api provides module-level functionality for api.
-// input: a task directory with 250 sealed segments (more than the old 200-file default)
-// output: assertions that GET /replay and /replay/archive without limit return every segment from the first file, that /window agrees with that set (earliest and latest event times are those of the first and last replay files, continuous), and that an explicit limit window says how many earlier files it left out (omitted_files and warning in JSON, X-Replay-Omitted-Files and X-Replay-Warning on the archive)
-// pos: regression test for #305: replay must never silently truncate
-// note: if this file changes, update this header and module README.md.
 package api
 
 import (

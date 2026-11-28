@@ -1,8 +1,3 @@
-// Package assurance provides module-level functionality for assurance.
-// input: the live ledger fixture, with and without a regressed segment, and stub planner conclusions
-// output: assertions for Health priority (damage before planners, planners in their order, then a sealed source file held twice on the order, other kinds ignored), that Plan is not asked when damaged and is asked once, and for KeepBefore
-// pos: unit coverage for the storage verdict and replay cut (ADR 0009 phase 1, P1-3)
-// note: if this file changes, update this header and module README.md.
 package assurance
 
 import (

@@ -1,8 +1,3 @@
-// Package api provides module-level functionality for api.
-// input: HTTP GET /api/tasks/{id}/replay and /replay/archive with a bad limit, and with limit next to stop_datetime
-// output: assertions that 0, negative, empty and non-numeric limits are HTTP 400 on both routes, and that a limit sent with a point-in-time parameter is reported as ignored (warning in JSON, X-Replay-Warning on the archive) without changing the set
-// pos: HTTP coverage for #307
-// note: if this file changes, update this header and module README.md.
 package api
 
 import (

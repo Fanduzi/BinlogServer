@@ -1,8 +1,4 @@
 // Package releaseprep turns raw file bytes into the text the checks read.
-// input: a file body as stored (any encoding) and, for pages, its HTML
-// output: decoded text (never skipped), the text a page shows (no comments, <template>, <script>, <style> or tag attributes such as <meta content>), one element attribute, and <script> bodies
-// pos: shared by the stale scan (history.go) and the Surfaces manifest (manifest.go)
-// note: if this file changes, update this header and README.md. Deliberate visual hiding (CSS, hidden attributes) is out of scope on purpose; see README.md.
 package releaseprep
 
 import (

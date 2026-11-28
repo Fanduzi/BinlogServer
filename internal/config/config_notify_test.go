@@ -1,8 +1,3 @@
-// Package config provides module-level functionality for config.
-// input: an empty config and a notify block
-// output: proof of notify defaults and rejection of a bad URL or an out-of-range attempt count
-// pos: config tests for the F2 webhook keys
-// note: if this file changes, update this header and module README.md.
 package config
 
 import (

@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# input: local tooling, observability dependencies, and the canonical E2E database topology
-# output: deterministic e2e orchestration, scenario execution, and verification logs; with E2E_OTLP_SINK_DIR (set by run-observability.sh) also requires an exported API span (service name, POST /api/tasks/*path, http.target of this task's start)
-# pos: integration-test automation layer validating end-to-end system behavior
-# note: if this file changes, update this header and module README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

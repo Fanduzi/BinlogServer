@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# input: internal/ui/static/index.html (Console, /ui/) and internal/ui/classic/index.html (classic console, /ui-classic/), the JS bundle graphs they load (static and dynamic imports), and Console markers in console/src
-# output: non-zero exit when a loaded bundle in either graph is not valid ESM, or when a console/src PITR, recoverable-window, source-switch, storage-alert, or damaged-replay marker is missing from the /ui/ graph
-# pos: release gate for the JS that Chrome loads from /ui/ and /ui-classic/; CI and the tag workflow both run this before publish
-# note: if this file changes, update this header and module README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"

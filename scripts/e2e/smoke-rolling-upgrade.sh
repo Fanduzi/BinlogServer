@@ -1,18 +1,4 @@
 #!/usr/bin/env bash
-# input: canonical E2E database topology (compose mysql57 as source,
-#   meta-primary as meta), a tag old enough to predate migration 000011
-#   (E2E_OLD_REF, default v0.5.83), one meta DSN
-# output: ADR 0011 §4.2 row 12 rolling-upgrade fence e2e — proves the four
-#   ordered gates: live registration refuses migrate up; expired registration
-#   lets it through; a post-migration protocol-0 registration opens
-#   CRITICAL MIXED_VERSION on _cluster and blocks new claims while the old
-#   node keeps dumping; the old node leaving closes the finding, the
-#   foreign per_node tail degrades the task until the documented operator
-#   copy + Start path restores it; live protocol-11 registrations refuse
-#   migrate down and the downed schema runs the old binary again
-# pos: integration-test automation layer validating end-to-end cluster
-#   upgrade/downgrade fencing
-# note: if this file changes, update this header and scripts/e2e/README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

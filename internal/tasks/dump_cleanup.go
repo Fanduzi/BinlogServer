@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: the last pending Binlog Dump cleanup and the result of one KILL attempt
-// output: the next pending marker, a held connection id another worker can fence, a process-local warning when the metadata column is absent, and whether that transition emits one pending or cleared event
-// pos: state machine for a Stop whose KILL could not reach the source
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

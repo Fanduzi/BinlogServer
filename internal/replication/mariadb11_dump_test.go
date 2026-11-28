@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: live MariaDB 10.11 and 11.4 sources with binlog_format=ROW, started at pos 4, LATEST, FILE_POS mid-file, and Stop/Start
-// output: proof each run keeps running, stores row events, and writes end_log_pos values that chain
-// pos: regression for issue 359 (MariaDB 11.x dumps that stored only GTID+XID) and the #362 QA STREAM_REGRESSION on mid-file starts
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

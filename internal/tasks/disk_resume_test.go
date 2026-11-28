@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: on-disk segments whose open segment did not start at source pos 4, a torn tail, and a 4-byte empty epoch left by a failed Start
-// output: proof that no-meta adopt resumes at the last complete event's end log_pos, never at a file size
-// pos: regression for issue 356
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

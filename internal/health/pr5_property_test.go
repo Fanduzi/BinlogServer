@@ -1,8 +1,3 @@
-// Package health provides module-level functionality for health.
-// input: randomized open finding sets and Facts across ScopeChainLocal completeness and violation presence
-// output: PR-5 property proof on production Reconcile — a chain finding whose fact still derives never emits OpClose (the open interval is monotonic across ownership changes; there is no OWNER_CHANGED close anymore), an incomplete chain.local emits nothing for chain-scoped keys (an incomplete observation neither opens nor closes), and a fact gone on a complete read closes once with EVAL and stays closed
-// pos: property coverage of the derived-finding model (ADR 0011 PR-5, checklist C6)
-// note: if this file changes, update this header and module README.md.
 package health
 
 import (

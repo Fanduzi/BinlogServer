@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a worker whose tail yield wrote task_node_refusal, then an operator Start recorded on another node
-// output: proof the stored refusal row — not the yielding process's cached copy — gates the reclaim, so an operator Start anywhere unblocks the worker
-// pos: operator-recovery regression for the foreign-tail takeover path (ADR 0011: copy the tail, then Start)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

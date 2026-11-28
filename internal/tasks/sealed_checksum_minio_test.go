@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a running MinIO endpoint from the retry-upload e2e, a sealed local file, and S3Uploader
-// output: proof that a matching object reports checksum match and UPLOADED, and a same-size different object reports mismatch as UPLOAD_FAILED without failing the caller
-// pos: object-store checksum test for ApplySealedUpload; skipped unless BINLOG_E2E_MINIO_ENDPOINT is set
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

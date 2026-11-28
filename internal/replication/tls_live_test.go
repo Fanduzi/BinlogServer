@@ -1,8 +1,4 @@
 // Package replication proves source and meta TLS against a real MySQL.
-// input: BINLOG_TEST_TLS=1, docker, openssl, and a generated test CA
-// output: verify-ca and verify-identity accept the test CA and reject a wrong CA or hostname on connectSource and on the meta DSN; preferred uses TLS when the server offers it and plaintext when the greeting has no TLS; a preferred auth failure does not open a second plaintext connection
-// pos: the CI e2e-tls job for connectSource modes (dump and meta pool TLS are TestLiveAppTLS)
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

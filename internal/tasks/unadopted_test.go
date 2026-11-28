@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a standalone data_dir (no task store) holding on-disk backups that no in-memory task drives, as after a restart
-// output: #385 as tests: a leftover directory opens CRITICAL TASK_UNADOPTED naming the adopt call; adopt closes it; moving the directory out of data_dir closes it, also in a later process; a task created in this process never opens it
-// pos: ADR 0009 phase 2 §19 (docs/design/0009-phase2-health-evaluator.md)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

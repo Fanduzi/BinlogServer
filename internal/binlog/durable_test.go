@@ -1,8 +1,3 @@
-// Package binlog provides module-level functionality for binlog.
-// input: temporary segment files with complete and torn binlog events
-// output: proof that DurableResume returns the highest open segment's last end log_pos, that a trailing artificial rotate with log_pos 0 does not hide that position, that magic and a log_pos 0 header are not resume points, that a trailing rotate names the next file, that EventSpan is the contiguous event chain in the file, that SegmentPositions uses that DurableCursor end, and that a second SegmentPositions on an unchanged file skips the body read
-// pos: regression coverage for the shared resume cursor
-// note: if this file changes, update this header and module README.md.
 package binlog
 
 import (

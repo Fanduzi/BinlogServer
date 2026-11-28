@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: the scheduler's per-task source liveness clock (BindLiveness) and a task's source address
-// output: a dump Dialer whose connection touches the task's clock, and this session's socket clock, on every read that returned bytes (events and heartbeats, measured at the socket, not at event consumption); ProbeSource, which connects to the source and reads its greeting within the caller's deadline
-// pos: ADR 0009 P2-4 source liveness (docs/design/0009-phase2-health-evaluator.md §18, #383 QA)
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

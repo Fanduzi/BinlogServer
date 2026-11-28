@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: the evaluator's HealthOf verdict, the same pass's facts and open findings, and the task list this node is responsible for
-// output: HealthSample values for /metrics (task_healthy, progress age on a desired-RUN task, upload lag, open CRITICAL count); a task this node does not evaluate is absent
-// pos: F2 snapshot of the one evaluator verdict; it does not judge health itself
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

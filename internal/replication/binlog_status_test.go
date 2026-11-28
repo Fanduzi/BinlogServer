@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: VERSION() strings and a fake statement runner
-// output: proof MySQL 8.4 uses SHOW BINARY LOG STATUS, older MySQL and MariaDB use SHOW MASTER STATUS, and a working statement is reused
-// pos: unit tests for the single binary-log status statement choice
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

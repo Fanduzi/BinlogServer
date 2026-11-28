@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: a task's source config and a caller context
-// output: a go-mysql client connection with bounded dial, read and write, and source.tls (ADR 0012); preferred reads CLIENT_SSL on that connection and continues plaintext there when the greeting omits it
-// pos: the only way this module opens a SQL connection to the source (see source_conn_test.go)
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

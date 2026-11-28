@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# input: BINLOG_SERVER_BIN, optional FAILOVER_TRUNK_BIN, local mysqld, verify-binlog-server helper
-# output: rerunnable dual-worker lease takeover evidence under FAILOVER_EVIDENCE and optional screenshots
-# pos: live lever for one control plane plus two workers sharing one meta MySQL
-# note: if this file changes, update this header and module README.md.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

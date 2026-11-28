@@ -1,9 +1,3 @@
-<!--
-input: dashboard summary counters, active quick-filter state, i18n labels
-output: first-screen KPI cards for task status and replication counters
-pos: dashboard presentation component for operator-visible metrics
-note: if this file changes, update this header and frontend/src/README.md
--->
 <template>
   <section class="metric-grid">
     <article

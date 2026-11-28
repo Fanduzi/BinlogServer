@@ -1,8 +1,3 @@
-// Package binlog provides module-level functionality for binlog.
-// input: segment basenames used by the runner and the tasks disk scan
-// output: proof that plain sealed names, open epochs, and later sealed epochs classify the same way, and that OpenName and SealedName reject .takeover-* and other non-binlog names
-// pos: unit coverage for the shared segment-name classifier
-// note: if this file changes, update this header and module README.md.
 package binlog
 
 import "testing"

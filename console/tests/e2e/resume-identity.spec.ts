@@ -1,8 +1,3 @@
-// input: stopped-task mock with LATEST, FILE_POS, and GTID starts plus checkpoint resume positions
-// output: proof the task drawer shows the configured start and the resume file:pos / GTID
-// pos: Playwright coverage for the operator-visible resume identity
-// note: if this file changes, update this header and console/tests/e2e/README.md
-
 import { test, expect } from '@playwright/test'
 import { registerMockRoutes } from './fixtures/mock-routes'
 

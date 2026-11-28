@@ -16,7 +16,3 @@ Console 的 HTTP 客户端和共用小工具。
 
 - Upstream: BinlogServer HTTP API。
 - Downstream: `src/features/*`。
-
-## Update Rule
-
-- 响应字段变化时更新本文件。

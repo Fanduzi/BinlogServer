@@ -1,8 +1,3 @@
-// Package health provides module-level functionality for health.
-// input: DefaultRegistry and Facts for a retention-marked orphan and for missing seal-fact columns
-// output: proof that ORPHAN_ROW is Managed with Confirm, SEAL_FACTS_ABSENT is Managed without Confirm, the seal-fact finding opens in one pass and closes when the columns return, and removing object storage closes ORPHAN_ROW with CONFIG (design 0009 §26)
-// pos: P2-5.4 red tests for the kind table
-// note: if this file changes, update this header and module README.md.
 package health
 
 import (

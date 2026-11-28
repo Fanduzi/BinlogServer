@@ -1,8 +1,3 @@
-// Package assurance provides module-level functionality for assurance.
-// input: the live ledger fixture, catalog rows copied from it, and an in-memory object store
-// output: proof that one pass reports a deleted object, a one-byte object change, a truncated object and a one-byte local change; that local size, digest, position and GTID mismatches are VERIFY_FAILED; that a clean chain reports nothing; and that the byte budget binds and every file is charged once
-// pos: acceptance tests for the phase 3 verifier (docs/design/0009-phase3-verifier.md); coverage, closing and rotation tests are in verify_coverage_test.go, scheduling and budget tests in verify_queue_test.go
-// note: if this file changes, update this header and module README.md.
 package assurance
 
 import (

@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: event time spans, UTC datetime text, and on-disk binlog segments
-// output: assertions for the point-in-time path filter, the client command, flavor mapping, and a file-header timestamp that does not select a segment
-// pos: regression coverage for the datetime replay window
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

@@ -1,8 +1,3 @@
-// Package binlog provides module-level functionality for binlog.
-// input: sealed segment bytes, identity/change stamps and a task directory
-// output: a disposable, checksummed per-segment resume index written after seal or a successful cold scan; only unchanged, verified segments supply GTIDs or skip the startup damage walk
-// pos: the disk-backed fast path for Ledger.SealedStored and its startup damage guards
-// note: if this file changes, update this header and module README.md.
 package binlog
 
 import (

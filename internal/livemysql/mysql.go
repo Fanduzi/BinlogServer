@@ -1,8 +1,4 @@
 // Package livemysql starts a throwaway MySQL for TLS tests.
-// input: BINLOG_TEST_TLS=1, docker, openssl, and a directory for generated PEM files
-// output: a MySQL 8 process on 127.0.0.1 with either a test CA or TLS disabled, plus the PEM files that signed it
-// pos: shared fixture for the e2e-tls job (replication, app, upload)
-// note: if this file changes, update this header and module README.md.
 package livemysql
 
 import (

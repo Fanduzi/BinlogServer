@@ -27,11 +27,3 @@
 
 - Upstream: `frontend/` Vite 构建配置。
 - Downstream: 后端 HTTP API（`/api/*`）与本地开发态共享 mock handler。
-
-## Update Rule
-
-- 页面结构、API 契约或入口装配变化时，更新本文件。
-
-## Package Comment Rule
-
-- Go 文件的软件包注释采用 `Package [package name] ...` 形式。

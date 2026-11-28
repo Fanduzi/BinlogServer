@@ -1,8 +1,3 @@
-// input: shared frontend mock route registration with the cluster-degraded scenario
-// output: regression coverage for degraded cluster overview and multi-risk task surfacing
-// pos: Playwright-backed scenario test for degraded cluster operations visibility
-// note: if this file changes, update this header and console/tests/e2e/README.md
-
 import { test, expect } from "@playwright/test";
 import { registerMockRoutes } from "./fixtures/mock-routes";
 

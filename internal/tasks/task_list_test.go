@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: in-memory task snapshots used by PageTasks and StartingUnownedTasks, and file snapshots used by FailedUploadFiles
-// output: numeric-id page order, STARTING-unowned subset coverage, and UPLOAD_FAILED file subset coverage
-// pos: unit tests for shared task list helpers
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

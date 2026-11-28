@@ -1,10 +1,6 @@
 //go:build ignore
 
 // Package main replays the review mutants against the ownership tests.
-// input: internal/ownership Go sources and the mutant table in this file
-// output: a kill table on stdout; exit status 1 when a mutant survives. Q07, Q22, Q23 halve table constants. Q13 accepts equal chain times
-// pos: the reproducible mutation harness, excluded from go test
-// note: if this file changes, update this header and module README.md.
 package main
 
 import (

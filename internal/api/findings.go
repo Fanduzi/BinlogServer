@@ -1,8 +1,3 @@
-// Package api provides module-level functionality for api.
-// input: the scheduler's finding sink (ADR 0009)
-// output: GET /api/tasks/{id}/findings (open first; all=1 includes resolved) and GET /api/findings (open findings of every task, plus _cluster)
-// pos: read side of the finding sink for the Consoles and operators
-// note: if this file changes, update this header and module README.md.
 package api
 
 import (

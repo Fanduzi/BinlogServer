@@ -1,8 +1,3 @@
-// Package api provides module-level functionality for api.
-// input: HealthSamples from the scheduler's evaluator
-// output: binlog_server_task_healthy{task_id,reason}, binlog_server_task_progress_age_seconds{task_id}, binlog_server_task_upload_lag_seconds{task_id}, binlog_server_task_open_critical{task_id}; one task_id="" reason=ok series of 1 when this process has no evaluated tasks
-// pos: F2 metrics half; the value is the evaluator's HealthOf verdict, not a second health check
-// note: if this file changes, update this header and module README.md.
 package api
 
 import (

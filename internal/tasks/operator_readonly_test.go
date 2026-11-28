@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: tasks in RUNNING, RETRY_BACKOFF and STOPPED whose operator action (Start, Stop, Delete, Update, Configure*, Create) hits a metadata store that refuses writes, then recovers; and tasks left in STARTING or STOPPING with nothing driving them
-// output: proof that a refused write leaves memory, the store row and the dump untouched, that the action works after recovery, and that the stalled-transition watchdog reconciles and raises TASK_TRANSITION_STALLED
-// pos: regression for the tip 53a9 dogfood P1 (Start in RETRY_BACKOFF on read-only meta left a STARTING zombie), the same class as #336
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

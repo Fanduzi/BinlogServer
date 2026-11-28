@@ -1,8 +1,3 @@
-// Package meta provides module-level functionality for meta.
-// input: BINLOG_TEST_MYSQL_ROOT_DSNS, one scratch database per server, and migration 000011
-// output: proof that the second task upsert bumps row_generation, a bare UPDATE is not rejected, a mismatched generation leaves the row, a restarted worker does not Acquire over an open refusal, a live older protocol refuses a claim, and an expired STOPPING lease is finalized by StopExpired, including pending_delete
-// pos: ADR 0011 PR-4 scratch-meta cells; skipped when the DSN list is unset. Live SIGSTOP, directory copy, and kill -9 cells are named and skipped
-// note: if this file changes, update this header and module README.md.
 package meta
 
 import (

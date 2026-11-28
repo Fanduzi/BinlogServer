@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a task store that probes seal-fact columns, and a runner that records a finished retention pass
-// output: proof that one evaluation opens SEAL_FACTS_ABSENT and the next closes it without leaving health UNKNOWN, and that a retention pass finishing after a RETENTION_RECORD_FAILED failure probes that signal closed (design 0009 §26)
-// pos: P2-5.4 evaluator wiring for #353 and #341
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

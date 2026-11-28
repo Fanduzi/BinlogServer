@@ -41,6 +41,3 @@
 - 开发态 mock：显式环境变量打开后，前端可直接使用共享场景数据启动，不依赖真实后端
 - 共享 mock 资产：Vite dev 与 Playwright 路由拦截复用同一套 mock 数据与 handler，避免双份漂移
 - 内置 mock 场景：`empty`、`healthy`、`pagination`、`starting`、`anomaly`、`upload-failed`、`auth-required`、`cluster-degraded`、`lease-risk`、`control-plane-down-worker-running`、`single-process`
-
-## Update Rule
-- 前端模块边界、接口契约、构建流程变化时，更新本文件。

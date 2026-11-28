@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: a task directory with sealed LOCAL_ONLY segments in the catalog and no uploader, one of them deleted while still inside local retention; a real Scheduler.StartTask and a second MySQLRunner taking the task over on the same data_dir with a higher epoch; a real health Evaluator on a FileStore
-// output: proof that a runner start (operator Start or takeover) keeps the catalog row of a missing segment that is inside local retention, writes no RETENTION_REMOVED for it, and that SEGMENT_MISSING stays open (no CLOSE) on the passes after that start; and that the same start still drops a gone row past local retention (#209)
-// pos: regression for the PR #507 QA P2 (ADR 0011 PR-3, #462): dropGoneLocalOnlyRows must not erase the evidence SEGMENT_MISSING is judged from
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

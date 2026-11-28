@@ -18,7 +18,3 @@
 
 - Upstream: `internal/ownership` 的 Go 源文件。
 - Downstream: 无。不参与 `go test ./...`。
-
-## Update Rule
-
-- 变异表或击杀方式变化时，改 `kill.go` 的文件头和本文件。

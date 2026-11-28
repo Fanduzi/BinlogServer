@@ -1,8 +1,3 @@
-// Package cmd provides module-level functionality for cmd.
-// input: config loader, optional --encryption-key, signal context, logging setup, app runtime dependencies
-// output: root cobra command that starts binlog-server without dumping Usage on bind errors
-// pos: CLI orchestration entry between process bootstrap and app lifecycle
-// note: if this file changes, update this header and module README.md.
 package cmd
 
 import (

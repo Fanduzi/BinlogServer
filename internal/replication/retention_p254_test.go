@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: a task with upload configured, local retention shorter than bucket retention, and a catalog that can fail event appends or report the 000010 marker column absent
-// output: proof that deleting the local file of an UPLOADED row still inside the bucket window writes one RETENTION_REMOVED and sets RetentionRemovedAt, that a failed append opens RETENTION_RECORD_FAILED (design 0009 §26, #341), and that after the marker column appears the next pass writes only the marker (#437)
-// pos: P2-5.4 red tests for local retention with upload configured, including the online 000010 catch-up
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

@@ -1,7 +1,3 @@
-// input: replay path lists, binlog client names, checkpoints, and locale labels
-// output: copy-paste restore commands with set -o pipefail, --verify-binlog-checksum, --skip-gtid-strict-mode for mariadb-binlog, and a row-count or GTID verification comment
-// pos: task-detail formatting for the replay command the operator copies
-// note: if this file changes, update this header and console/src/features/task-detail/README.md.
 // Pure helpers for the task detail drawer, ported line for line from
 // frontend/src/components/TaskDetailDrawer.vue and the drawer handlers in
 // App.vue / useTaskDetail.js / useFormatters.js.

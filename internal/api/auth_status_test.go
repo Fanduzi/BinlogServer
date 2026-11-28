@@ -1,7 +1,3 @@
-// input: auth middleware with bearer and api-key configs
-// output: regression test that every rejected credential is 401, never 403
-// pos: API auth contract test; both Consoles reopen Settings only on 401
-// note: if this file changes, update this header and module README.md.
 package api
 
 import (

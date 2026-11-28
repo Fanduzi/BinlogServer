@@ -1,8 +1,3 @@
-// Package meta provides module-level functionality for meta.
-// input: a MySQL connection and information_schema.innodb_trx when the account can read it
-// output: a warning when PROCESS is missing, or an error when a transaction older than 5s is visible; no trigger and no procedure
-// pos: pre-step of migrate up and goto before schema version 11; the SQL file itself stays inside the documented schema grant
-// note: if this file changes, update this header and module README.md.
 package meta
 
 import (

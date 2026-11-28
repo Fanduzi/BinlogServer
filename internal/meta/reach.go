@@ -1,8 +1,3 @@
-// Package meta provides module-level functionality for meta.
-// input: the metadata store connection pool and errors returned by its queries
-// output: PingMeta (one bounded COM_PING on the pool) and MetaUnreachable, which tells a store that does not answer (timeout, refused or dropped connection, client errors 2002/2003/2006/2013) from an SQL error the store returned (read-only 1290, permission, missing table)
-// pos: tasks.MetaProbe for META_UNREACHABLE (ADR 0009 phase 2, docs/design/0009-phase2-health-evaluator.md §25, #427)
-// note: if this file changes, update this header and module README.md.
 package meta
 
 import (

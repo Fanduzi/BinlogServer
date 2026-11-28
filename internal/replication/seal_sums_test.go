@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: a real sealed MySQL 8.0 segment on disk
-// output: withSealFacts records the segment's sha256 and size in the task directory's .seal-sha256 ledger, the rehasher's source without meta (#380 QA P1)
-// pos: ADR 0009 phase 2 P2-3 QA round 1
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

@@ -1,8 +1,3 @@
-// Package meta provides module-level functionality for meta.
-// input: sqlmock for the binlog_files upsert and the seal-facts update
-// output: assertions that a ResetSealFacts row clears the facts, that a sealed row with facts writes them after the upsert (UTC times, NULL for an unknown span), that a row without facts or not sealed writes nothing more, that a catalog without the 000008 columns (1054) is skipped, that the next seal probes those columns and writes again when they return (#353), and that ProbeSealFacts opens only when the columns are absent and the schema is at least 8 or this process has seen them
-// pos: persistence coverage for ADR 0009 phase 1, P1-4
-// note: if this file changes, update this header and module README.md.
 package meta
 
 import (

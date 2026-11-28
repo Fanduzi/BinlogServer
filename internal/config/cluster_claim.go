@@ -1,8 +1,3 @@
-// Package config provides module-level functionality for config.
-// input: cluster.storage and health.lease_ttl/sweep/node_gone_after/refusal_retry_cap values
-// output: validation errors for a storage mode outside per_node/shared and for ownership bounds ADR 0011 requires before start
-// pos: cluster claim validation, called from validateConfig in config.go
-// note: if this file changes, update this header and module README.md.
 package config
 
 import (

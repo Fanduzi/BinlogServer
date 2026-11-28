@@ -19,7 +19,3 @@ Playwright 测试夹具，提供共享 mock 场景类型和 API 路由适配。
 
 - Upstream: `frontend/src/mocks/mock-data.js`、`frontend/src/mocks/mock-handler.js`。
 - Downstream: 各 Playwright E2E spec 与本地 Vite 页面。
-
-## Update Rule
-
-- 场景 union、路由拦截、测试夹具参数或源文件头声明变化时，更新本文件。

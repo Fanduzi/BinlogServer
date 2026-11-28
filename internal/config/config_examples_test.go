@@ -1,8 +1,3 @@
-// Package config provides module-level functionality for config.
-// input: repo-root example YAML, .goreleaser.yml archive file list, scripts/release-assets.sh copy list
-// output: proof that every shipped example config loads through LoadConfig, including when BINLOG_SERVER_META_DSN is unset
-// pos: regression guard for packaged configuration samples
-// note: if this file changes, update this header and module README.md.
 package config
 
 import (

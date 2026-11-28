@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# input: canonical E2E database topology and cluster-role e2e dependencies; passwordless sudo mounts a 30MB tmpfs for the owner disk-full cell (skipped when sudo is missing)
-# output: deterministic e2e orchestration, scenario execution, and verification logs;
-#   the A5 cell fills the owner worker's data_dir under a RUNNING task (the row never
-#   writes FAILED, /api/health goes 503, and after the space is freed the task returns
-#   to RUNNING with the checkpoint past the outage writes); the last cell moves a sealed
-#   segment away, asserts SEGMENT_MISSING opens and /api/health turns 503, then moves it
-#   back and asserts EVAL closes the finding
-# pos: integration-test automation layer validating end-to-end system behavior, including the production-readiness A5 cluster-owner cell (ADR 0011 §4.2 row 15)
-# note: if this file changes, update this header and module README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

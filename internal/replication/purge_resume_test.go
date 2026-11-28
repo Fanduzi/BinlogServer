@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: a sealed uploaded segment, a failing then succeeding object delete, and a rotate on the replication runner
-// output: proof that OBJECT_PURGE_FAILED keeps the local file and checksum, and the next successful purge continues past that rotate
-// pos: regression coverage for resume after a retention object-delete failure
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

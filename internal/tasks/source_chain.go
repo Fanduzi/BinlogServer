@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: {data_dir}/{task_id}/.source-chain and SOURCE_SWITCHOVER task events
-// output: the ordered source stints that own a task's files (a failback A, B, A is three stints; a return to a server uses the {identity}~{n} prefix), which stint is current, and each switch's old, new, file:pos, GTID set, and continued, stopped, or resumed outcome, with a repeated check of the same move counted once and a stop resolved for good once a TASK_RUNNING event follows its latest check; file rows gain source_identity and source_server when that chain is known
-// pos: read-only view of a VIP source switch for the task API, the files list, and the switchover metric
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

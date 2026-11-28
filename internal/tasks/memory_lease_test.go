@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: MemoryLease Acquire/Release sequences between two workers
-// output: exclusive grant, same-owner reclaim keeps the epoch after expiry, a different worker increases it, immediate free after Release, hold during unexpired ownership
-// pos: in-process ownership-door tests without MySQL
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

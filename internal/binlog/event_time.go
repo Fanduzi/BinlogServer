@@ -1,8 +1,3 @@
-// Package binlog provides module-level functionality for binlog.
-// input: a reader of one binlog segment, beginning with the 4-byte magic header
-// output: the first and last non-zero event-header timestamps in that segment, ignoring the format description and previous-GTIDs headers
-// pos: time span used to choose which replay segment covers a point-in-time window
-// note: if this file changes, update this header and module README.md.
 package binlog
 
 import (

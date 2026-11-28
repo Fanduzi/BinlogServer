@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: a catalog with no uploader, an aged sealed file, a row past local retention whose file is already gone, rows whose file is gone inside local retention or with no age, a file this purge removes whose row is a moment younger than the cutoff, and an UPLOADED row inside a longer bucket window
-// output: proof that local-only retention drops the catalog row so the files list, download, replay, and replay archive no longer offer it, that a gone row still inside local retention (or with no sealed_at/created_at) stays with no RETENTION_REMOVED (ADR 0011 PR-3: SEGMENT_MISSING is judged from it), that a file this purge removed drops its row whatever the row's own age, and that an UPLOADED row inside a longer bucket window stays listed and downloadable from the bucket while one RETENTION_REMOVED event and the retention marker record the local delete
-// pos: HTTP coverage for retention issue 209 on the file-open purge
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

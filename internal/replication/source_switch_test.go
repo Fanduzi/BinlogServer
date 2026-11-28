@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: a fake source whose identity changes between dump connections or on a MySQL 1236 before the next event, and the GTID subset answer for that new source
-// output: assertions that a MySQL GTID backup continues on the new server without appending into the old segment, that a backup with no GTID stops, including when the new server answers 1236 for the old file name, and that a rotate back to an earlier file fails with STREAM_REGRESSION instead of opening a second copy
-// pos: runner-level coverage for a VIP source switch
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

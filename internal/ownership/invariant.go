@@ -1,8 +1,4 @@
 // Package ownership is the pure task-ownership transition from ADR 0011.
-// input: State and the clock used for lease, refusal, and stale comparisons
-// output: Violation list for invariants 1–10, ProgressOverdue from the applied-event trace, claim and stop sets, FairTerminal, the operator FAILED table, /api/health code. CheckStep, the transition half, lives in invariant_step_test.go
-// pos: the checkable predicates ADR 0011 §2 requires of every prefix
-// note: if this file changes, update this header and module README.md.
 package ownership
 
 import (

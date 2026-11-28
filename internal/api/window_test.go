@@ -1,8 +1,3 @@
-// Package api provides module-level functionality for api.
-// input: HTTP GET /api/tasks/{id}/window and GET /metrics for a task with on-disk segments
-// output: assertions that a continuous chain names its UTC span, a removed middle segment is a break in the API and in binlog_server_recovery_breaks, and a stop inside the continuous span still returns a replay command
-// pos: HTTP coverage for the recoverable window and its gauges
-// note: if this file changes, update this header and module README.md.
 package api
 
 import (

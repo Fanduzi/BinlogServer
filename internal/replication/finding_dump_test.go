@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: a runner bound to a recording finding sink, a failing open-tail truncate and a dump read that times out
-// output: proof that S4 (open tail cut failed) and S12 (dump stalled past the read timeout) reach the finding sink
-// pos: fault-injection tests for ADR 0009 phase 0, dump and open tail
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

@@ -1,6 +1,3 @@
-// input: browser window resize events
-// output: reactive windowWidth, isMobile flag, menuCollapsed toggle
-// pos: global layout state shared across shell and dialogs
 import { computed, ref, onMounted, onBeforeUnmount } from "vue";
 
 export function useWindowState() {

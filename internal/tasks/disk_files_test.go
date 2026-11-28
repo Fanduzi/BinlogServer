@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: temporary data directories with sealed and open binlog segment names
-// output: assertions for disk listing order, standalone positions from SegmentPositions, the files-list projection of an unknown end and a local event span, catalog replay window, replay selection of every sealed segment plus the highest open epoch, an earlier source ordered before a later source's lower index, catalog fallback, checkpoint absence, standalone restart discovery, and adopt-then-start of a leftover directory
-// pos: regression coverage for standalone files listing when meta has no catalog rows
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

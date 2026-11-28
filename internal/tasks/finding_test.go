@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: injected store, event-store, and disk failures
-// output: proof that each phase-0 failure path ends in a finding (ADR 0009, S1/S2/S3/S13/S15) and that the sink retries its own failed writes
-// pos: fault-injection tests for the finding sink
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

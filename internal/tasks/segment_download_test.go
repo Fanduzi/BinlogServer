@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: local data_dir segments, catalog rows, task state, and an optional object opener
-// output: proof that OpenTaskSegment serves local bytes first, streams a sealed UPLOADED object when the local file is missing, and still refuses traversal, open segments, and rows that are not UPLOADED
-// pos: scheduler tests for the segment download open
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: verify.drill_dsn / drill_every_sec / drill_check_sql, the task's source address and flavor, the retained coverage window, a RestorePlan, and an object store for covered files that are not local
-// output: one restore-drill attempt per task per drill period on the task's lease holder. A point in the coverage window is picked once per period (persisted so a restart replays the same point), the plan's segments are materialized and sha256-checked, the replay client output is piped into the drill instance's mysql client, and @@gtid_executed (mysql) or @@gtid_binlog_pos (mariadb) is compared with the plan's applied set, plus the optional check SQL. A pass resolves DRILL_FAILED, stamps the last-success gauge and writes a RESTORE_DRILL event; any failure opens CRITICAL DRILL_FAILED. A drill DSN naming the task's own source host:port opens WARNING DRILL_REFUSED and never dials. An empty drill DSN means the whole path is off
-// pos: ADR 0009 phase 3 §12 (docs/design/0009-phase3-verifier.md); the plan comes from Scheduler.RestorePlan (phase 5) and the client name from ReplayClient. Findings go through Scheduler.Report / ResolveWithReason like the verifier's unmanaged kinds; drill state rides .verify.json. The source DSN is never passed in and never dialed
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

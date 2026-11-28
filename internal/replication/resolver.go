@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: task start strategy, MasterStatusFetcher, dump file/pos
-// output: resolved FILE_POS/GTID start, conservative dump-vs-master file/pos comparison
-// pos: start-point resolver and idle at-tip comparison helper
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

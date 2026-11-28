@@ -1,8 +1,3 @@
-// Package config provides module-level functionality for config.
-// input: README.md, README_ZH.md, the repo VERSION file, docs/guide/admin/upgrade.md and upgrade.zh-CN.md
-// output: a failure when a README names a version of the current release line other than VERSION, has an h1/h2 heading outside its list, outgrows its byte cap, leaves less room under the cap than the largest routine edit (the headroom check) or has a cap more than 4 KB above its size, or its Upgrading section leaves the two-line template; or when an upgrade guide is not newest first with VERSION on top
-// pos: documentation contract that keeps per-version history out of the READMEs
-// note: if this file changes, update this header and module README.md.
 package config
 
 import (

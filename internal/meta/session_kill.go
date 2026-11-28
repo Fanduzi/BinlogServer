@@ -1,8 +1,3 @@
-// Package meta provides module-level functionality for meta.
-// input: a cluster meta DSN, the lease TTL, and cluster.side_kill
-// output: a pool whose every connection and reconnect sets the session-kill timeouts; each lock statement's client deadline is innodb_lock_wait_timeout plus 2s, with a longer outer backstop around the whole health write; a statement deadline that fires after that lock timeout is a lock wait classified by elapsed time; ConnMaxIdleTime short enough that the pool closes idle connections before wait_timeout; a startup readback of the armed session variables on a fresh pool connection (and again on the lease transaction), a mismatch or a failed read is degraded; lock_detail=reduced when the naming queries, which read one row, return 1227 or 1142 (not degraded); side_kill armed is on, off, or unavailable
-// pos: ADR 0011 PR-2 session kill (P2-7, P2-8); standalone pools are not armed
-// note: if this file changes, update this header and module README.md.
 package meta
 
 import (

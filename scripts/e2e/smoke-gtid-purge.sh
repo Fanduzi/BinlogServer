@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# input: mysql80 with GTID on, the suite API, and the task data directory
-# output: a GTID task whose checkpoint gtid_set includes every committed transaction, then resumes to RUNNING after PURGE BINARY LOGS and stores the later events
-# pos: docker coverage for raw-mode GTID checkpoints and a purged-file resume whose 1236 arrives on the event stream
-# note: if this file changes, update this header and scripts/e2e/README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

@@ -1,7 +1,3 @@
-// input: API calls for task data including single-task GET /lease, GET /replay, and GET /window
-// output: detail drawer state, including the recoverable window, the replay set, the files inventory limit (replay and its archive are never windowed), and showDetail action
-// pos: task detail drawer data management; /lease stays on this single-task path only
-// note: if this file changes, update this header and frontend/src/composables/README.md
 import { ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { ElMessage } from "element-plus";

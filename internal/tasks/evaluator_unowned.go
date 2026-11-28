@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: the cluster lease manager, the task row and its task_leases row
-// output: the _health lease (one node per cluster, any role, renewed each sweep, TTL 3x sweep; a store error on that write is FINDINGS_PERSIST_FAILED on this node, §24.14, and a timeout or connection error is also a META_UNREACHABLE observation, §25.8 R1) and the proxy authority with which that node evaluates task.state of tasks whose row names no owner (FAILED, STOPPED, CREATED, unclaimed STARTING) or names an owner whose lease expired (DeadOwnerLister / ExpiredLeaseTaskLister, timed from when this node first saw it, §24.13): Fence{cluster, last lease epoch, Proxy} or Fence{never}; unownedFacts (task.state from the row only, no signals, no chain, no liveness). authorityFor asks delegatedFence first (§30)
-// pos: ADR 0009 phase 2 P2-6c (docs/design/0009-phase2-health-evaluator.md §24, #421): a cluster FAILED is never silent
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

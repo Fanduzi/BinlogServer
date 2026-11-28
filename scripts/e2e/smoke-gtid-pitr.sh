@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# input: mysql80 with GTID on, the suite API, the task data directory, and the Percona 8.0 mysqlbinlog client
-# output: a fresh MySQL 8.0 whose rows stop before one GTID, for both an open segment and the sealed rename of that segment, plus the plain-text 400 sentences
-# pos: docker coverage for stopping replay before one MySQL GTID when several transactions share a second
-# note: if this file changes, update this header and scripts/e2e/README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: a MariaDB event header with LogPos=0, the runner's own cursor (end of the last event written), and the event's RawData
-// output: the end position a data event gets (cursor + event size; 0 for header and control events, artificial events and MySQL), and RawData with that end_log_pos and CRC32 rewritten
-// pos: MariaDB 11.4+ row events carry LogPos=0 (#359); positions come from our own cursor, never go-mysql FillZeroLogPos, which also filled the mid-file FDE (#362 QA)
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

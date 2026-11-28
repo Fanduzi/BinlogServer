@@ -1,8 +1,3 @@
-// Package health provides module-level functionality for health.
-// input: an open META_LOCK_STALLED row that is not in the managed registry
-// output: proof that Reconcile leaves that row alone
-// pos: ADR 0011 N6, the _cluster pass does not close a finding it did not derive
-// note: if this file changes, update this header and module README.md.
 package health
 
 import (

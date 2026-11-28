@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# input: mysql80 with GTID on, the suite API, the task data directory, and meta-primary binlog_files
-# output: a continuous recoverable window, then a missing-source-file break in GET /window and binlog_server_recovery_breaks after a middle sealed segment is removed
-# pos: docker coverage that the retained-chain window matches replay and survives a real catalog gap
-# note: if this file changes, update this header and scripts/e2e/README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

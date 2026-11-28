@@ -1,8 +1,3 @@
-// Package api provides module-level functionality for api.
-// input: HTTP GET for one task segment basename, auth headers, on-disk or catalog inventory, and an optional object opener
-// output: raw segment bytes with the basename, object bytes when a sealed UPLOADED row has no local file, 400 for traversal names, and 404 when the task or bytes are absent
-// pos: HTTP coverage for authenticated inventory segment download
-// note: if this file changes, update this header and module README.md.
 package api
 
 import (

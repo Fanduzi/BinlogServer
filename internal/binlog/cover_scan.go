@@ -1,8 +1,3 @@
-// Package binlog provides module-level functionality for binlog.
-// input: one binlog segment reader, beginning with the 4-byte magic header
-// output: every event's start and end offset, the copied-event time, and the MySQL GTID when the event is one; previous-GTIDs text; a sealed segment with a bad size or CRC32 returns ErrCorruptEventSize
-// pos: the one pass coverage uses to place a time or GTID inside a segment (ADR 0009 phase 4)
-// note: if this file changes, update this header and module README.md.
 package binlog
 
 import (

@@ -1,8 +1,3 @@
-// input: create and batch dialogs, shared mock routes, and the submitted task payload
-// output: proof that Flavor is a mysql/mariadb select and a MariaDB choice is sent as flavor=mariadb
-// pos: Playwright coverage for the Console flavor control
-// note: if this file changes, update this header and console/tests/e2e/README.md.
-
 import { test, expect } from '@playwright/test'
 import { registerMockRoutes } from './fixtures/mock-routes'
 

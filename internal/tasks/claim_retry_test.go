@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: claim-loop ticks, recorded runner errors, and an unreachable or mid-dump source
-// output: proof that an owned RETRY_BACKOFF run keeps its backoff, failure budget, and lease epoch, that the persisted columns survive restart, that operator Start resets them, and that a same-owner reclaim does not bump the epoch
-// pos: scheduler claim/retry regression coverage for source-unreachable give-up
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

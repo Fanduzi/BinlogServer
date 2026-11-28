@@ -12,7 +12,3 @@
 
 - Upstream: `internal/replication`, `internal/app`, `internal/upload` live TLS tests.
 - Downstream: `docker`, `openssl`, the local `mysql:8.0` image.
-
-## Update Rule
-
-- A change to the fixture or the certificate layout updates this file.

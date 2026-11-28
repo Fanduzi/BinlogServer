@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# input: mysql80 with GTID on, the suite API, the task data directory, and the Percona 8.0 mysqlbinlog client
-# output: coverage answers for 10 inside, 10 outside, and 10 boundary cases of both time and GTID that match an independent mysqlbinlog parse; five point-in-time restores whose CHECKSUM TABLE matches the source; a red full-backup precheck for a hole and for an overlap
-# pos: CI proof for ADR 0009 phases 4 and 5 (production-readiness D3)
-# note: if this file changes, update this header and scripts/e2e/README.md. Insert timestamps are 120 seconds after the source clock so mysqlbinlog --stop-datetime does not stop on the format description.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

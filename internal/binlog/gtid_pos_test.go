@@ -1,8 +1,3 @@
-// Package binlog provides module-level functionality for binlog.
-// input: crafted binlog segments with MySQL GTID event bodies
-// output: assertions that the stop offset is the event start in this file, not the header end_log_pos, and that a previous-GTIDs header is not a transaction
-// pos: regression coverage for the GTID stop position
-// note: if this file changes, update this header and module README.md.
 package binlog
 
 import (

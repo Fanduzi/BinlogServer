@@ -1,8 +1,4 @@
 // Package ownership is the pure task-ownership transition from ADR 0011.
-// input: Step and the §4.2 assertions that do not need a live mysqld
-// output: one named test per fault-matrix row the pure model can express
-// pos: ADR 0011 §4.2, as state transitions rather than SIGSTOP processes
-// note: if this file changes, update this header and module README.md.
 package ownership
 
 import (

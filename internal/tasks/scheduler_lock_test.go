@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a slow event store shared by two running tasks
-// output: proof that one task's event read or insert does not stall Stop, Start, lease renewal, or progress on another task
-// pos: regression for the scheduler lock held across metadata I/O
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

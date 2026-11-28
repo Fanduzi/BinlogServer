@@ -1,8 +1,3 @@
-// input: leftover and catalog task rows, the task drawer, and the shared mock adopt route
-// output: proof that Adopt posts cluster_key and source, stays STOPPED without showing the password, and that catalog Edit still uses PUT
-// pos: Playwright coverage for the Console adopt action
-// note: if this file changes, update this header and console/tests/e2e/README.md.
-
 import { test, expect } from '@playwright/test'
 import { registerMockRoutes } from './fixtures/mock-routes'
 

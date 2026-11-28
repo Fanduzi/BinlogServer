@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a task directory whose sealed middle segment was truncated on disk: to 0 bytes, to 3 bytes, inside an event header, or exactly at an event boundary with its size at seal in the .seal-sha256 ledger; and real MySQL 8.0 segments truncated to 0 bytes with and without a catalog
-// output: assertions that storageHealth calls the segment unreadable and names it, /replay stops before it with a warning, /window has a not-readable break naming it, a SEGMENT_UNREADABLE finding is open (legacy path and evaluator), and that a rewrite recorded in the ledger is not flagged
-// pos: regression for issue 381 (BinlogServerQA round 2 on #380: a 0-byte sealed segment raised nothing and /replay kept it)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

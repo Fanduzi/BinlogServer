@@ -1,9 +1,5 @@
 // Package main writes one binlog segment whose event-header times are the
 // RFC3339 arguments, so an e2e point-in-time window can see the segment.
-// input: output path and one or more UTC timestamps
-// output: a binlog file with magic and one query event per timestamp
-// pos: e2e helper for the epoch-segment restore scenario
-// note: if this file changes, update this header and scripts/e2e/README.md.
 package main
 
 import (

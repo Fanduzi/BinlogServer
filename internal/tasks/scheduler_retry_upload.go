@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: failed upload metadata via failedUploadFileReader, manual and background retry requests, local sealed files, and object storage uploader operations
-// output: retry-upload execution results, background retries of sealed UPLOAD_FAILED rows (a row of an unrepaired earlier-build failback is held until the repair) including a checksum mismatch re-upload and an unfinished checksum re-check, refusal of a name ClassifySegment rejects, ErrFailedUploadLookupNotAvailable when lookup is missing, failure aggregations, and retry metrics snapshots; a TLS transport failure on a retry is warn and degrades health; a retry pass marks the task dirty (UPLOAD) for the health evaluator
-// pos: scheduler upload-retry compensation, background retry loop, and failure-observability logic
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

@@ -1,8 +1,4 @@
 // Package ownership is the pure task-ownership transition from ADR 0011.
-// input: none (no scheduler, database, or clock)
-// output: State, the task row, lease, chain, refusal table, finding set, and the applied-event trace
-// pos: value types for phase, desired, chain, refusal, and findings
-// note: if this file changes, update this header and module README.md.
 package ownership
 
 import "time"

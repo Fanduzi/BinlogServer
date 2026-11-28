@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: an open segment whose sealed upload blocks, and a checkpoint store that records each upsert
-// output: proof that a rotate does not leave the next-file checkpoint visible while the next open file is still absent (design 0009 §27, #441)
-// pos: rotate ordering test for CHECKPOINT_AHEAD false alarms
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

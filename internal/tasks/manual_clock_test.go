@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a start time and durations the test advances by
-// output: a clock whose Now and After replace the wall clock for evaluator waits and metadata pings
-// pos: test double for EvaluatorConfig.Now and EvaluatorConfig.After
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

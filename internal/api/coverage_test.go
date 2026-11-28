@@ -1,8 +1,3 @@
-// Package api provides module-level functionality for api.
-// input: HTTP coverage and restore-plan requests against on-disk segments, including a cluster scheduler and two tasks on one source
-// output: assertions for inside, outside, and boundary answers, an ignored limit, 400 and 405 and 501, and a red full-backup precheck
-// pos: HTTP coverage for ADR 0009 phases 4 and 5
-// note: if this file changes, update this header and module README.md.
 package api
 
 import (

@@ -1,8 +1,3 @@
-// Package assurance provides module-level functionality for assurance.
-// input: catalog rows (with sealed_at and uploaded_at), a task directory of sealed segments, an object store that can HEAD and GET, an optional Chain, the findings open before this pass, each segment's last_verified_at and last ReadMark, a byte budget and the recent tier's share of it (1–100)
-// output: a Report whose Coverage records, per segment, what this pass did to the local copy and to the object (parsed, hashed, HEAD only, skipped, error) and why; the findings it wants open; the open findings it closes and why; the segments whose last_verified_at may advance (content-verified and named by no finding other than UPLOAD_CLOCK_SKEW); a ReadMark per segment read in full (fed back so a forced segment is read once per period); paid bytes; counts of objects with no digest or no comparable size; a listed name whose stat returns not-exist is absent (LOCAL_MISSING when not uploaded); a task-level LOCAL_UNREADABLE keeps a per-file CRITICAL, and a split back into per-file findings copies that severity and detail and closes the task-level one as a split
-// pos: ADR 0009 phase 3 pure verifier (docs/design/0009-phase3-verifier.md); the caller must already be the task owner — this file does not ask
-// note: if this file changes, update this header and module README.md.
 package assurance
 
 import (

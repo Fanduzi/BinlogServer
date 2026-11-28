@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: ApplySealedUpload with fake uploader and file writer
-// output: UPLOADED on a checksum match, UPLOAD_FAILED on upload error, checksum mismatch, or a failed object HEAD, without failing the caller; an empty SHA256 is filled from the sealed file, an existing digest is kept, and stored event times are not overwritten by the fill
-// pos: best-effort upload caller tests
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

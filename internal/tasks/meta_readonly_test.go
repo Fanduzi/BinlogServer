@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a metadata store that refuses writes (read-only) and then recovers
-// output: proof that a dump stopped by a refused metadata write is a CRITICAL finding and not a healthy RUNNING state, and that task events refused by the event store are replayed later
-// pos: regression tests for the #336 re-QA P2/P3 (read-only meta)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

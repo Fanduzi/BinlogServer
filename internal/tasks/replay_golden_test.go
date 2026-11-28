@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: the 47 directory cases of window_golden_test.go
-// output: a byte-for-byte golden of GET /replay (PITRReplay to the end of the chain and to a mid-chain stop, with the data directory replaced by $DATA) and of the storage-health verdict (kind and StorageProblem, with and without a checkpoint), recorded on v0.5.64
-// pos: behavior freeze for ADR 0009 phase 1 (P1-3); REPLAY_GOLDEN_RECORD=1 rewrites testdata/replay/golden.json
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

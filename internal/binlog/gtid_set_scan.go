@@ -1,8 +1,3 @@
-// Package binlog provides module-level functionality for binlog.
-// input: one binlog segment reader, beginning with the 4-byte magic header, and an optional event inspector for the sealed resume index
-// output: the previous-GTIDs set and every MySQL GTID event in that segment, with the byte offset and event-header time of each event; a damaged event size past the file or above 1 GiB returns ErrCorruptEventSize without allocating (#358); in a sealed segment a short event size, a short body or a CRC32 trailer that does not match (ErrEventChecksum, wrapped in ErrCorruptEventSize) is also not readable (#380 QA), and so is a sealed segment cut short: under 4 bytes or ending inside an event header (ErrSegmentTruncated, wrapped in ErrCorruptEventSize, #381)
-// pos: read the transactions a segment actually contains so replay can exclude ones a restored backup already has
-// note: if this file changes, update this header and module README.md.
 package binlog
 
 import (

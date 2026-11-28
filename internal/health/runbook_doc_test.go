@@ -1,17 +1,5 @@
 // Package health — contract between the CRITICAL finding registry and the
 // operator runbook.
-// input: DefaultRegistry() severity, the runbook section of
-//
-//	docs/guide/admin/troubleshooting.md, and bash -n
-//
-// output: a failure when a CRITICAL finding kind has no `### KIND` runbook
-//
-//	entry, when an entry carries no bash block, or when a runbook bash block
-//	does not parse
-//
-// pos: documentation contract test for production-readiness I2 (every
-//
-//	CRITICAL finding has a runbook and its commands are executable)
 package health
 
 import (

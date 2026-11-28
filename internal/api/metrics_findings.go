@@ -1,8 +1,3 @@
-// Package api provides module-level functionality for api.
-// input: the scheduler's finding sink snapshot and the stored open findings
-// output: binlog_server_finding_open{task_id,kind,severity}, binlog_server_findings_reported_total{kind}, binlog_server_finding_sink_errors_total, binlog_server_finding_sink_pending, binlog_server_finding_store_active (ADR 0009)
-// pos: metrics half of the finding sink; a finding is visible here even when its store write failed
-// note: if this file changes, update this header and module README.md.
 package api
 
 import (

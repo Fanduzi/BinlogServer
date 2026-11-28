@@ -1,8 +1,3 @@
-// Package binlog provides module-level functionality for binlog.
-// input: one binlog segment reader, beginning with the 4-byte magic header, and one MySQL GTID uuid:seq
-// output: the byte offset where that GTID event starts, its event-header time, and the copied-event time span of the bytes read
-// pos: locate a MySQL GTID inside a sealed, open, or object-backed segment so replay can stop before it
-// note: if this file changes, update this header and module README.md.
 package binlog
 
 import (

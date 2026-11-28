@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: worker B running at epoch 1; meanwhile another worker claimed epoch 2, failed the task (SEGMENT_NOT_ON_WORKER) and released the lease (” / 2); B wakes up and reads the shared row; the task-row fence rule table
-// output: proof that B stops its dump and leaves the row FAILED with its last_error (no STOPPED / desired STOP / owner cleared rewrite), and that CheckTaskRowFence refuses a release at a newer epoch and judges a missing lease row by the task row
-// pos: regression for ADR 0009 P2-6c (design 0009 §24.4, #421)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

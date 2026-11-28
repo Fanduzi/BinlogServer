@@ -1,8 +1,3 @@
-// Package api provides module-level functionality for api.
-// input: HTTP authorization headers and auth config for protected routes
-// output: request allow/deny decisions (bearer scheme matched case-insensitively), the anonymous GET /auth/config the Consoles read to pick their auth header; every missing, malformed or wrong credential is 401 (bearer mode adds WWW-Authenticate)
-// pos: API security boundary enforcing auth policy before business handlers
-// note: if this file changes, update this header and module README.md.
 package api
 
 import (

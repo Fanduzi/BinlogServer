@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: the stint chain recorded for a task directory (one line per stint; a failback A, B, A is three lines), the identity now reached at the task host:port, and that server's GTID executed and purged sets
-// output: a plan that seals the previous stint's open segment (moved onto the current epoch first; a trailing unfinished transaction is cut before the rename, so the sealed bytes hold complete transactions only) and continues with COM_BINLOG_DUMP_GTID under a new stint prefix ({identity}, or {identity}~{n} when the chain returns to that server), or a permanent SOURCE_SWITCHOVER error naming both identities that leaves the open segment open so a later Start resumes or decides again; a dump error before the next event, including MySQL 1236, uses the same plan
-// pos: VIP switch decision used by the replication runner before a byte from the new server is written
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

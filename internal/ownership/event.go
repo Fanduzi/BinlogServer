@@ -1,8 +1,4 @@
 // Package ownership is the pure task-ownership transition from ADR 0011.
-// input: the event enum in ADR 0011 §3.2, plus the clock the caller passes to Step
-// output: Event and Cause, the only inputs Step reads besides State; Ownerless marks an API-only Start that does not Acquire
-// pos: names of every transition the ADR lists
-// note: if this file changes, update this header and module README.md.
 package ownership
 
 // Kind is one event name from ADR 0011 §3.2. Renew, Sweep, Lock, EvalDirFailed,

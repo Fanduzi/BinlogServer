@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# input: two MySQL 8.0 servers in a GTID pair behind one TCP address, the suite API, and the Percona 8.0 mysqlbinlog client
-# output: with the VIP proxy's connect timeout cleared after connect so idle dumps are not cut, an ERR trap that names the failing line, and mysql helper stderr kept (password warning dropped); proof that a GTID task follows the new primary without mixing files, that a LATEST task stops with SOURCE_SWITCHOVER, that source_chain, source_identity, and binlog_server_source_switchovers describe both paths, that the embedded Console contains the chain view, and that pointing the address back at the old primary stops instead of mixing, that repeated Starts of a stopped task count one stop and do not fail with SEGMENT_NOT_ON_WORKER, that a proper failback (old primary re-synced from the new one) continues as a third stint {identity}~2 with a continuous window, A,B,A~2 replay order, a matching restore checksum and no phantom switch on restart, with the earlier stop resolved and stopped back at 0, and that the stopped LATEST task resumes on the old primary with outcome resumed and stays resumed (stopped 0) after a normal Stop
-# pos: docker coverage for a VIP source switch
-# note: if this file changes, update this header and scripts/e2e/README.md.
 set -Eeuo pipefail
 # #392: name the failing line and command instead of exiting silently.
 trap 'echo "[trace] exit=$? line=$LINENO cmd=$BASH_COMMAND funcs=${FUNCNAME[*]:-main}" >&2' ERR

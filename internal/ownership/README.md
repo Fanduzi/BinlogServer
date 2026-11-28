@@ -18,7 +18,7 @@ ADR 0011 的任务所有权过渡。一个纯函数：当前任务状态加一�
 | `invariant_test.go` | 安全性：固定种子的随机前缀，加深度 3 的有界穷举。字母表含旧 epoch、`StopConfirmed`、`StopExpired`、`Lock`，时钟会跳过租约 TTL |
 | `bottom_scc_test.go` | 底强连通分量检查。起点在 `DumpReady` 之前，所以把这一步换成退避环时，这个测试先失败 |
 | `bound.go` | `FairStepBound`：公平步数的上界。窗口 W 是 `fairDeadlines` 的最大值，`NextDeadline` 是同一组的最小值。读者期限之后、认领集已经开着、又严格早于已有终点的非读者拒绝也在最小值里，不把 W 拉长。目录已经没了、行还没写成链消失时，K 仍算随后的 `ChainOwnerGone`。估大可以，估小是错 |
-| `liveness_test.go` | 活性 (a)(b)(c) 的起点。60 次偏向游走加上 `FAILED` / `CHAIN_OWNER_GONE`。能搜完的起点要求观察步数 ≤ `FairStepBound`；两者相等时，界再减一就装不下。检查方法写在文件头 |
+| `liveness_test.go` | 活性 (a)(b)(c) 的起点。60 次偏向游走加上 `FAILED` / `CHAIN_OWNER_GONE`。能搜完的起点要求观察步数 ≤ `FairStepBound`；两者相等时，界再减一就装不下 |
 | `time_region.go` | 公平搜索的时间区域。一张表列出 `Step` 的每条时间比较。边界 c 和 c±1ns 保持精确，只有严格更早的差值饱和 |
 | `observe_test.go` | 公平步图。状态键用上面的边界，不存绝对 now。底强连通分量要么含 `RUNNING`，要么是 ADR 字面量里的单个操作员 `FAILED`。`FairTerminal` 只用来对账。唯一的时间步是 `NextDeadline`。超过状态上限或单种子时间预算是失败 |
 | `bound_rand_test.go` | 至少 300 个带种子的随机配置，含 `CanRead` 恢复这一环境步。穷尽比例必须是 1，超过状态上限的种子是失败。底强连通分量按种类计数。更多种子用 `FAIR_BOUND_SEEDS` |
@@ -44,8 +44,3 @@ ADR 0011 的任务所有权过渡。一个纯函数：当前任务状态加一�
 
 - Upstream: 无。不导入调度器，不打开数据库。
 - Downstream: 调度器的启动、停止、失败、认领和链确认调用 `Step`，不再自己推阶段。`Ownerless` 的 Start 写下空 owner 的 `STARTING`。停在 `STOPPING` 时，`Ownerless` 的 Start 只把期望改成 RUN，租约和 epoch 不动。集群元数据池用 `SessionKillBound` 武装会话超时。catalog 一致性（F7）不在本包。
-
-## Update Rule
-
-- 成员、接口或依赖变化时，同时改本文件和根 `README.md` 的 Modules。
-- 事件或意图变化时，改对应 Go 文件头的 input/output/pos。

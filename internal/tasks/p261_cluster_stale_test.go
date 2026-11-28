@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: three in-process cluster schedulers sharing one MemoryLease and one health store, with a wall clock (lease renew stamps that clock onto task_leases)
-// output: proof that only the _health holder opens WARNING HEALTH_STALE on _cluster (subject = task id, never fence, epoch 0), that a task younger than the effective stale floor does not open it, and that a failed ListHealth neither opens nor closes
-// pos: regression for ADR 0009 P2-6.1 (design 0009 §28); the in-process stand-in for the 3-node QA row
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

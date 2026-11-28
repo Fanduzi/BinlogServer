@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: the replay inventory (sealed segments and the highest open epoch), each segment's bytes through OpenTaskSegment, the storage-health damage cut, and whether object storage is configured
-// output: GET /window: the window internal/assurance derives (WindowOf), plus one damaged-segment, stored-hole, unreadable-segment (with the reason, #381) or duplicated-source-file break when storage health stops the chain early, the same cutoff /replay uses
-// pos: adapter only (ADR 0009 phase 1, P1-2): reads bytes and projects rows; the derivation lives in internal/assurance/window.go
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

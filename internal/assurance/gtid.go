@@ -1,8 +1,3 @@
-// Package assurance provides module-level functionality for assurance.
-// input: MySQL GTID logs of segments (binlog.SegmentGTIDLog) and sweep-time interval summaries (binlog.SegmentSummary)
-// output: the GTID hole judgements I3 uses: inside one segment, between neighbouring source files, and across a source switch
-// pos: the only copy (moved from tasks/window.go in ADR 0009 phase 1); Check and WindowOf both use it
-// note: if this file changes, update this header and module README.md.
 package assurance
 
 import (

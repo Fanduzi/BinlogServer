@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a finding store whose write is slow or blocked, and a scheduler sink
-// output: WaitFindingSink stays in the final flush until the store returns, and quiet stays false while that flush is in flight
-// pos: shutdown and #490 coverage for the finding sink's in-flight bit
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

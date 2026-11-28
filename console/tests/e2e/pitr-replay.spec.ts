@@ -1,8 +1,3 @@
-// input: healthy dashboard mock whose selected replay names have fixed UTC event spans
-// output: proof the task drawer builds a stop-only and a start+stop mysqlbinlog command, rejects a bad datetime, downloads that window, builds a stop_gtid command that stops before one transaction, and builds a start_gtid_set command that skips transactions the backup already has
-// pos: Playwright coverage for the Console point-in-time restore drill
-// note: if this file changes, update this header and console/tests/e2e/README.md
-
 import { test, expect, type Download } from '@playwright/test'
 import { registerMockRoutes } from './fixtures/mock-routes'
 import { mysqlRestoreCommand } from './fixtures/restore-command'

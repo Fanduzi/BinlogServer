@@ -1,8 +1,3 @@
-// input: healthy dashboard mock scenario with task list and detail endpoints
-// output: regression coverage for task detail drawer content and action affordances
-// pos: Playwright E2E coverage for opening task detail from the task workspace
-// note: if this file changes, update this header and console/tests/e2e/README.md
-
 import { test, expect } from '@playwright/test'
 import { registerMockRoutes } from './fixtures/mock-routes'
 

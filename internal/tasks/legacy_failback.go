@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a task directory, its .source-chain, and its SOURCE_SWITCHOVER events (a builds before the failback fix wrote a failback A, B, A without a third chain line and with A's first-stint names)
-// output: a plan that moves each segment of a later stint back to that stint's name ({identity}~{n}.{binlog}), proven by the GTID sets recorded at each switch; or a refusal naming the files when the order cannot be proven; the storage alert and replay cutoff for both; and the repair itself (a journal, the renames, the catalog rows, the checkpoint file name, the chain) run before the runner starts
-// pos: upgrade path for task directories written by v0.5.57 / 0a84917a after a real failback; the second class of storageHealth (legacyFailbackIn shares its ledger, ADR 0007)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

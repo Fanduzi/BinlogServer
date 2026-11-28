@@ -1,8 +1,4 @@
 // Package ownership is the pure task-ownership transition from ADR 0011.
-// input: Check and CheckStep
-// output: direct predicate tests, a seeded random safety walk, and a bounded exhaustive walk
-// pos: safety half of ADR 0011 §4.1; random prefixes are not a liveness proof
-// note: if this file changes, update this header and module README.md.
 package ownership
 
 import (

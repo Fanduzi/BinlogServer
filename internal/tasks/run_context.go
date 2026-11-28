@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: the process run context from App.Run
-// output: SetRunContext (every runner context derives from it), WaitRuns (bounded join of runTask goroutines), ErrShuttingDown for a start after the run context ended
-// pos: task runner ownership and shutdown; a shutdown cancel is not an operator Stop, so desired RUN is kept and the next start resumes the task
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

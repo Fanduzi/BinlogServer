@@ -1,8 +1,3 @@
-// Package assurance provides module-level functionality for assurance.
-// input: the retained replay segments in chain order, each already scanned, plus the window breaks
-// output: whether a UTC second or one MySQL GTID is inside the retained chain, the segment prefix that covers it, and the mysqlbinlog stop offset; prechecks for a restore of that answer
-// pos: the coverage and restore-plan decision on the existing chain (ADR 0009 phases 4 and 5); no second index
-// note: if this file changes, update this header and module README.md.
 package assurance
 
 import (

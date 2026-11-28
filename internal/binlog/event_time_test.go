@@ -1,8 +1,3 @@
-// Package binlog provides module-level functionality for binlog.
-// input: in-memory binlog segments with event-header timestamps
-// output: assertions for the first and last copied-event time, a file-header timestamp that is not coverage, and a segment with no timed event
-// pos: regression coverage for the point-in-time span reader
-// note: if this file changes, update this header and module README.md.
 package binlog
 
 import (

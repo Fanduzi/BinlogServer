@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# input: mysql80, the suite API, and the task data directory
-# output: proof that several mid-dump source restarts on the suite all-in-one leave RETRY_BACKOFF then RUNNING, never FAILED or SEGMENT_NOT_ON_WORKER, and that a LATEST task with no copied event yet still pulls rows committed during the outage; the pulled binlog stays checksum-clean with each GTID once
-# pos: docker coverage for a mid-dump source outage
-# note: if this file changes, update this header and scripts/e2e/README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

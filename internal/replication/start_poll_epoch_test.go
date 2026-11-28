@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: cluster scheduler stop/start under a concurrent GET /api/tasks/{id} poll, in-memory lease, and a scripted binlog stream
-// output: proof that each cycle ends RUNNING, renews the lease, writes mysql-bin.000001.open.eN, and does not report SEGMENT_NOT_ON_WORKER
-// pos: operator loop for the epoch-0 start race under task polling
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

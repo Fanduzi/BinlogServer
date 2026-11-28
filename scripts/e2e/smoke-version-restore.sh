@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# input: compose mysql57 and mysql84, the suite API on 127.0.0.1:18080, docker, curl, jq
-# output: each source's post-start binlog restored onto a fresh instance of the same major version, with CHECKSUM TABLE and row text equal to the source
-# pos: D4 restore proof for MySQL 5.7 and MySQL 8.4 LTS, run from the quick profile on every PR
-# note: if this file changes, update this header and module README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

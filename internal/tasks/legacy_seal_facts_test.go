@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: sealed and open segments copied from the ledger testdata, and a sealed name with no file
-// output: assertions that a row the legacy failback repair writes from disk carries the file's seal facts, an open row carries none, and a sealed row whose file cannot be read asks the catalog to clear stale facts
-// pos: regression for #351 QA P3 (repair rewrote rows without facts; a repointed row kept a stale sha256)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

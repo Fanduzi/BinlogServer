@@ -1,8 +1,3 @@
-// Package assurance provides module-level functionality for assurance.
-// input: the live ledger fixture, catalog rows copied from it, and in-memory object stores that fail, cancel or change between passes
-// output: proof that Coverage records what each pass checked; that Disappeared closes a finding only for a subject checked by the method that detects it; that cancel and errors leave unreached subjects unverified; that a cancelled pass leaves an unread forced file at STAT and does not close its LOCAL_UNREADABLE; that a deadline-cut pass closes nothing it did not read; that last_verified_at advances only on content checks; that open findings force a recheck; that clock skew, missing local copies and missing digests are reported; that concurrent passes share the budget safely; and that the rotation bounds the gap
-// pos: coverage-model tests for the phase 3 verifier (docs/design/0009-phase3-verifier.md §6)
-// note: if this file changes, update this header and module README.md.
 package assurance
 
 import (

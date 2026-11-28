@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: a task directory whose chain is A then B, a VIP that now reaches A again after A caught up from B, and a later restart on A
-// output: assertions that a failback to a server already in the chain records a new stint (A, B, A), writes files under a stint prefix that cannot reuse A's earlier names, that B's open segment from an older epoch is sealed under B before that stint opens, that a restart on that stint records no new switch, and that a stop mid-dump leaves the open segment open while a continued switch seals it
-// pos: runner-level coverage for the A→B→A failback chain
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

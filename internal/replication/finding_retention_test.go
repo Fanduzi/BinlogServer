@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: a runner bound to a recording finding sink, with failing catalog writes and event appends
-// output: proof that S5 (retention could not record an unverified upload), S6 (RETENTION_REMOVED event lost) and the post-seal S8/S9 upload outcomes reach the finding sink
-// pos: fault-injection tests for the runner half of ADR 0009 phase 0
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

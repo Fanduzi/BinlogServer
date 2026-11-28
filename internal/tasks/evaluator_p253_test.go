@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: segments with intra-file GTID holes, waived evidence ranges, checkpoints ahead of the chain, and a source switch
-// output: failback opens no false GTID_HOLE, a waiver closes the finding, intra-file holes produce canonical evidence ranges, CHECKPOINT_AHEAD stays managed, and assurance switches with the source chain
-// pos: design 0009 §22.5 (P2-5.3)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (
