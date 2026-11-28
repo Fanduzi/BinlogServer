@@ -1,6 +1,6 @@
 // Package binlog provides module-level functionality for binlog.
 // input: a segment file's os.FileInfo and a value computed from its bytes
-// output: FileStamp (size, mtime and, where the OS has it, ctime) and stampCache, a bounded per-path cache that is valid only while the file's stamp is unchanged; touch -r keeps the mtime but not the ctime, so an in-place edit is read again (#380 QA); ForgetFile drops a path from every cache for the rewrite the stamp cannot see (same ctime tick), called by the rehasher; SegmentTouches is WalkOps, which counts every StampOf plus Stat, Open and ReadDir
+// output: FileStamp (size, mtime and, where the OS has it, ctime) and stampCache, a bounded per-path cache that is valid only while the file's stamp is unchanged; touch -r keeps the mtime but not the ctime, so an in-place edit is read again (#380 QA); ForgetFile drops a path from the read caches and sealed resume index for the rewrite the stamp cannot see (same ctime tick), called by the rehasher; SegmentTouches is WalkOps, which counts every StampOf plus Stat, Open and ReadDir
 // pos: shared by the ledger contents, sealed-corrupt, damage and positions caches and the health evaluator's directory fingerprint
 // note: if this file changes, update this header and module README.md.
 package binlog
@@ -96,4 +96,5 @@ func ForgetFile(path string) {
 	summaryCache.forget(path)
 	sealedCorruptCache.forget(path)
 	sealSumsCache.forget(path)
+	forgetSealedGTIDs(path)
 }

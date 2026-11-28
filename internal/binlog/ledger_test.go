@@ -1,6 +1,6 @@
 // Package binlog provides module-level functionality for binlog.
 // input: the real GTID task directory in testdata/ledger/live and temporary copies with a segment removed, rewritten or added
-// output: assertions on the ledger interface: binlog order, per-segment GTID ranges and headers, the stored set, holes with and without the start set, a missing directory, a rewritten file read again, the open tail, the sealed set and the resume set
+// output: assertions on the ledger interface: binlog order, per-segment GTID ranges and headers, stored sets, holes, missing/rewritten files, the open tail and resume set, and the absence of sealed event scans after restart
 // pos: unit coverage at the segment ledger's interface (ADR 0006)
 // note: if this file changes, update this header and module README.md.
 package binlog
@@ -154,6 +154,49 @@ func TestReadSegmentContentsMatchesLedger(t *testing.T) {
 	}
 	if fromBytes.GTIDs.String() != fromDir.GTIDs.String() || fromBytes.Log.Previous != fromDir.Log.Previous {
 		t.Fatalf("bytes %q dir %q", fromBytes.GTIDs.String(), fromDir.GTIDs.String())
+	}
+}
+
+// A fresh process should not parse any unchanged sealed event bodies.
+func TestLedgerSealedResumeAfterRestart(t *testing.T) {
+	dir := copyLedgerDir(t, filepath.Join("testdata", "ledger", "live"))
+	requireResumeStamp(t, filepath.Join(dir, "mysql-bin.000004"))
+	want := ledgerLiveUUID + ":1-184"
+	if _, got, ok := LedgerAt(dir).ResumeGTID("mysql", ledgerLiveUUID+":1-9"); !ok || got != want {
+		t.Fatalf("first resume = %q, %v; want %q", got, ok, want)
+	}
+	segs, err := LedgerAt(dir).Segments()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, seg := range segs {
+		summaryCache.forget(seg.Path)
+		damageCache.forget(seg.Path + "\x00" + seg.Named.Source)
+	}
+	old := makeEventBody
+	t.Cleanup(func() { makeEventBody = old })
+	makeEventBody = func(n int) []byte {
+		t.Fatal("restart rescanned an unchanged sealed segment")
+		return nil
+	}
+	l := LedgerAt(dir)
+	if l.IsDamaged() {
+		t.Fatal("healthy chain flagged as damaged")
+	}
+	if _, got, ok := l.ResumeGTID("mysql", ledgerLiveUUID+":1-9"); !ok || got != want {
+		t.Fatalf("warm resume = %q, %v; want %q", got, ok, want)
+	}
+	for _, seg := range segs {
+		if seg.Named.Open {
+			continue
+		}
+		info, err := os.Stat(seg.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, scanned := damageCache.get(seg.Path+"\x00"+seg.Named.Source, StampOf(info)); scanned {
+			t.Fatalf("restart walked event headers in %s", seg.Name)
+		}
 	}
 }
 

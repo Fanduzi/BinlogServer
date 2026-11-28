@@ -1,5 +1,5 @@
 // Package binlog provides module-level functionality for binlog.
-// input: one task segment directory (or, for bytes that are not in one, a single segment reader)
+// input: one task segment directory and its optional sealed resume index (or, for bytes that are not in one, a single segment reader)
 // output: the segment ledger: the segments in binlog order, each segment's GTID ranges and previous-GTIDs header, the stored GTID set and the sealed segments' set, holes inside it, the first damaged segment with its recovery sets, and the resumable open tail with the GTID set a resume continues from (seed, sealed segments and tail, #391)
 // pos: the one answer to "what does this task directory durably hold"; the runner's resume, /window, /replay, storage alerts, stored-hole detection, legacy failback repair and observability all ask it (ADR 0006)
 // note: if this file changes, update this header and module README.md.
@@ -21,13 +21,15 @@ import (
 // one (LedgerAt) for each question so the answer reflects the disk now.
 // A Ledger is not safe for concurrent use.
 type Ledger struct {
-	dir      string
-	listed   bool
-	entries  []os.DirEntry
-	segs     []LedgerSegment
-	listErr  error
-	contents  map[string]ledgerScan
-	summaries map[string]summaryScan
+	dir             string
+	listed          bool
+	entries         []os.DirEntry
+	segs            []LedgerSegment
+	listErr         error
+	contents        map[string]ledgerScan
+	summaries       map[string]summaryScan
+	sealGTIDs       sealGTIDIndex
+	loadedSealGTIDs bool
 }
 
 // LedgerSegment is one segment file in the directory.
@@ -145,13 +147,30 @@ func (l *Ledger) Stored() GTIDSet {
 func (l *Ledger) SealedStored() GTIDSet {
 	out := GTIDSet{}
 	segs, _ := l.Segments()
+	added := sealGTIDIndex{}
 	for _, seg := range segs {
 		if seg.Named.Open {
 			continue
 		}
-		if c, err := l.Summary(seg.Name); err == nil {
+		set, entry, ok, scanned := readSealedGTIDs(seg, l.sealedIndex()[seg.Name])
+		if scanned {
+			added[seg.Name] = entry
+		}
+		if ok {
+			out.AddAll(set)
+		} else if c, err := l.Summary(seg.Name); err == nil {
 			out.AddAll(c.GTIDs)
 		}
+	}
+	if len(added) > 0 {
+		if l.sealGTIDs == nil {
+			l.sealGTIDs = sealGTIDIndex{}
+		}
+		for name, entry := range added {
+			l.sealGTIDs[name] = entry
+		}
+		// A read-only or full disk still gets the exact same union.
+		_ = updateSealGTIDs(l.dir, added, "")
 	}
 	return out
 }

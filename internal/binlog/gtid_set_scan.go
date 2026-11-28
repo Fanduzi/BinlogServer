@@ -1,5 +1,5 @@
 // Package binlog provides module-level functionality for binlog.
-// input: one binlog segment reader, beginning with the 4-byte magic header
+// input: one binlog segment reader, beginning with the 4-byte magic header, and an optional event inspector for the sealed resume index
 // output: the previous-GTIDs set and every MySQL GTID event in that segment, with the byte offset and event-header time of each event; a damaged event size past the file or above 1 GiB returns ErrCorruptEventSize without allocating (#358); in a sealed segment a short event size, a short body or a CRC32 trailer that does not match (ErrEventChecksum, wrapped in ErrCorruptEventSize) is also not readable (#380 QA), and so is a sealed segment cut short: under 4 bytes or ending inside an event header (ErrSegmentTruncated, wrapped in ErrCorruptEventSize, #381)
 // pos: read the transactions a segment actually contains so replay can exclude ones a restored backup already has
 // note: if this file changes, update this header and module README.md.
@@ -126,7 +126,7 @@ type SegmentSummary struct {
 // scanSegmentGTIDsBounded scans with remaining bytes left in r (-1 unknown).
 // sealed makes a size past remaining ErrCorruptEventSize instead of a torn tail.
 func scanSegmentGTIDsBounded(r io.Reader, remaining int64, sealed bool) (SegmentGTIDLog, error) {
-	out, _, err := scanSegment(r, remaining, sealed, true)
+	out, _, err := scanSegment(r, remaining, sealed, true, nil)
 	return out, err
 }
 
@@ -134,13 +134,13 @@ func scanSegmentGTIDsBounded(r io.Reader, remaining int64, sealed bool) (Segment
 // log: same bytes, same errors, but only the transaction set, header and
 // count are kept.
 func scanSegmentSummaryBounded(r io.Reader, remaining int64, sealed bool) (SegmentSummary, error) {
-	_, sum, err := scanSegment(r, remaining, sealed, false)
+	_, sum, err := scanSegment(r, remaining, sealed, false, nil)
 	return sum, err
 }
 
 // scanSegment is the shared walk. keepEvents keeps the per-event refs in the
 // returned log; the summary is always built.
-func scanSegment(r io.Reader, remaining int64, sealed bool, keepEvents bool) (SegmentGTIDLog, SegmentSummary, error) {
+func scanSegment(r io.Reader, remaining int64, sealed, keepEvents bool, inspect func(hdr, body []byte)) (SegmentGTIDLog, SegmentSummary, error) {
 	var out SegmentGTIDLog
 	sum := SegmentSummary{GTIDs: GTIDSet{}}
 	magic := make([]byte, 4)
@@ -228,6 +228,9 @@ func scanSegment(r io.Reader, remaining int64, sealed bool, keepEvents bool) (Se
 					out.Events = append(out.Events, ref)
 				}
 			}
+		}
+		if inspect != nil {
+			inspect(hdr, body)
 		}
 		offset += eventSize
 	}
