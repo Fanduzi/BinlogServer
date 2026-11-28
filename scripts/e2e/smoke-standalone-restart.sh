@@ -114,6 +114,7 @@ wait_finding() { # kind subject
   echo "finding $1/$2 never opened: $(open_findings)" >&2; return 1
 }
 wait_no_finding_kind() {
+  # The evaluator closes findings asynchronously, independent of task state.
   local i
   for i in $(seq 1 120); do
     open_findings | jq -e --arg k "$1" 'all(.[]; .kind!=$k)' >/dev/null && return 0
@@ -313,7 +314,7 @@ locked_cases() { # flavor src id data log db
 
   start_server "$data" "$WORK/task.key" "$slog"
   wait_state "$id" RUNNING
-  assert_no_finding_kind TASK_RECORDS_FAILED
+  wait_no_finding_kind TASK_RECORDS_FAILED
   write_rows "$flavor" "$src" "$6" 151 160
   wait_caught_up "$flavor" "$src" "$id"
   log "right key again: task resumed"
@@ -345,7 +346,6 @@ key_after_tasks_case() { # flavor src db
   chmod 600 "$WORK/adopt-map.json"
   "$ROOT_DIR/scripts/adopt-leftovers.sh" --api "$API" --map "$WORK/adopt-map.json" --start
   wait_state "$id" RUNNING
-  # The evaluator closes the finding asynchronously, independent of task state.
   wait_no_finding_kind TASK_UNADOPTED
   write_rows "$flavor" "$src" "$db" 166 170
   wait_caught_up "$flavor" "$src" "$id"

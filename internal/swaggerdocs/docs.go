@@ -2087,7 +2087,9 @@ const docTemplate = `{
                 "META_LOCK_STALLED",
                 "SOURCE_UNREACHABLE",
                 "TASK_FAILED",
-                "MIXED_VERSION"
+                "MIXED_VERSION",
+                "DRILL_FAILED",
+                "DRILL_REFUSED"
             ],
             "x-enum-varnames": [
                 "FindingTaskPersistFailed",
@@ -2113,7 +2115,9 @@ const docTemplate = `{
                 "FindingMetaLockStalled",
                 "FindingSourceUnreachable",
                 "FindingTaskFailed",
-                "FindingMixedVersion"
+                "FindingMixedVersion",
+                "FindingDrillFailed",
+                "FindingDrillRefused"
             ]
         },
         "tasks.FindingSeverity": {

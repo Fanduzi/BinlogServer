@@ -900,11 +900,6 @@ func (e *Evaluator) unsavedOpen(id string) ([]health.Finding, bool) {
 	return u.open, ok
 }
 
-// persistFailure summarises the tasks whose health could not be stored.
-func (e *Evaluator) persistFailure() (ids []string, err error, since time.Time) {
-	return e.persistFailureFrom(true)
-}
-
 // persistFailureFrom: prune false reads no task row (the metadata store may
 // not answer, design §25), so tasks no longer ours are not dropped.
 func (e *Evaluator) persistFailureFrom(prune bool) (ids []string, err error, since time.Time) {

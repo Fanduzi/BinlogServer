@@ -253,13 +253,13 @@ func TestPersistFailure_DropsClusterUnsavedAfterHealthLeaseLost(t *testing.T) {
 	e.noteUnsaved(ClusterFindingTask, nil, errors.New("super-read-only"))
 	e.healthHeld.Store(true)
 
-	ids, err, _ := e.persistFailure()
+	ids, err, _ := e.persistFailureFrom(true)
 	if err == nil || len(ids) != 1 || ids[0] != ClusterFindingTask {
 		t.Fatalf("persistFailure ids=%v err=%v, want the latched _cluster failure while holding _health", ids, err)
 	}
 
 	e.healthHeld.Store(false)
-	ids, err, _ = e.persistFailure()
+	ids, err, _ = e.persistFailureFrom(true)
 	if err != nil || len(ids) != 0 {
 		t.Fatalf("persistFailure ids=%v err=%v, want the stale _cluster entry dropped after losing _health", ids, err)
 	}

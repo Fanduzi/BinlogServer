@@ -410,7 +410,6 @@
     "internal/replication:uploadedTakeoverSyncer.Close": 1,
     "internal/replication:uploadedTakeoverSyncer.StartSync": 1,
     "internal/replication:uploadedTakeoverSyncer.StartSyncGTID": 1,
-    "internal/tasks:Evaluator.persistFailure": 1,
     "internal/tasks:Evaluator.signalTasks": 1,
     "internal/tasks:FailedUploadFiles": 1,
     "internal/tasks:FileSourceIdentity": 1,

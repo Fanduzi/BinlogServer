@@ -460,6 +460,8 @@ definitions:
     - SOURCE_UNREACHABLE
     - TASK_FAILED
     - MIXED_VERSION
+    - DRILL_FAILED
+    - DRILL_REFUSED
     type: string
     x-enum-varnames:
     - FindingTaskPersistFailed
@@ -486,6 +488,8 @@ definitions:
     - FindingSourceUnreachable
     - FindingTaskFailed
     - FindingMixedVersion
+    - FindingDrillFailed
+    - FindingDrillRefused
   tasks.FindingSeverity:
     enum:
     - CRITICAL

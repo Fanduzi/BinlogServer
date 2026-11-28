@@ -148,12 +148,12 @@ func summaryIntraHole(set binlog.GTIDSet) (string, int64, bool) {
 	var foundSeq int64
 	found := false
 	for uuid, ranges := range set {
-		for i := 1; i < len(ranges); i++ {
-			missing := ranges[i-1].Hi + 1
-			if !found || missing < foundSeq || (missing == foundSeq && uuid < foundUUID) {
-				found, foundUUID, foundSeq = true, uuid, missing
-			}
-			break
+		if len(ranges) < 2 {
+			continue
+		}
+		missing := ranges[0].Hi + 1
+		if !found || missing < foundSeq || (missing == foundSeq && uuid < foundUUID) {
+			found, foundUUID, foundSeq = true, uuid, missing
 		}
 	}
 	return foundUUID, foundSeq, found

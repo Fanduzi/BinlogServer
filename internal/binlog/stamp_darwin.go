@@ -1,3 +1,5 @@
+//go:build darwin
+
 // Package binlog provides module-level functionality for binlog.
 // input: Darwin file stat metadata
 // output: file change time and device/inode identity

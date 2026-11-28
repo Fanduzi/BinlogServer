@@ -580,10 +580,10 @@ func TestSealOpenSegmentFile_CutsUnfinishedTailBeforeSealing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer fh.Close()
 	contents, err := binlog.ReadSealedSegmentContents(fh)
-	if err != nil {
-		t.Fatalf("sealed contents: %v", err)
+	closeErr := fh.Close()
+	if err != nil || closeErr != nil {
+		t.Fatalf("sealed contents: read %v, close %v", err, closeErr)
 	}
 	assertGTID(t, "mysql", contents.GTIDs.String(), sampleGTID+":10")
 }

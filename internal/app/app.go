@@ -1,6 +1,6 @@
 // Package app provides module-level functionality for app.
 // input: runtime config, PRODUCTION environment flag, control-plane listen_addr, persisted task state, resolved cluster worker id, scheduler/runner/meta store dependencies, process context
-// output: role-aware application lifecycle control with production and non-loopback control-plane auth checks, a PRODUCTION refuse when EncryptionKey is empty, metadata/source isolation, data_dir wired for on-disk file listing, a desired_run reconcile before Restore, ClaimRunnableTasks on start and claim ticks, worker startup removal of a crashed .takeover-* temp in each task directory before tasks are claimed, standalone MemoryLease, LeaseManager as seal verifier, the upload client wired as the retention object deleter and as the reader for a sealed UPLOADED segment, background retry of sealed UPLOAD_FAILED rows on the worker when upload is configured, background KILL of a Binlog Dump left open because Stop could not reach the source, the post-seal upload bounded by meta.timeout.upload_sec, a bounded ordered shutdown: cancel runCtx (every task runner derives from it), join runners (WaitRuns), join background goroutines including the bounded HTTP shutdown (idle keep-alives and connections that have not sent a request are closed first, including one that reaches StateNew or StateIdle after that close has started (the shutting flag is stored before the idle snapshot), so they do not consume the budget), retry an owed record save, then the finding sink's last flush (WaitFindingSink); nothing this run started writes data_dir after Run returns, and shutdown Cluster mode requires the dump fence and logs when migration 000004 is missing.; the always-on ADR 0009 P2-3 health evaluator and rehasher; the phase 3 verifier on the background group after Restore (standalone always, cluster skipped until ADR 0011); a startup HEAD of the object store (2s) that logs at warn level, names the bucket and endpoint without secrets, and records /api/health detail without refusing startup; a TLS transport failure in that probe degrades health, other probe failures leave status ok (storage can be down; local capture still runs; a blackholed endpoint delays listen by up to that 2s), and one cluster evaluation after Restore so a task-record clear is stored before the API listens; in cluster mode one tasks.LeaseClock is shared by the scheduler (WithLeaseClock) and the runner (WithWriteFence) for the data-plane write fence (ADR 0009 P2-6b, #417); the scheduler is also the runner's WithChainGate so rotate and the health evaluator share HoldChain (#441); startVerifier passes upload.bucket into the verifier so an incomplete object pass names that bucket; cluster meta uses OpenClusterMeta with the session-kill bound; the meta DSN is rewritten with meta.tls before the pool opens and a bare dial error is prefixed meta.tls (ADR 0012); upload.tls.ca_file is the object-storage trust store when set; WithClusterMode is set when mode is cluster so coverage and restore-plan return 501
+// output: role-aware application lifecycle control with production and non-loopback control-plane auth checks, a PRODUCTION refuse when EncryptionKey is empty, metadata/source isolation, data_dir wired for on-disk file listing, a desired_run reconcile before Restore, ClaimRunnableTasks on start and claim ticks, worker startup removal of a crashed .takeover-* temp in each task directory before tasks are claimed, standalone MemoryLease, LeaseManager as seal verifier, the upload client wired as the retention object deleter and as the reader for a sealed UPLOADED segment, background retry of sealed UPLOAD_FAILED rows on the worker when upload is configured, background KILL of a Binlog Dump left open because Stop could not reach the source, the post-seal upload bounded by meta.timeout.upload_sec, a bounded ordered shutdown: cancel runCtx (every task runner derives from it), join runners (WaitRuns), join background goroutines including the bounded HTTP shutdown (idle keep-alives and connections that have not sent a request are closed first, including one that reaches StateNew or StateIdle after that close has started (the shutting flag is stored before the idle snapshot), so they do not consume the budget), retry an owed record save, then the finding sink's last flush (WaitFindingSink); nothing this run started writes data_dir after Run returns, and shutdown Cluster mode requires the dump fence and logs when migration 000004 is missing.; the always-on ADR 0009 P2-3 health evaluator and rehasher; the phase 3 verifier on the background group after Restore (standalone always, cluster on the task lease holder via VerifyAllows, ADR 0011); a startup HEAD of the object store (2s) that logs at warn level, names the bucket and endpoint without secrets, and records /api/health detail without refusing startup; a TLS transport failure in that probe degrades health, other probe failures leave status ok (storage can be down; local capture still runs; a blackholed endpoint delays listen by up to that 2s), and one cluster evaluation after Restore so a task-record clear is stored before the API listens; in cluster mode one tasks.LeaseClock is shared by the scheduler (WithLeaseClock) and the runner (WithWriteFence) for the data-plane write fence (ADR 0009 P2-6b, #417); the scheduler is also the runner's WithChainGate so rotate and the health evaluator share HoldChain (#441); startVerifier passes upload.bucket into the verifier so an incomplete object pass names that bucket; cluster meta uses OpenClusterMeta with the session-kill bound; the meta DSN is rewritten with meta.tls before the pool opens and a bare dial error is prefixed meta.tls (ADR 0012); upload.tls.ca_file is the object-storage trust store when set; WithClusterMode is set when mode is cluster so coverage and restore-plan return 501
 // note P2-6.1 (§28): health.stale_after_sec (0 = 5×sweep, then the ADR 0011 floor max(2×sweep+lock_wait, min(S, RTO))) is EvaluatorConfig.StaleAfter
 // note P2-6.2 (§30): health.node_gone_after_sec (0 = max(3×sweep, lease_ttl+2×sweep)) is EvaluatorConfig.NodeGoneAfter
 // note ADR 0011: the scheduler gets cluster.storage, the refusal cap, and the meta cluster gate when the store implements it
@@ -19,7 +19,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	_ "net/http/pprof"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -466,6 +465,9 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	if workerEnabled {
 		spawn(func() { scheduler.RunDumpCleanupRetry(runCtx) })
+		// standalone 也跑认领 sweep：LEASE_DEGRADED（磁盘写满等 EpochLost）
+		// 在 dated refusal 到期后拉回 RUNNING，不必等人工 Start 或重启。
+		spawn(func() { startWorkerClaimLoop(runCtx, scheduler, 2*time.Second) })
 	}
 	if workerEnabled && uploadConfigured {
 		// 封存文件在本进程磁盘上。后台补传复用 RetryFailedUploads，不新增上传实现。
@@ -486,8 +488,6 @@ func (a *App) Run(ctx context.Context) error {
 					5*time.Second,
 				)
 			})
-			// 定期认领 STARTING 与租约已过期任务，驱动分发后的任务进入真实执行。
-			spawn(func() { startWorkerClaimLoop(runCtx, scheduler, 2*time.Second) })
 		}
 	}
 
@@ -1150,9 +1150,6 @@ func startWorkerRegistrationRenewLoop(
 func startWorkerHealthServer(ctx context.Context, listenAddr string, timeoutCfg config.HTTPServerTimeoutConfig) (string, error) {
 	// 该服务只做最小探活语义，不承载业务读写。
 	mux := http.NewServeMux()
-	// pprof handlers register on DefaultServeMux; mount the subtree for
-	// diagnostics (heap/allocs profiling during replay catch-up).
-	mux.Handle("/debug/pprof/", http.DefaultServeMux)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -1412,9 +1409,10 @@ func placeProbe(msg, bucket, endpoint string) string {
 }
 
 // startVerifier runs the phase 3 verifier on the background group. Standalone
-// (no cluster lease) always verifies. Cluster skips every task until ADR 0011
-// defines Allows; this process does not call the lease loop. The drill DSN
-// is not logged and is not dialed.
+// (no cluster lease) always verifies. Cluster asks the scheduler's
+// VerifyAllows — only the task lease holder verifies, because the local
+// bytes live on the holder's disk (ADR 0011 per_node, phase 3 §10). The
+// drill DSN is not logged; it is dialed only by a due restore drill.
 func startVerifier(ctx context.Context, cfg config.Config, scheduler *tasks.Scheduler, objects tasks.ObjectHeadOpener, spawn func(func())) {
 	vc := tasks.VerifierConfig{
 		DataDir:            cfg.DataDir,
@@ -1427,9 +1425,14 @@ func startVerifier(ctx context.Context, cfg config.Config, scheduler *tasks.Sche
 		ObjectRecent:       time.Duration(cfg.Verify.ObjectRecentSec) * time.Second,
 		Objects:            tasks.NewObjectStore(objects),
 		ObjectBucket:       cfg.UploadBucket,
+		Drill: tasks.DrillConfig{
+			DSN:      cfg.Verify.DrillDSN,
+			Every:    time.Duration(cfg.Verify.DrillEverySec) * time.Second,
+			CheckSQL: cfg.Verify.DrillCheckSQL,
+		},
 	}
 	if isClusterMode(cfg) {
-		vc.Allows = func(context.Context, string) (bool, error) { return false, nil }
+		vc.Allows = scheduler.VerifyAllows
 	}
 	v := tasks.NewVerifier(scheduler, vc)
 	scheduler.SetVerifier(v)
