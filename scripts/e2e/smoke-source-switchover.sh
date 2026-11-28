@@ -987,7 +987,7 @@ assert_switch_metric "$gtid_id" stopped eq 0
 echo "[failback] evidence: chain $(paste -sd, "$chain_file") current $OLD_UUID prefix $OLD_UUID~2 metric continued=2 stopped=0"
 
 task_dir="$(abs_path "$DATA_DIR/$gtid_id")"
-stint_files="$(find "$task_dir" -maxdepth 1 -type f -name "$OLD_UUID~2.*" -printf '%f\n' | sort)"
+stint_files="$(find "$task_dir" -maxdepth 1 -type f -name "$OLD_UUID~2.*" -exec basename {} \; | sort)"
 if [[ -z "$stint_files" ]]; then
   echo "no $OLD_UUID~2 files: $(ls "$task_dir")" >&2
   exit 1

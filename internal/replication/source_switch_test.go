@@ -375,6 +375,80 @@ func TestRun_FilePos1236OnNewServerContinuesByGTID(t *testing.T) {
 	}
 }
 
+// attempt-21 R2: a FILE_POS resume whose file names another source's stint
+// space lands past uncovered events on the connected source — file numbers
+// are per-server, so the position skips committed GTIDs the GTID set would
+// have streamed. The resume must fall back to the stored GTID set instead.
+func TestRun_FilePosResumeOnForeignStintContinuesByGTID(t *testing.T) {
+	const oldID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+	const newID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "task-1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeSourceChain(filepath.Join(dir, "task-1"), []string{oldID, newID}); err != nil {
+		t.Fatal(err)
+	}
+	ours := oldID + ":1-4," + newID + ":1-4003596"
+	fetcher := &fakeSourceMetaFetcher{serverUUID: newID}
+	syncer := &fakeSyncer{connID: 11, streamer: &fakeStreamer{results: []streamResult{{err: context.Canceled}}}}
+	runner := &MySQLRunner{
+		dataDir: dir,
+		fetcher: fetcher,
+		checkpointStore: &fakeRunnerCheckpointStore{loadOK: true, loadCheckpoint: binlog.Checkpoint{
+			File: "mysql-bin.000278", Pos: 40000, GTIDSet: ours,
+		}},
+		newSyncer: func(goreplication.BinlogSyncerConfig) binlogSyncer { return syncer },
+		writerOpener: func(_ tasks.Task, fileName string, initialPos uint32) (io.Closer, *binlog.Writer, string, error) {
+			return &fakeCloser{}, binlog.NewWriter(&fakeSyncFile{}, binlog.Checkpoint{File: fileName, Pos: initialPos}), filepath.Join(dir, "task-1", fileName), nil
+		},
+		killDump: func(tasks.SourceConfig, uint32) error { return nil },
+	}
+	if err := runner.Run(context.Background(), newRunnerTask(tasks.StartConfig{
+		Mode: tasks.StartModeFilePos, File: "mysql-bin.000278", Pos: 40000,
+	})); err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatalf("err %v", err)
+	}
+	if syncer.startPosCalls != 0 || syncer.startGTIDCalls != 1 {
+		t.Fatalf("pos=%d gtid=%d: foreign-stint file/pos resume must convert to GTID", syncer.startPosCalls, syncer.startGTIDCalls)
+	}
+}
+
+// Same-source FILE_POS resumes keep working: the file's stint owner is the
+// connected source, so the position is in that source's own file space.
+func TestRun_FilePosResumeOnOwnStintStaysFilePos(t *testing.T) {
+	const newID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "task-1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeSourceChain(filepath.Join(dir, "task-1"), []string{newID}); err != nil {
+		t.Fatal(err)
+	}
+	fetcher := &fakeSourceMetaFetcher{serverUUID: newID}
+	syncer := &fakeSyncer{connID: 11, streamer: &fakeStreamer{results: []streamResult{{err: context.Canceled}}}}
+	runner := &MySQLRunner{
+		dataDir: dir,
+		fetcher: fetcher,
+		checkpointStore: &fakeRunnerCheckpointStore{loadOK: true, loadCheckpoint: binlog.Checkpoint{
+			File: "mysql-bin.000278", Pos: 40000, GTIDSet: newID + ":1-4003596",
+		}},
+		newSyncer: func(goreplication.BinlogSyncerConfig) binlogSyncer { return syncer },
+		writerOpener: func(_ tasks.Task, fileName string, initialPos uint32) (io.Closer, *binlog.Writer, string, error) {
+			return &fakeCloser{}, binlog.NewWriter(&fakeSyncFile{}, binlog.Checkpoint{File: fileName, Pos: initialPos}), filepath.Join(dir, "task-1", fileName), nil
+		},
+		killDump: func(tasks.SourceConfig, uint32) error { return nil },
+	}
+	if err := runner.Run(context.Background(), newRunnerTask(tasks.StartConfig{
+		Mode: tasks.StartModeFilePos, File: "mysql-bin.000278", Pos: 40000,
+	})); err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatalf("err %v", err)
+	}
+	if syncer.startPosCalls != 1 || syncer.startGTIDCalls != 0 {
+		t.Fatalf("pos=%d gtid=%d: own-stint file/pos resume must stay FILE_POS", syncer.startPosCalls, syncer.startGTIDCalls)
+	}
+}
+
 func TestRun_SwitchAtStartStopsWhenGTIDMissing(t *testing.T) {
 	const oldID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 	const newID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -469,4 +543,78 @@ func asPermanent(err error, pe **tasks.PermanentError) bool {
 	}
 	*pe = got
 	return true
+}
+
+// A switch can cut the stream inside a transaction: its GTID event reached
+// the open segment but the checkpoint the next dump requests only covers
+// complete transactions, so the new source sends that transaction again.
+// Sealing must cut the torn tail or the sealed segment counts the GTID as
+// stored and the re-sent copy raises a permanent SEGMENT_OVERLAP (h1run9
+// attempt-7: a-side mysql-bin.000127 sealed with GTID 3970180's header and
+// a cut Table_map; the b-side segment then stored the same GTID again).
+func TestSealOpenSegmentFile_CutsUnfinishedTailBeforeSealing(t *testing.T) {
+	dir := t.TempDir()
+	seg := newDiskSegment()
+	seg.txn(10)
+	cut := int64(len(seg.buf))
+	seg.gtid(sampleGTID, 11)
+	seg.begin()
+	seg.rows()
+	path := filepath.Join(dir, "task-1", "mysql-bin.000001.open.e1")
+	seg.write(t, path)
+
+	runner := newDiskRunner(dir, &fakeSyncer{}, &fakeRunnerCheckpointStore{})
+	task := epochTask(tasks.StartConfig{Mode: tasks.StartModeGTID, GTIDSet: sampleGTID + ":1-10"})
+	if err := runner.sealOpenSegmentFile(context.Background(), task, path, "owner"); err != nil {
+		t.Fatalf("seal: %v", err)
+	}
+	sealed := filepath.Join(dir, "task-1", "mysql-bin.000001")
+	info, err := os.Stat(sealed)
+	if err != nil {
+		t.Fatalf("sealed file: %v", err)
+	}
+	if info.Size() != cut {
+		t.Fatalf("sealed size %d, want the file cut at %d", info.Size(), cut)
+	}
+	fh, err := os.Open(sealed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents, err := binlog.ReadSealedSegmentContents(fh)
+	closeErr := fh.Close()
+	if err != nil || closeErr != nil {
+		t.Fatalf("sealed contents: read %v, close %v", err, closeErr)
+	}
+	assertGTID(t, "mysql", contents.GTIDs.String(), sampleGTID+":10")
+}
+
+// A failed cut is loud, not silent: the runner raises
+// OPEN_TAIL_CUT_FAILED and still seals the segment.
+func TestSealOpenSegmentFile_SignalsWhenCutFails(t *testing.T) {
+	dir := t.TempDir()
+	seg := newDiskSegment()
+	seg.txn(10)
+	seg.gtid(sampleGTID, 11)
+	seg.begin()
+	seg.rows()
+	path := filepath.Join(dir, "task-1", "mysql-bin.000001.open.e1")
+	seg.write(t, path)
+
+	prev := truncateFile
+	truncateFile = func(string, int64) error { return errors.New("cut denied") }
+	defer func() { truncateFile = prev }()
+
+	var findings []tasks.Finding
+	runner := newDiskRunner(dir, &fakeSyncer{}, &fakeRunnerCheckpointStore{})
+	runner.BindFindings(func(f tasks.Finding) { findings = append(findings, f) }, nil)
+	task := epochTask(tasks.StartConfig{Mode: tasks.StartModeGTID, GTIDSet: sampleGTID + ":1-10"})
+	if err := runner.sealOpenSegmentFile(context.Background(), task, path, "owner"); err != nil {
+		t.Fatalf("seal: %v", err)
+	}
+	if len(findings) != 1 || findings[0].Kind != tasks.FindingOpenTailCutFailed || findings[0].Severity != tasks.FindingCritical {
+		t.Fatalf("findings %+v, want one critical OPEN_TAIL_CUT_FAILED", findings)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "task-1", "mysql-bin.000001")); err != nil {
+		t.Fatalf("the segment still seals: %v", err)
+	}
 }

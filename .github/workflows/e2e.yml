@@ -431,7 +431,8 @@ jobs:
     # TABLE at the boundary. The v0.5.57 legs build 0a84917a, so full history.
     name: e2e-upgrade-failback (${{ matrix.case }} from ${{ matrix.old_ref }})
     if: ${{ !github.event.inputs.e2e_profile || github.event.inputs.e2e_profile == 'upgrade-failback' }}
-    runs-on: ubuntu-latest
+    # The replay must use MySQL 8.0 tools; ubuntu-latest now ships 8.4.
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     strategy:
       fail-fast: false
@@ -474,7 +475,7 @@ jobs:
       - name: Check host mysqlbinlog is 8.0, install PyMySQL for the load writer
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq python3-pymysql
+          sudo apt-get install -y -qq mysql-client-8.0 mysql-server-core-8.0 python3-pymysql
           python3 -c 'import pymysql'
           mysqlbinlog --version
           mysqlbinlog --version | grep -Eq 'Ver 8\.0\.|Distrib 8\.0\.| 8\.0\.[0-9]+'

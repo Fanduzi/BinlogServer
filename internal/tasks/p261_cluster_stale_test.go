@@ -291,6 +291,40 @@ func TestClusterHealthStaleClosesWhenTaskGone(t *testing.T) {
 	}
 }
 
+func TestClusterHealthStaleIgnoresPeerMemoryGhost(t *testing.T) {
+	// ck0022: syncTasksFromStore upserts memory and never prunes, so a task
+	// deleted via the API on another node lingers in this node's memory. The
+	// store list is the authoritative subject set in cluster mode; the ghost
+	// must not keep deriving HEALTH_STALE.
+	c := newStaleCluster(t)
+	task := c.putOwned("7", "n2", 4, c.start.Add(-6*time.Minute), true)
+	s1, e1 := c.node("n1", []Task{task}, false)
+	_, _ = c.node("n2", []Task{task}, false)
+	_, _ = c.node("n3", []Task{task}, false)
+	ctx := context.Background()
+	if err := e1.SweepNow(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := staleOpen(t, c.hs); len(got) != 1 {
+		t.Fatalf("setup %+v, want one open", got)
+	}
+	delete(c.store.tasks, "7")
+	// s1.tasks still holds the ghost, exactly like a peer that only syncs
+	// upserts from the store.
+	s1.mu.Lock()
+	if _, ok := s1.tasks["7"]; !ok {
+		s1.mu.Unlock()
+		t.Fatal("fixture lost the ghost before the check ran")
+	}
+	s1.mu.Unlock()
+	if err := e1.SweepNow(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := staleOpen(t, c.hs); len(got) != 0 {
+		t.Fatalf("ghost task kept the stale finding alive: %+v", got)
+	}
+}
+
 func TestClusterHealthStaleListFailureDoesNotOpenOrClose(t *testing.T) {
 	c := newStaleCluster(t)
 	task := c.putOwned("7", "n2", 4, c.start.Add(-6*time.Minute), true)

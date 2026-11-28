@@ -462,7 +462,7 @@ func NewScheduler(opts ...Option) *Scheduler {
 		stalledAfter:          defaultStalledAfter,
 		internalReadTimeout:   3 * time.Second,
 		internalWriteTimeout:  5 * time.Second,
-		internalLeaseTimeout:  2 * time.Second,
+		internalLeaseTimeout:  10 * time.Second,
 		internalUploadTimeout: 30 * time.Second,
 		eventLanes:            make(map[string]*eventLane),
 		pendingDumps:          make(map[string]DumpCleanup),

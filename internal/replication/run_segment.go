@@ -92,6 +92,10 @@ func (s *openSegment) close() {
 // and the batch window has passed; otherwise the flushed checkpoint is held
 // in unsaved. Every event used to write both, so a 20k-event transaction did
 // ~28k meta INSERTs (#391).
+//
+// fsync rides the same boundary: durability is only owed where a checkpoint
+// may advance, so non-commit events stay in the page cache and a crash drops
+// them back to the last flushed commit — the resume set refetches them.
 func (s *openSegment) appendAndPersist(raw []byte, next binlog.Checkpoint, commit bool) error {
 	// A thawed owner reaches here with events it read before it froze.
 	if err := s.r.fenceWrite(s.task, "append"); err != nil {
@@ -102,17 +106,20 @@ func (s *openSegment) appendAndPersist(raw []byte, next binlog.Checkpoint, commi
 	}
 	// 只有 writer flush 成功后才推进 checkpoint：
 	// “已推进 checkpoint” 在语义上等价于“数据已安全落盘”。
-	if err := s.writer.FlushAndCheckpoint(); err != nil {
-		return err
+	if commit {
+		if err := s.writer.FlushAndCheckpoint(); err != nil {
+			return err
+		}
 	}
-
-	checkpoint := s.writer.CurrentCheckpoint()
-	s.pos = checkpoint.Pos
+	// s.pos 是追加游标,不是持久化游标:进程内重连要在事务中途
+	// 续传,靠的就是文件里已写入的字节;落盘边界由 checkpoint 管。
+	s.pos = next.Pos
 	if !commit {
 		// Inside a transaction: keep the last saved checkpoint, which is
 		// behind these bytes. The open-tail reconcile reads them back.
 		return nil
 	}
+	checkpoint := s.writer.CurrentCheckpoint()
 	s.unsaved = &checkpoint
 	if checkpointBatchWindow > 0 && !s.lastSavedAt.IsZero() && time.Since(s.lastSavedAt) < checkpointBatchWindow {
 		return nil
@@ -245,6 +252,15 @@ func (s *openSegment) rotate(logPos uint32, raw []byte, nextFile string, nextPos
 		return err
 	}
 	s.file = nil
+	// The seal, the next-file checkpoint and the open are one chain update
+	// under the chain lock: an evaluator snapshot taken mid-rotate never
+	// sees the sealed name on disk while a row still names the open copy
+	// (a phantom "on the chain twice" SEGMENT_OVERLAP, h1run9).
+	release := func() {}
+	if r.chainGate != nil {
+		release = r.chainGate.HoldChain(task.ID)
+	}
+	defer release()
 	// Magic only: the file/pos name opened before a 1236 fallback,
 	// or a rotate that arrived before any copied event. Sealing it
 	// catalogs a segment mysqlbinlog --verify-binlog-checksum rejects.
@@ -312,11 +328,6 @@ func (s *openSegment) rotate(logPos uint32, raw []byte, nextFile string, nextPos
 	// The upload is after the open and outside the lock: a hung put must
 	// not pin the lease, and must not leave "checkpoint on the next file,
 	// file not listed" visible for the whole put (#441).
-	release := func() {}
-	if r.chainGate != nil {
-		release = r.chainGate.HoldChain(task.ID)
-	}
-	defer release()
 	if r.checkpointStore != nil {
 		if err := r.checkpointStore.UpsertCheckpoint(ctx, task.ID, s.checkpointAt(s.name, s.pos)); err != nil {
 			return checkpointWriteError(err)

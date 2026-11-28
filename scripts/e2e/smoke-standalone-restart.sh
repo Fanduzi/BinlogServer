@@ -113,20 +113,19 @@ wait_finding() { # kind subject
   done
   echo "finding $1/$2 never opened: $(open_findings)" >&2; return 1
 }
+wait_no_finding_kind() {
+  # The evaluator closes findings asynchronously, independent of task state.
+  local i
+  for i in $(seq 1 120); do
+    open_findings | jq -e --arg k "$1" 'all(.[]; .kind!=$k)' >/dev/null && return 0
+    sleep 0.5
+  done
+  echo "finding $1 never closed: $(open_findings)" >&2; return 1
+}
 assert_no_finding_kind() {
   if open_findings | jq -e --arg k "$1" 'any(.[]; .kind==$k)' >/dev/null; then
     echo "unexpected $1: $(open_findings)" >&2; return 1
   fi
-}
-wait_no_finding_kind() {
-  # Poll: the evaluator closes the finding on a sweep after the fix that
-  # opened it, so a one-shot read can still see the finding it just cleared.
-  local i
-  for i in $(seq 1 120); do
-    open_findings | jq -e --arg k "$1" 'any(.[]; .kind==$k)' >/dev/null || return 0
-    sleep 0.5
-  done
-  echo "unexpected $1 still open: $(open_findings)" >&2; return 1
 }
 
 create_body() { # flavor port name [gtid_set]

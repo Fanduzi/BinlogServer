@@ -1,6 +1,6 @@
 // Package replication provides module-level functionality for replication.
 // input: the stint chain recorded for a task directory (one line per stint; a failback A, B, A is three lines), the identity now reached at the task host:port, and that server's GTID executed and purged sets
-// output: a plan that seals the previous stint's open segment (moved onto the current epoch first) and continues with COM_BINLOG_DUMP_GTID under a new stint prefix ({identity}, or {identity}~{n} when the chain returns to that server), or a permanent SOURCE_SWITCHOVER error naming both identities that leaves the open segment open so a later Start resumes or decides again; a dump error before the next event, including MySQL 1236, uses the same plan
+// output: a plan that seals the previous stint's open segment (moved onto the current epoch first; a trailing unfinished transaction is cut before the rename, so the sealed bytes hold complete transactions only) and continues with COM_BINLOG_DUMP_GTID under a new stint prefix ({identity}, or {identity}~{n} when the chain returns to that server), or a permanent SOURCE_SWITCHOVER error naming both identities that leaves the open segment open so a later Start resumes or decides again; a dump error before the next event, including MySQL 1236, uses the same plan
 // pos: VIP switch decision used by the replication runner before a byte from the new server is written
 // note: if this file changes, update this header and module README.md.
 package replication
@@ -8,6 +8,7 @@ package replication
 import (
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -332,6 +333,18 @@ func (r *MySQLRunner) prepareSourceIdentity(ctx context.Context, task tasks.Task
 	}
 	recorded := chain[len(chain)-1]
 	session.active = recorded
+	// A FILE_POS resume is only meaningful in the file space of the source
+	// that wrote it: file numbering is per-server and a checkpoint position
+	// recorded under another identity lands past uncovered events (attempt-21
+	// R2 anchored mid-000278 on the new source and skipped 7849 committed
+	// GTIDs forever). When the resume file's stint owner is not the connected
+	// source, the GTID set is the only honest resume — it names stored
+	// coverage directly and cannot skip forward.
+	if start.Mode == tasks.StartModeFilePos && start.File != "" {
+		if idx := tasks.SourceStintOf(start.File, chain); idx >= 0 && chain[idx] != connected && strings.TrimSpace(gtidFallback) != "" {
+			start = tasks.StartConfig{Mode: tasks.StartModeGTID, GTIDSet: strings.TrimSpace(gtidFallback)}
+		}
+	}
 	if recorded == connected {
 		marker := loadResumeGTID(dir)
 		session.resumeGTID = marker
@@ -580,6 +593,25 @@ func (r *MySQLRunner) sealForeignOpens(ctx context.Context, task tasks.Task, dir
 func (r *MySQLRunner) sealOpenSegmentFile(ctx context.Context, task tasks.Task, path, owner string) error {
 	if path == "" {
 		return nil
+	}
+	// Cut a trailing unfinished transaction before sealing, the same way
+	// reconcileOpenTail does on a resume: the GTID set the next dump requests
+	// only covers complete transactions, so the source sends the unfinished
+	// one again whole. A sealed segment that keeps those bytes counts its
+	// GTID as stored and the re-sent copy reports SEGMENT_OVERLAP (h1run9
+	// attempt-7: a-side mysql-bin.000127 sealed with GTID 3970180's header
+	// and a cut Table_map; the b-side segment then stored it again).
+	if tail, ok := binlog.ScanOpenTail(path); ok && tail.Truncate {
+		info, statErr := os.Stat(path)
+		switch {
+		case statErr != nil || tail.CutOffset <= 0 || tail.CutOffset > info.Size():
+		case func() bool { cutErr := truncateFile(path, tail.CutOffset); return cutErr != nil }():
+			log.Printf("open tail truncate failed on seal task=%s path=%s offset=%d", task.ID, path, tail.CutOffset)
+			r.signalFail(tasks.Finding{TaskID: task.ID, Kind: tasks.FindingOpenTailCutFailed, Subject: tail.File, Severity: tasks.FindingCritical,
+				Detail: fmt.Sprintf("could not cut unfinished transaction %s at offset %d of %s while sealing on a source switch; the segment seals with the partial transaction and its GTID is counted stored", tail.PartialGTID, tail.CutOffset, path)})
+		default:
+			log.Printf("open tail cut unfinished transaction on seal task=%s path=%s gtid=%s offset=%d", task.ID, path, tail.PartialGTID, tail.CutOffset)
+		}
 	}
 	if !segmentHasEvents(path) {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {

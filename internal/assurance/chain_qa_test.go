@@ -144,6 +144,22 @@ func TestSecondInteriorHole(t *testing.T) {
 	}
 }
 
+// An order snapshot taken before a seal still names the open file while the
+// same segment is already on disk under its sealed name. The chain resolves
+// the rename instead of reading the segment's contents as missing, which
+// would report a phantom CHECKPOINT_AHEAD band equal to that segment's span.
+func TestOpenOrderEntryResolvesSealedRename(t *testing.T) {
+	for _, sealed := range []string{"mysql-bin.000007", "mysql-bin.000007.sealed.e1"} {
+		f := live(t)
+		if err := os.Rename(filepath.Join(f.dir, qs7), filepath.Join(f.dir, sealed)); err != nil {
+			t.Fatal(err)
+		}
+		if vs := f.check(t); has(vs, I5CheckpointAhead, "") {
+			t.Errorf("sealed as %s: mid-scan rename read as missing content: %s", sealed, kinds(vs))
+		}
+	}
+}
+
 // SelectReplayFiles keeps only the highest open epoch of a source file; the
 // lower one it drops on purpose is not missing from the order.
 func TestOrderSkipsSupersededOpenEpoch(t *testing.T) {
