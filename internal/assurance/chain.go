@@ -1,18 +1,16 @@
 // Package assurance provides module-level functionality for assurance.
 // input: Inputs: the task's chain order, catalog rows, task directory ledger, object listing snapshot, checkpoint, start set and recorded source switches
-// output: the backup chain: its segments with where each one is readable, and the I1-I7 violations of ADR 0009 plus the order self-check, each a closed Kind with the segments involved and the evidence; an unset upload grace is 15 minutes; since P2-3 I4 includes open copies on the replay order (same content only: GTIDs intersect or one file is a byte prefix of the other) and an empty leftover open file is INFO I4_EMPTY_LEFTOVER; ChainSteps is WalkOps (stat, open, readdir and every file stamp), so a nested walk cannot skip the count by avoiding the call in Segments
+// output: the backup chain: its segments with where each one is readable, and the I1-I7 violations of ADR 0009 plus the order self-check, each a closed Kind with the segments involved and the evidence; an unset upload grace is 15 minutes; since P2-3 I4 includes open copies on the replay order (same content only: GTIDs intersect or one file is a byte prefix of the other) and an empty leftover open file is INFO I4_EMPTY_LEFTOVER; an order entry that still names an open file resolves its sealed rename (SealedRenameCandidates) so a mid-scan rotate is not read as missing content; ChainSteps is WalkOps (stat, open, readdir and every file stamp), so a nested walk cannot skip the count by avoiding the call in Segments
 // note P2-5.1 (design 0009 §20.2): a local size is compared with a sealed row only for a legacy segment with no .seal-sha256 line and not while a legacy failback is planned; an object size mismatch is I6_OBJECT_SIZE_MISMATCH
 // note P2-5.3 (design 0009 §22): Switches suppress cross-stint I3_GTID_HOLE (switchHole); CheckCheckpoint is separate from Check so I5 stays out of the chain cache
+// note ck0020: a same-prefix index gap is I2 only when the missing span is not GTID-covered by the chain (gapCovered); a source purge past a covered resume loses redundancy, not coverage
 // pos: the one answer to "is this backup complete, and where is each part" (ADR 0009 phase 1); depends on binlog only
 // note #405: an open file of only header events is never an I4 copy (every copy of a source file starts with the same header)
 // note: if this file changes, update this header and module README.md.
 package assurance
 
 import (
-	"bytes"
 	"fmt"
-	"io"
-	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -159,9 +157,11 @@ type Segment struct {
 	// (no listing, no key) or is not there. ObjectListed tells which.
 	Object       *int64
 	ObjectListed bool
-	// Contents is what the local file stores; nil when it is not readable.
-	Contents *binlog.SegmentContents
-	ReadErr  error
+	// Summary is what the local file stores as a GTID set, header and event
+	// count; nil when it is not readable. The per-event log is not held:
+	// a long chain keeps only intervals (ck0015).
+	Summary *binlog.SegmentSummary
+	ReadErr error
 }
 
 // Chain is one task's backup chain. It is not safe for concurrent use.
@@ -207,13 +207,21 @@ func (c *Chain) Segments() []Segment {
 		seg := Segment{Name: name, Row: rows[name]}
 		seg.Named, _ = binlog.ClassifySegment(name)
 		if c.in.Local != nil && c.in.Local.Dir() != "" {
-			if info, err := binlog.Stat(filepath.Join(c.in.Local.Dir(), name)); err == nil && info.Mode().IsRegular() {
-				seg.Local, seg.LocalSize = true, info.Size()
-				contents, err := c.in.Local.Contents(name)
-				if err != nil {
-					seg.ReadErr = err
-				} else {
-					seg.Contents = &contents
+			// The order snapshot predates the scan: a seal may have renamed
+			// an open file since, so the same segment can be on disk under
+			// its sealed name. Resolve by segment identity so a mid-scan
+			// rotate is not read as missing content.
+			names := append([]string{name}, binlog.SealedRenameCandidates(name)...)
+			for _, n := range names {
+				if info, err := binlog.Stat(filepath.Join(c.in.Local.Dir(), n)); err == nil && info.Mode().IsRegular() {
+					seg.Local, seg.LocalSize = true, info.Size()
+					sum, err := c.in.Local.Summary(n)
+					if err != nil {
+						seg.ReadErr = err
+					} else {
+						seg.Summary = &sum
+					}
+					break
 				}
 			}
 		}
@@ -274,12 +282,12 @@ func (c *Chain) CheckBody(now time.Time) []Violation {
 	type group struct {
 		prefix string
 		seq    uint64
-		log    binlog.SegmentGTIDLog
+		sum    binlog.SegmentSummary
 		first  string
 		id     string // identityOf of the group's first segment (failback UUID prefix)
 	}
 	var prev *group
-	var before []binlog.GTIDEventRef
+	before := binlog.GTIDSet{}
 	stored := c.storedSet(segs)
 	repeats := c.sealedRepeats(segs, nil)
 	for i := range segs {
@@ -309,13 +317,12 @@ func (c *Chain) CheckBody(now time.Time) []Violation {
 			other := &segs[oi]
 			add(I4Overlap, other.Name+" "+seg.Name, sealedTwiceDetail(other, seg), seg.Name, other.Name)
 		}
-		if seg.Contents != nil && c.mysql() {
-			log := seg.Contents.Log
-			if uuid, n, hole := intraSegmentHole(log.Events); hole {
+		if seg.Summary != nil && c.mysql() {
+			if uuid, n, hole := summaryIntraHole(seg.Summary.GTIDs); hole {
 				add(I3GTIDHole, fmt.Sprintf("%s:%d", uuid, n), fmt.Sprintf("gtid hole in %s at %s:%d", seg.Name, uuid, n), seg.Name)
 			}
 			// I4: transactions stored twice.
-			mine := seg.Contents.GTIDs
+			mine := seg.Summary.GTIDs
 			if both := mine.Minus(mine.Minus(held)); !both.IsEmpty() {
 				add(I4Overlap, both.String(), fmt.Sprintf("segment %s stores %s again", seg.Name, both.String()), seg.Name)
 			}
@@ -323,39 +330,45 @@ func (c *Chain) CheckBody(now time.Time) []Violation {
 		}
 		// I2/I3 between neighbouring source files.
 		if idOK {
-			var log binlog.SegmentGTIDLog
-			if seg.Contents != nil {
-				log = seg.Contents.Log
+			sum := binlog.SegmentSummary{GTIDs: binlog.GTIDSet{}}
+			if seg.Summary != nil {
+				sum = binlog.SegmentSummary{
+					GTIDs:       seg.Summary.GTIDs.Clone(),
+					Previous:    seg.Summary.Previous,
+					HasPrevious: seg.Summary.HasPrevious,
+					EventCount:  seg.Summary.EventCount,
+				}
 			}
 			if prev != nil && prev.prefix == prefix && prev.seq == seg.Named.Seq {
-				if !prev.log.HasPrevious && log.HasPrevious {
-					prev.log.HasPrevious, prev.log.Previous = true, log.Previous
+				if !prev.sum.HasPrevious && sum.HasPrevious {
+					prev.sum.HasPrevious, prev.sum.Previous = true, sum.Previous
 				}
-				prev.log.Events = append(prev.log.Events, log.Events...)
+				prev.sum.GTIDs.AddAll(sum.GTIDs)
+				prev.sum.EventCount += sum.EventCount
 			} else {
 				if prev != nil {
-					if prev.prefix == prefix && seg.Named.Seq > prev.seq+1 {
+					if prev.prefix == prefix && seg.Named.Seq > prev.seq+1 && !gapCovered(stored, sum) {
 						add(I2IndexGap, fmt.Sprintf("%d..%d", prev.seq+1, seg.Named.Seq-1),
 							fmt.Sprintf("source files between %s and %s are missing", prev.first, seg.Name), seg.Name, prev.first)
 					}
-					before = append(before, prev.log.Events...)
-					if c.mysql() && seg.Contents != nil {
+					before.AddAll(prev.sum.GTIDs)
+					if c.mysql() && seg.Summary != nil {
 						var hole bool
 						if prev.prefix != prefix {
 							// §22.2: a recorded stint boundary is not an I3 hole.
 							nextID := identityOf(seg.Named.Source)
 							if !switched[prev.id] && !switched[nextID] {
-								hole = switchHole(stored, before, log)
+								hole = summarySwitchHole(stored, before, sum)
 							}
 						} else {
-							hole = gtidHole(prev.log, log)
+							hole = summaryGTIDHole(prev.sum, sum)
 						}
 						if hole {
 							add(I3GTIDHole, prev.first+" "+seg.Name, fmt.Sprintf("gtid hole between %s and %s", prev.first, seg.Name), seg.Name, prev.first)
 						}
 					}
 				}
-				prev = &group{prefix: prefix, seq: seg.Named.Seq, log: log, first: seg.Name, id: identityOf(seg.Named.Source)}
+				prev = &group{prefix: prefix, seq: seg.Named.Seq, sum: sum, first: seg.Name, id: identityOf(seg.Named.Source)}
 			}
 		}
 		c.checkCopies(seg, now, add)
@@ -422,7 +435,7 @@ func (c *Chain) emptyLeftover(segs []Segment, i int) bool {
 	if seg.LocalSize < 4+19 {
 		return true
 	}
-	if seg.Contents != nil && (!seg.Contents.GTIDs.IsEmpty() || len(seg.Contents.Log.Events) > 0) {
+	if seg.Summary != nil && (!seg.Summary.GTIDs.IsEmpty() || seg.Summary.EventCount > 0) {
 		return false
 	}
 	return binlog.PreambleOnly(filepath.Join(c.in.Local.Dir(), seg.Name))
@@ -463,100 +476,6 @@ func (c *Chain) sealedRepeats(segs []Segment, counts func(earlier, later *Segmen
 
 func sealedTwiceDetail(earlier, later *Segment) string {
 	return fmt.Sprintf("source file %s is on the chain twice: %s and %s", later.Named.Source, earlier.Name, later.Name)
-}
-
-// sameBytesSpan reports that two sealed segments of one source file may
-// hold the same events: either is unreadable (nothing proves otherwise), or
-// their GTIDs intersect (MySQL, both sides with GTIDs), or their event
-// position ranges overlap. A side with no GTIDs (junk, magic-only,
-// header-only, zeros) is judged by positions, never by an empty intersection.
-func (c *Chain) sameBytesSpan(a, b *Segment) bool {
-	if a.Contents == nil || b.Contents == nil {
-		return true
-	}
-	if c.mysql() && !a.Contents.GTIDs.IsEmpty() && !b.Contents.GTIDs.IsEmpty() {
-		both := a.Contents.GTIDs.Minus(a.Contents.GTIDs.Minus(b.Contents.GTIDs))
-		return !both.IsEmpty()
-	}
-	if c.in.Local == nil {
-		return true
-	}
-	as, ae, aok := binlog.SegmentPositions(filepath.Join(c.in.Local.Dir(), a.Name))
-	bs, be, bok := binlog.SegmentPositions(filepath.Join(c.in.Local.Dir(), b.Name))
-	if !aok || !bok {
-		return true
-	}
-	return as < be && bs < ae
-}
-
-// sameOpenCopy reports that a pair with an open member holds the same
-// content (#372 openstale/openhand): their GTIDs intersect (MySQL, both
-// sides with GTIDs), or one file's bytes are a prefix of the other's. An
-// open file of a later epoch that continues the sealed one is not a copy.
-func (c *Chain) sameOpenCopy(a, b *Segment) bool {
-	if a.Contents != nil && b.Contents != nil && c.mysql() && !a.Contents.GTIDs.IsEmpty() && !b.Contents.GTIDs.IsEmpty() {
-		both := a.Contents.GTIDs.Minus(a.Contents.GTIDs.Minus(b.Contents.GTIDs))
-		return !both.IsEmpty()
-	}
-	if c.in.Local == nil || !a.Local || !b.Local {
-		return false
-	}
-	// A preamble (format description, previous GTIDs) starts every copy of
-	// a source file, including an open file that has just resumed it on a
-	// later epoch and holds no transaction yet: that is not a second copy
-	// (QA #404, after the legacy failback repair).
-	for _, s := range []*Segment{a, b} {
-		if s.Named.Open && binlog.HeaderEventsOnly(filepath.Join(c.in.Local.Dir(), s.Name)) {
-			return false
-		}
-	}
-	return bytePrefix(filepath.Join(c.in.Local.Dir(), a.Name), filepath.Join(c.in.Local.Dir(), b.Name))
-}
-
-// bytePrefix: the shorter file's bytes are the start of the longer one.
-// minCopyBytes is the magic plus one v4 event header.
-const minCopyBytes = 4 + 19
-
-var binlogMagic = []byte{0xfe, 'b', 'i', 'n'}
-
-func bytePrefix(pa, pb string) bool {
-	fa, err := binlog.Open(pa)
-	if err != nil {
-		return false
-	}
-	defer fa.Close()
-	fb, err := binlog.Open(pb)
-	if err != nil {
-		return false
-	}
-	defer fb.Close()
-	// Both files must hold the magic and at least one event header: anything
-	// shorter is an empty leftover or not a binlog, never a copy.
-	for _, f := range []*os.File{fa, fb} {
-		st, err := f.Stat()
-		if err != nil || st.Size() < minCopyBytes {
-			return false
-		}
-	}
-	magic := make([]byte, 4)
-	if _, err := fa.ReadAt(magic, 0); err != nil || !bytes.Equal(magic, binlogMagic) {
-		return false
-	}
-	ba, bb := make([]byte, 64<<10), make([]byte, 64<<10)
-	for {
-		na, ea := io.ReadFull(fa, ba)
-		nb, eb := io.ReadFull(fb, bb)
-		n := na
-		if nb < n {
-			n = nb
-		}
-		if !bytes.Equal(ba[:n], bb[:n]) {
-			return false
-		}
-		if ea != nil || eb != nil {
-			return n > 0 || (na == 0 && nb == 0)
-		}
-	}
 }
 
 // checkCopies is I6 and I7 for one segment.
@@ -650,8 +569,8 @@ func (c *Chain) checkOffChainRows(add func(Kind, string, string, ...string)) {
 func (c *Chain) storedSet(segs []Segment) binlog.GTIDSet {
 	set := binlog.GTIDSet{}
 	for _, s := range segs {
-		if s.Contents != nil && s.Contents.Log.HasPrevious {
-			if prev, err := binlog.ParseGTIDSet(s.Contents.Log.Previous); err == nil {
+		if s.Summary != nil && s.Summary.HasPrevious {
+			if prev, err := binlog.ParseGTIDSet(s.Summary.Previous); err == nil {
 				set.AddAll(prev)
 			}
 			break
@@ -661,11 +580,23 @@ func (c *Chain) storedSet(segs []Segment) binlog.GTIDSet {
 		set.AddAll(start)
 	}
 	for _, s := range segs {
-		if s.Contents != nil {
-			set.AddAll(s.Contents.GTIDs)
+		if s.Summary != nil {
+			set.AddAll(s.Summary.GTIDs)
 		}
 	}
 	return set
+}
+
+// gapCovered: every transaction the source executed before the first segment
+// after an index gap is already on the chain (in any stint). A source purge
+// past a GTID-covered resume then leaves a hole of redundancy, not coverage —
+// it must not stay a permanent critical finding (attempt-29 ck0020).
+func gapCovered(stored binlog.GTIDSet, next binlog.SegmentSummary) bool {
+	if !next.HasPrevious {
+		return false
+	}
+	set, err := binlog.ParseGTIDSet(next.Previous)
+	return err == nil && stored.Contains(set)
 }
 
 // checkInteriorHole is I3 for sequences missing between stored ones that no
@@ -679,13 +610,13 @@ func (c *Chain) checkInteriorHole(segs []Segment, out *[]Violation, add func(Kin
 	}
 	stored := binlog.GTIDSet{}
 	for _, s := range segs {
-		if s.Contents == nil {
+		if s.Summary == nil {
 			if s.Local {
 				return // an unreadable segment may hold it
 			}
 			continue
 		}
-		stored.AddAll(s.Contents.GTIDs)
+		stored.AddAll(s.Summary.GTIDs)
 	}
 	start, err := binlog.ParseGTIDSet(c.in.StartGTID)
 	if err != nil {
@@ -701,10 +632,10 @@ func (c *Chain) checkInteriorHole(segs []Segment, out *[]Violation, add func(Kin
 		for _, iv := range gaps[k] {
 			after := ""
 			for _, s := range segs {
-				if s.Contents == nil || after != "" {
+				if s.Summary == nil || after != "" {
 					continue
 				}
-				for _, r := range s.Contents.GTIDs[k] {
+				for _, r := range s.Summary.GTIDs[k] {
 					if r.Lo > iv.Hi {
 						after = s.Name
 						break

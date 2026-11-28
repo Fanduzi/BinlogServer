@@ -1,5 +1,5 @@
 // Package binlog provides module-level functionality for binlog.
-// input: one task segment directory (or, for bytes that are not in one, a single segment reader)
+// input: one task segment directory and its optional sealed resume index (or, for bytes that are not in one, a single segment reader)
 // output: the segment ledger: the segments in binlog order, each segment's GTID ranges and previous-GTIDs header, the stored GTID set and the sealed segments' set, holes inside it, the first damaged segment with its recovery sets, and the resumable open tail with the GTID set a resume continues from (seed, sealed segments and tail, #391)
 // pos: the one answer to "what does this task directory durably hold"; the runner's resume, /window, /replay, storage alerts, stored-hole detection, legacy failback repair and observability all ask it (ADR 0006)
 // note: if this file changes, update this header and module README.md.
@@ -21,12 +21,15 @@ import (
 // one (LedgerAt) for each question so the answer reflects the disk now.
 // A Ledger is not safe for concurrent use.
 type Ledger struct {
-	dir      string
-	listed   bool
-	entries  []os.DirEntry
-	segs     []LedgerSegment
-	listErr  error
-	contents map[string]ledgerScan
+	dir             string
+	listed          bool
+	entries         []os.DirEntry
+	segs            []LedgerSegment
+	listErr         error
+	contents        map[string]ledgerScan
+	summaries       map[string]summaryScan
+	sealGTIDs       sealGTIDIndex
+	loadedSealGTIDs bool
 }
 
 // LedgerSegment is one segment file in the directory.
@@ -128,7 +131,7 @@ func (l *Ledger) Stored() GTIDSet {
 	out := GTIDSet{}
 	segs, _ := l.Segments()
 	for _, seg := range segs {
-		if c, err := l.Contents(seg.Name); err == nil {
+		if c, err := l.Summary(seg.Name); err == nil {
 			out.AddAll(c.GTIDs)
 		}
 	}
@@ -144,13 +147,30 @@ func (l *Ledger) Stored() GTIDSet {
 func (l *Ledger) SealedStored() GTIDSet {
 	out := GTIDSet{}
 	segs, _ := l.Segments()
+	added := sealGTIDIndex{}
 	for _, seg := range segs {
 		if seg.Named.Open {
 			continue
 		}
-		if c, err := l.Contents(seg.Name); err == nil {
+		set, entry, ok, scanned := readSealedGTIDs(seg, l.sealedIndex()[seg.Name])
+		if scanned {
+			added[seg.Name] = entry
+		}
+		if ok {
+			out.AddAll(set)
+		} else if c, err := l.Summary(seg.Name); err == nil {
 			out.AddAll(c.GTIDs)
 		}
+	}
+	if len(added) > 0 {
+		if l.sealGTIDs == nil {
+			l.sealGTIDs = sealGTIDIndex{}
+		}
+		for name, entry := range added {
+			l.sealGTIDs[name] = entry
+		}
+		// A read-only or full disk still gets the exact same union.
+		_ = updateSealGTIDs(l.dir, added, "")
 	}
 	return out
 }
@@ -272,6 +292,8 @@ func readSegmentContents(r io.Reader, sealed bool) (SegmentContents, error) {
 
 var contentsCache stampCache[SegmentContents] // segment path -> contents
 
+var summaryCache stampCache[SegmentSummary] // segment path -> summary
+
 var sealedCorruptCache stampCache[string] // path -> UnreadableReason, "" when readable
 
 // sealedSegmentCorrupt is why the sealed segment at p is not readable: an
@@ -294,7 +316,7 @@ func sealedSegmentCorrupt(p string) (string, bool) {
 		return "", false
 	}
 	defer f.Close()
-	_, scanErr := scanSegmentGTIDsBounded(f, info.Size(), true)
+	_, scanErr := scanSegmentSummaryBounded(f, info.Size(), true)
 	reason := ""
 	if errors.Is(scanErr, ErrCorruptEventSize) {
 		reason = UnreadableReason(scanErr)
@@ -324,4 +346,50 @@ func segmentContentsAt(p string) (SegmentContents, error) {
 	}
 	contentsCache.put(p, st, c)
 	return c, nil
+}
+
+// Summary is the interval view of the segment called name: the same facts
+// Contents reports as a GTID set, previous-GTIDs header and event count,
+// without the per-event log. Sweeps that check every segment on the chain
+// use this so a long chain stays cheap to read again and again.
+func (l *Ledger) Summary(name string) (SegmentSummary, error) {
+	if s, ok := l.summaries[name]; ok {
+		return s.c, s.err
+	}
+	c, err := segmentSummaryAt(filepath.Join(l.dir, name))
+	if l.summaries == nil {
+		l.summaries = map[string]summaryScan{}
+	}
+	l.summaries[name] = summaryScan{c: c, err: err}
+	return c, err
+}
+
+// segmentSummaryAt reads one segment file once per size and mtime.
+func segmentSummaryAt(p string) (SegmentSummary, error) {
+	info, err := Stat(p)
+	if err != nil {
+		return SegmentSummary{}, err
+	}
+	st := StampOf(info)
+	if c, ok := summaryCache.get(p, st); ok {
+		return c, nil
+	}
+	f, err := Open(p)
+	if err != nil {
+		return SegmentSummary{}, err
+	}
+	c, err := scanSegmentSummaryBounded(f, info.Size(), false)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return SegmentSummary{}, err
+	}
+	summaryCache.put(p, st, c)
+	return c, nil
+}
+
+type summaryScan struct {
+	c   SegmentSummary
+	err error
 }

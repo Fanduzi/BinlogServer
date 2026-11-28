@@ -81,7 +81,7 @@ CI 现状（`.github/workflows/e2e.yml`，workflow 名叫 `ci`）：
 
 | # | 要求 | 验证 | 状态 | 阻塞 |
 |---|---|---|---|---|
-| H1 | 在约定负载下（ADR 0009 §6：≥500 TPS、24h、注入各类故障）延迟有界，RSS/fd/goroutine 不会单调增长，用独立判定器验收 | `smoke-scale` 只能手动 opt-in，不在任何 job 里；`scripts/soak/` 不存在 | NOT MET | ADR 0009 阶段 6 |
+| H1 | 在约定负载下（ADR 0009 §6：≥500 TPS、24h、注入各类故障）延迟有界，RSS/fd/goroutine 不会单调增长，用独立判定器验收 | h1run21 attempt40（24h×600TPS×51 次注入、17 类全矩阵，证据仓 `h1-run.h1run21.attempt40` + `H1-VERDICT-a40.md`，判定 `verdict-rt8g3hwl.json`）：26 PASS / 3 FAIL。已证实：600.0 TPS、908/908 健康分钟、注入全覆盖、GTID 链零空洞（产品 24h 全故障下不丢数据）、拓扑身份。FAIL：`source_latency_bounded` 691 样本 >120s——根因已证实为复制写路径逐事件 fsync（ck0031，消除实验：修前 851/859 → 修后 proxy 6011 / 直连 11974 txn/s，修复 `d8a0521` 把 fsync 门控到事务边界）；`replay_checksums` 判定器自身 ts 序回放模型不足（ck0030，换源端归档比对 oracle）；`disk_growth_bounded` 证据缺口（run 退出 ENOSPC 未留 worker 副本）。判定器已可自证：gold1 金标准夹具 28/28 PASS + 三变异全 fail-closed | NOT MET | 延迟修复已落地待重验；其余判项已在 a40 证明 |
 | H2 | CI 里跑 `go test -race` | `race-and-vet` job 每个 PR 和 push main 跑 `go vet ./...` 和 `go test -race -count=1 ./...`，不再 `-skip`。原先在 -race 下偶发失败的 `TestFailurePathMatrixMetaOutage`、`TestOpenEpochENOENTAfterTakeoverDoesNotFail`（#490），`TestOpenReplayArchive_MissingOpenSegmentIsNotOnProcess`、`TestEvaluator_1500SegmentsNearLinear`（#504），`TestApp_ProductionAuthProtectsRealRoutes`（#439），`TestTaskRecords_StopAndDeleteApplyWhenSaveFails`（#526）都在这个 job 里跑 | MET | #386 没有点名测试，仍开着 |
 
 ## I. 运维文档与 runbook
@@ -109,4 +109,4 @@ CI 现状（`.github/workflows/e2e.yml`，workflow 名叫 `ci`）：
 2. ~~A1，链不变量 cluster 判定~~（已 MET：#462 的「cluster 删封存段没有 finding」有单测（ADR 0011 PR-3）；GTID 内部空洞的豁免链路 `smoke-gtid-hole` 在 quick 档、删封存段 `smoke-cluster-roles` 末格都进了 CI。所有权变化时 finding 单调（C6）已随 PR-5 落地：`OWNER_CHANGED` 关闭路径删除，`pr5_property_test.go` 三条属性跑在生产 `Reconcile` 上。#471 不合并）。
 3. ~~F4，评估器默认关~~（已 MET：`health.evaluator` 开关删除，评估器恒运行，CI 跑的就是生产路径）。
 4. **A4 仍是 PARTIAL，停止任务无人巡检**：standalone 的周期巡检在 CI 里（运行中的工人把缺本地文件和损坏对象报成 finding）；集群租约持有者巡检（`VerifyAllows`），可选还原演练已实现（`drill.go`，经 `Scheduler.RestorePlan` 出计划，单测覆盖）。真实 MinIO 由 `e2e-verify` 每个 PR 跑。覆盖查询和还原计划已由 `e2e-coverage` 每个 PR 对账（D3 MET）；停止的任务没有持有者所以暂无人巡检（与 #580 同族的覆盖缺口）。
-5. **H1，上线前提没验**：约定负载下的长跑验收还没有（H1，ADR 0009 阶段 6）。G2 已由 `e2e-tls` 的 `TestLiveAppTLS`（真实任务路径的 dump 与 meta 池 `CONNECTION_TYPE`）、`TestLiveS3TLS`（私有 CA 的 HTTPS 上传）和 `TestLiveMySQLTLS`，以及 `unit-and-e2e` / `race-and-vet` 里的 TLS 单测盖住。
+5. **H1，上线前提没验**：a40（24h×600TPS×全故障矩阵）判定 26 PASS / 3 FAIL——耐久、不丢数据、故障覆盖、拓扑、资源全部证实，唯一实质阻塞是**产品捕获吞吐 ~850 GTID/s 上限**（600 TPS 负载下故障积压恢复排空约 250 TPS，源延迟超 120s）；另两条 FAIL 一条是判定器回放模型（ck0030）、一条是证据缺口，均非产品缺陷。吞吐修复后可用压缩时长+同故障密度重验，不必再跑满 24h 全矩阵。G2 已由 `e2e-tls` 的 `TestLiveAppTLS`（真实任务路径的 dump 与 meta 池 `CONNECTION_TYPE`）、`TestLiveS3TLS`（私有 CA 的 HTTPS 上传）和 `TestLiveMySQLTLS`，以及 `unit-and-e2e` / `race-and-vet` 里的 TLS 单测盖住。

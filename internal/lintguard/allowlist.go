@@ -20,11 +20,16 @@ const (
 // allowlist is keyed by Site.Key() ("file:func:kind").
 var allowlist = map[string]Allowed{
 	"internal/binlog/ledger.go:unionDurable:blank-call":                                    {1, gtidUpdateParsed},
+	"internal/binlog/ledger.go:Ledger.SealedStored:blank-call":                             {1, "backfill is an optimization; the GTID union already came from the validated live segments"},
+	"internal/binlog/seal_gtids.go:forgetSealedGTIDs:log-only":                             {1, "logged only after both the cache rewrite and removal fail; byte-verifying readers still ignore the index"},
+	"internal/binlog/seal_gtids.go:loadSealGTIDs:blank-call":                               {1, "deferred close of a read-only index file; a truncated read already fails the sha256 check"},
+	"internal/binlog/seal_gtids.go:readSealedGTIDs:blank-call":                             {1, "deferred close of a read-only segment; the stamp re-check after the scan catches a bad read"},
+	"internal/binlog/seal_gtids.go:updateSealGTIDs:blank-call":                             {2, "temp-file cleanup after the explicit checked Close and Rename; a leftover uniquely-named temp is ignored by readers"},
 	"internal/replication/gtid_checkpoint.go:executedGTID.union:blank-call":                {1, gtidUpdateParsed},
 	"internal/replication/mysql_runner.go:MySQLRunner.materializeUploaded:blank-call":      {3, cleanupOnErrorPath + "; the takeover temp file is also swept by endTakeoverTemp"},
 	"internal/replication/mysql_runner.go:MySQLRunner.openBinlogWriterIn:blank-call":       {4, cleanupOnErrorPath},
 	"internal/replication/mysql_runner.go:MySQLRunner.openBinlogWriterIn:log-only":         {3, cleanupOnErrorPath},
-	"internal/replication/mysql_runner.go:withSealFacts:log-only":                          {1, "the seal checksum ledger is the rehasher's source without a catalog sha; a failed append leaves that segment unavailable to the rehasher, as before P2-3, and the seal itself does not depend on it"},
+	"internal/replication/mysql_runner.go:withSealFacts:log-only":                          {2, "a failed seal checksum append leaves the rehasher without a fallback digest; a failed resume index write forces a GTID rescan. Neither is required to seal the segment"},
 	"internal/replication/run_segment.go:openSegment.close:log-only":                       {1, "a held boundary checkpoint not written at run exit only leaves the stored checkpoint behind the flushed file; the next start reads the open tail back (ADR 0005, #391)"},
 	"internal/replication/mysql_runner.go:defaultServerID:blank-call":                      {1, "hash.Hash.Write never returns an error"},
 	"internal/replication/source_conn.go:peekMySQLGreeting:blank-call":                     {5, cleanupOnErrorPath},

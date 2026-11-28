@@ -1,5 +1,5 @@
 // Package binlog provides module-level functionality for binlog.
-// input: one binlog segment reader, beginning with the 4-byte magic header
+// input: one binlog segment reader, beginning with the 4-byte magic header, and an optional event inspector for the sealed resume index
 // output: the previous-GTIDs set and every MySQL GTID event in that segment, with the byte offset and event-header time of each event; a damaged event size past the file or above 1 GiB returns ErrCorruptEventSize without allocating (#358); in a sealed segment a short event size, a short body or a CRC32 trailer that does not match (ErrEventChecksum, wrapped in ErrCorruptEventSize) is also not readable (#380 QA), and so is a sealed segment cut short: under 4 bytes or ending inside an event header (ErrSegmentTruncated, wrapped in ErrCorruptEventSize, #381)
 // pos: read the transactions a segment actually contains so replay can exclude ones a restored backup already has
 // note: if this file changes, update this header and module README.md.
@@ -112,22 +112,49 @@ func readerRemaining(r io.Reader) int64 {
 	return -1
 }
 
+// SegmentSummary is the interval view of one segment for sweep checks: the
+// transactions it stores as a GTID set, the previous-GTIDs header, and the
+// event count, without the per-event refs a full SegmentGTIDLog keeps. A
+// summary is small even for a segment with millions of transactions.
+type SegmentSummary struct {
+	GTIDs       GTIDSet
+	Previous    string
+	HasPrevious bool
+	EventCount  int
+}
+
 // scanSegmentGTIDsBounded scans with remaining bytes left in r (-1 unknown).
 // sealed makes a size past remaining ErrCorruptEventSize instead of a torn tail.
 func scanSegmentGTIDsBounded(r io.Reader, remaining int64, sealed bool) (SegmentGTIDLog, error) {
+	out, _, err := scanSegment(r, remaining, sealed, true, nil)
+	return out, err
+}
+
+// scanSegmentSummaryBounded is scanSegmentGTIDsBounded without the per-event
+// log: same bytes, same errors, but only the transaction set, header and
+// count are kept.
+func scanSegmentSummaryBounded(r io.Reader, remaining int64, sealed bool) (SegmentSummary, error) {
+	_, sum, err := scanSegment(r, remaining, sealed, false, nil)
+	return sum, err
+}
+
+// scanSegment is the shared walk. keepEvents keeps the per-event refs in the
+// returned log; the summary is always built.
+func scanSegment(r io.Reader, remaining int64, sealed, keepEvents bool, inspect func(hdr, body []byte)) (SegmentGTIDLog, SegmentSummary, error) {
 	var out SegmentGTIDLog
+	sum := SegmentSummary{GTIDs: GTIDSet{}}
 	magic := make([]byte, 4)
 	if n, err := io.ReadFull(r, magic); err != nil {
 		if err == io.EOF || err == io.ErrUnexpectedEOF {
 			if sealed {
-				return SegmentGTIDLog{}, segmentCutShort("it holds %d bytes, fewer than the binlog magic", n)
+				return SegmentGTIDLog{}, SegmentSummary{}, segmentCutShort("it holds %d bytes, fewer than the binlog magic", n)
 			}
-			return out, nil
+			return out, sum, nil
 		}
-		return out, err
+		return out, sum, err
 	}
 	if string(magic) != string(durableMagic) {
-		return out, nil
+		return out, sum, nil
 	}
 	if remaining >= 0 {
 		remaining -= 4 // magic already read
@@ -138,12 +165,12 @@ func scanSegmentGTIDsBounded(r io.Reader, remaining int64, sealed bool) (Segment
 	for {
 		if _, err := io.ReadFull(r, hdr); err != nil {
 			if err == io.ErrUnexpectedEOF && sealed {
-				return SegmentGTIDLog{}, segmentCutShort("it ends inside an event header at offset %d", offset)
+				return SegmentGTIDLog{}, SegmentSummary{}, segmentCutShort("it ends inside an event header at offset %d", offset)
 			}
 			if err == io.EOF || err == io.ErrUnexpectedEOF {
-				return out, nil
+				return out, sum, nil
 			}
-			return SegmentGTIDLog{}, err
+			return SegmentGTIDLog{}, SegmentSummary{}, err
 		}
 		if remaining >= 0 {
 			remaining -= int64(goreplication.EventHeaderSize)
@@ -151,25 +178,25 @@ func scanSegmentGTIDsBounded(r io.Reader, remaining int64, sealed bool) (Segment
 		eventSize := uint64(binary.LittleEndian.Uint32(hdr[9:13]))
 		if eventSize < uint64(goreplication.EventHeaderSize) {
 			if sealed {
-				return SegmentGTIDLog{}, ErrCorruptEventSize
+				return SegmentGTIDLog{}, SegmentSummary{}, ErrCorruptEventSize
 			}
-			return out, nil
+			return out, sum, nil
 		}
 		rest, err := eventBodyBytes(eventSize, remaining, sealed)
 		if err != nil {
-			return out, err
+			return out, sum, err
 		}
 		if rest < 0 {
-			return out, nil
+			return out, sum, nil
 		}
 		var body []byte
 		if rest > 0 {
 			body = makeEventBody(rest)
 			if _, err := io.ReadFull(r, body); err != nil {
 				if sealed {
-					return SegmentGTIDLog{}, ErrCorruptEventSize
+					return SegmentGTIDLog{}, SegmentSummary{}, ErrCorruptEventSize
 				}
-				return out, nil
+				return out, sum, nil
 			}
 		}
 		if remaining >= 0 {
@@ -177,7 +204,7 @@ func scanSegmentGTIDsBounded(r io.Reader, remaining int64, sealed bool) (Segment
 		}
 		eventType := goreplication.EventType(hdr[4])
 		if sealed && (hasCRC || (eventType == goreplication.FORMAT_DESCRIPTION_EVENT && fdChecksum(body))) && !eventCRCOK(hdr, body) {
-			return SegmentGTIDLog{}, fmt.Errorf("%w: %w at offset %d", ErrCorruptEventSize, ErrEventChecksum, offset)
+			return SegmentGTIDLog{}, SegmentSummary{}, fmt.Errorf("%w: %w at offset %d", ErrCorruptEventSize, ErrEventChecksum, offset)
 		}
 		switch eventType {
 		case goreplication.FORMAT_DESCRIPTION_EVENT:
@@ -187,14 +214,23 @@ func scanSegmentGTIDsBounded(r io.Reader, remaining int64, sealed bool) (Segment
 		case goreplication.PREVIOUS_GTIDS_EVENT:
 			text, ok := decodePreviousGTIDs(body, hasCRC)
 			if !ok {
-				return SegmentGTIDLog{}, errPreviousGTIDs
+				return SegmentGTIDLog{}, SegmentSummary{}, errPreviousGTIDs
 			}
 			out.HasPrevious = true
 			out.Previous = text
+			sum.HasPrevious = true
+			sum.Previous = text
 		case goreplication.GTID_EVENT:
 			if ref, ok := gtidEventRef(body, offset, hdr); ok {
-				out.Events = append(out.Events, ref)
+				sum.GTIDs.Add(strings.ToLower(ref.UUID), ref.Seq, ref.Seq)
+				sum.EventCount++
+				if keepEvents {
+					out.Events = append(out.Events, ref)
+				}
 			}
+		}
+		if inspect != nil {
+			inspect(hdr, body)
 		}
 		offset += eventSize
 	}

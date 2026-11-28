@@ -463,6 +463,26 @@ func TestViolationsFollowChainOrder(t *testing.T) {
 
 const failbackB = "5e86458b-c3b5-11f1-8415-822b383dbcd0"
 
+// attempt-29 ck0020: a source purge that skips source files whose transactions
+// are already archived under another stint leaves a permanent index hole; it
+// is not a violation because the missing span is GTID-covered. The same gap
+// without the covering stint is still I2_INDEX_GAP (I2/missing-* cases).
+func TestIndexGapCoveredByStint(t *testing.T) {
+	f := live(t)
+	f.duplicate(t, "mysql-bin.000004", failbackB+".mysql-bin.000001")
+	f.in.Switches = []Switch{{Identity: failbackB}}
+	f.removeFile(t, "mysql-bin.000004")
+	f.dropRow("mysql-bin.000004")
+	f.dropOrder("mysql-bin.000004")
+	vs := f.check(t)
+	if has(vs, I2IndexGap, "") {
+		t.Fatalf("covered index gap reported: %s", kinds(vs))
+	}
+	if has(vs, I3GTIDHole, "") {
+		t.Fatalf("covered index gap is a gtid hole: %s", kinds(vs))
+	}
+}
+
 // A segment from a server the chain has no recorded switch to (I2), and the
 // I3 subclasses the tasks planners decide, kept in chain order.
 func TestSwitchKinds(t *testing.T) {
@@ -512,10 +532,10 @@ func TestSegmentsLocations(t *testing.T) {
 	for _, s := range segs {
 		by[s.Name] = s
 	}
-	if s := by["mysql-bin.000004"]; !s.Local || s.Object != nil || !s.ObjectListed || s.Contents == nil {
+	if s := by["mysql-bin.000004"]; !s.Local || s.Object != nil || !s.ObjectListed || s.Summary == nil {
 		t.Fatalf("000004 %+v", s)
 	}
-	if s := by["mysql-bin.000005"]; s.Local || s.Object == nil || s.Contents != nil {
+	if s := by["mysql-bin.000005"]; s.Local || s.Object == nil || s.Summary != nil {
 		t.Fatalf("000005 %+v", s)
 	}
 	if s := by["mysql-bin.000007.open.e1"]; !s.Local || s.Row == nil || !s.Named.Open {
