@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: background and manual upload retries against failing task, catalog, and uploader fakes
-// output: proof that S7 (retry pass failures), S8 (upload results not recorded) and S9 (stored but unverified objects) end in findings, and that the retry loop's own heartbeat moves on every pass
-// pos: fault-injection tests for the upload half of ADR 0009 phase 0
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

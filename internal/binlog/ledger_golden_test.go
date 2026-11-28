@@ -1,8 +1,3 @@
-// Package binlog provides module-level functionality for binlog.
-// input: two real task directories in testdata/ledger (a GTID task written by v0.5.59 with four sealed segments and an open one, and a v0.5.57 A→B→A failback directory from QA) and damage applied to temporary copies (position regress, a removed segment, a torn open tail)
-// output: the ledger's damage, recovery sets, open tail and resume GTID for each case, compared with testdata/ledger/golden.json recorded from main before the ledger existed (LEDGER_GOLDEN_RECORD=1 rewrites it)
-// pos: behaviour freeze for the segment ledger refactor (ADR 0006)
-// note: if this file changes, update this header and module README.md.
 package binlog
 
 import (

@@ -1,8 +1,3 @@
-// Package api provides module-level functionality for api.
-// input: GET /api/tasks/{id}, GET /api/tasks/{id}/files, and GET /metrics for a task with a source chain
-// output: assertions that source_chain, source_identity, and source_server appear for a continued switch and a stopped switch, that a stop checked three times is one switch, and that binlog_server_source_switchovers counts both outcomes once
-// pos: HTTP coverage for the VIP source-chain view and its gauge
-// note: if this file changes, update this header and module README.md.
 package api
 
 import (

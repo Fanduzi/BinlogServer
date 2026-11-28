@@ -1,8 +1,3 @@
-// Package health provides module-level functionality for health.
-// input: Facts.HealthEvaluatedAt, Facts.HealthKnownSince and Facts.StaleAfter for task _cluster
-// output: HEALTH_STALE instances (WARNING, subject = task id) when a listed task's last health write, or the first time this holder saw it with no row, is at least health.stale_after old
-// pos: ADR 0009 P2-6.1 (docs/design/0009-phase2-health-evaluator.md §28); pure, no I/O
-// note: if this file changes, update this header and module README.md.
 package health
 
 import (

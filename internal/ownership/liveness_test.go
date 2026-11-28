@@ -1,8 +1,4 @@
 // Package ownership is the pure task-ownership transition from ADR 0011.
-// input: Step, under the three fairness assumptions in ADR 0011 §4.1
-// output: liveness (a), (b), and (c) checked against FairStepBound
-// pos: the fair-start set. The Step search that checks the bound is in observe_test.go
-// note: if this file changes, update this header and module README.md.
 package ownership
 
 import (

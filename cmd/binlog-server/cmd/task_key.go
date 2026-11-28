@@ -1,8 +1,3 @@
-// Package cmd provides module-level functionality for cmd.
-// input: task-key generate --out <path>
-// output: a new random 32-byte standalone task key written base64 to a new 0600 file (an existing path is refused); prints the path and key id, never the key
-// pos: ADR 0010 (#385) key tooling for the standalone task record
-// note: if this file changes, update this header and module README.md.
 package cmd
 
 import (

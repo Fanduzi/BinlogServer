@@ -1,8 +1,3 @@
-// Package config provides module-level functionality for config.
-// input: README.md, README_ZH.md and the repo VERSION file, through readmeFixture
-// output: a failure when a routine README edit (an h3, an install snippet, a FAQ paragraph, a tool version, ...) breaks a guard rule, or when a README's cap leaves less room than the largest routine edit (the headroom check)
-// pos: the accept side of the README guard in readme_doc_test.go, and how a README's byte cap is sized
-// note: if this file changes, update this header and module README.md.
 package config
 
 import (

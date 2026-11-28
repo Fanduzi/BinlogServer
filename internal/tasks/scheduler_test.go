@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: task commands/events, runner callbacks, store/lease/uploader dependencies
-// output: task state transitions, primary-key GetTask/GetCheckpoint refresh, STARTING-unowned claim, execution coordination, and UpdateTask refusal while a dump still holds its config; an omitted source.tls stays stored and mode disabled clears it (ADR 0012)
-// pos: core domain orchestration layer governing backup task lifecycle and policies
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

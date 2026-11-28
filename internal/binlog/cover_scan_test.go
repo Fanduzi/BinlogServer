@@ -1,8 +1,3 @@
-// Package binlog provides module-level functionality for binlog.
-// input: crafted binlog segments with timed events and MySQL GTID bodies
-// output: assertions that ScanCover reports event offsets, copied-event times, and GTID identity, and skips the format description
-// pos: unit coverage for the coverage scan
-// note: if this file changes, update this header and module README.md.
 package binlog
 
 import (

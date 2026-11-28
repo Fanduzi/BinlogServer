@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# input: compose meta-primary (Percona 5.7) and mysql80, both with log_bin on, and ./cmd/migrate
-# output: proof that migrate up and down to schema 11 succeed for an account granted only ALL on a scratch schema, that innodb_trx is unreadable, that no trigger or procedure is created, and that a later up at version 11 does not warn
-# pos: least-privilege acceptance cell for ADR 0011 migration 000011; runs in the quick profile
-# note: if this file changes, update this header and module README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

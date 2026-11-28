@@ -1,8 +1,3 @@
-// Package meta provides module-level functionality for meta.
-// input: a write context that may carry tasks.FenceIdentity (task, owner, epoch) and the statement to run
-// output: execUnderFence: with an identity for this task, one transaction that locks task_leases (leaseRowForUpdate, shared with the P2-6a task-row fence), requires owner and epoch to match a held row, runs the write on that transaction and commits, or returns tasks.ErrWriteFenced without writing; without an identity, the old single statement (ADR 0009 P2-6, #417)
-// pos: metadata half of the end-to-end write fence (checkpoint, binlog_files upsert and delete)
-// note: if this file changes, update this header and module README.md.
 package meta
 
 import (

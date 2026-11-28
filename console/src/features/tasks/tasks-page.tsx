@@ -1,7 +1,3 @@
-// input: dashboard rows whose task includes state and desired_run
-// output: the task table, including a Desired column for RUN or STOP
-// pos: Console task list
-// note: if this file changes, update this header and console/src/features/tasks/README.md.
 // Tasks / Alerts view, ported from the tasks|alerts branch of App.vue:
 // KPI cards, current-page filter panel, server-paged task table.
 import { useMemo, type ReactNode } from 'react'

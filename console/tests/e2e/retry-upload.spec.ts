@@ -1,8 +1,3 @@
-// input: upload-failed mock scenario plus retry callback spy
-// output: regression coverage for retry-upload action visibility and post-retry refresh
-// pos: Playwright E2E coverage for task drawer upload recovery flow in task workspace
-// note: if this file changes, update this header and console/tests/e2e/README.md
-
 import { test, expect } from '@playwright/test'
 import { registerMockRoutes } from './fixtures/mock-routes'
 

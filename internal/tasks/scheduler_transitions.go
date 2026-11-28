@@ -1,9 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: locked task snapshots plus runner and lease lifecycle signals
-// output: private state/event/persistence transitions plus best-effort persistence failure logs; STOPPED keeps the latest stored source config, the newer Stop spec when a stale snapshot would leave the row STOPPING, and, when pending_dump_cleanup is not a column, this process's dump marker; RUNNING clears the retry budget; a runner error goes through ownership.Step so FAILED keeps desired RUN and only the terminal allowlist reaches FAILED, including a used SOURCE_UNREACHABLE budget, and that FAILED row stores epoch 0; a fail-safe stop leaves FAILED unchanged; an expired STOPPING lease is finalized by StopExpired (pending_delete deletes) without a synthesized live lease; STOPPING/STOPPED from the holder's own exit still use StopConfirmed and write through persistTaskFencedLocked (#360 / P2-6a)
-// note P2-6c (#421): markStoppedLocked and finishStoredStopLocked never write STOPPED over a stored FAILED row, STOPPED is fenced with this run's (owner, epoch), not the row read back, and markLeaseDegradedLocked leaves FAILED alone
-// pos: centralized lifecycle transition recipes shared by scheduler orchestration loops
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

@@ -1,8 +1,3 @@
-// Package api provides module-level functionality for api.
-// input: HTTP GET for the replay window, on-disk segments, catalog rows, and an optional object opener
-// output: one ustar of the replay basenames, an empty tar when that window is empty, and an error body when a selected segment cannot be opened; this process's TMPDIR is private so a leaked archive temp is visible to replayTempCount and another package's temp is not
-// pos: HTTP coverage for the authenticated replay archive
-// note: if this file changes, update this header and module README.md.
 package api
 
 import (

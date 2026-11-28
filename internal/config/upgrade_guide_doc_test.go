@@ -1,8 +1,3 @@
-// Package config provides module-level functionality for config.
-// input: docs/guide/admin/upgrade.md and upgrade.zh-CN.md, the repo VERSION file
-// output: a failure when an upgrade guide's versioned notes are not newest first with VERSION on top, naming the line when VERSION's note is in a shape the check does not read
-// pos: documentation contract for the upgrade guides that hold the per-version notes the READMEs no longer carry
-// note: if this file changes, update this header and module README.md.
 package config
 
 import (

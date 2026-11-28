@@ -1,8 +1,3 @@
-// Package app provides module-level functionality for app.
-// input: metadata DSN configuration, HTTP task requests, and injected metadata storage
-// output: application-level regression coverage for metadata/source isolation
-// pos: runtime wiring test for the task scheduler metadata endpoint policy
-// note: if this file changes, update this header and module README.md.
 package app
 
 import (

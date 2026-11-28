@@ -1,8 +1,3 @@
-// Package api provides module-level functionality for api.
-// input: errors from a refused task write caused by the standalone task record (locked file, failed save) and other refusals
-// output: ADR 0010 §API status: record refusals answer 503 TASK_RECORDS_UNAVAILABLE with the reason; other errors keep their status
-// pos: HTTP status coverage for #393 QA gap (c)
-// note: if this file changes, update this header and module README.md.
 package api
 
 import (

@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: a flavor-specific GTID seed and binlog events from the dump, including raw-mode events whose body is only in RawData or GenericEvent
-// output: the executed GTID set written on a flushed checkpoint, seeded from the stored set plus the complete transactions already in the open segment, a read-only peek of an event GTID, a containment check against that set, and MySQL 1236 detection for file/pos resume; a GTID gap or out-of-order GTID is never an error
-// pos: GTID memory for checkpoint writes so a purged source file can resume by GTID
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

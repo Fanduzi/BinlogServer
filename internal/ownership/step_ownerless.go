@@ -1,8 +1,3 @@
-// Package ownership provides module-level functionality for ownership.
-// input: an ownerless operator Start event (control plane has no runner) on a state
-// output: the N8 applied partial for a start the accepting process does not lease, and the applied partial for a start recorded while STOPPING
-// pos: ownerless start transitions for ADR 0011 N8, split from step.go
-// note: if this file changes, update this header and module README.md.
 package ownership
 
 import "time"

@@ -1,8 +1,3 @@
-// input: healthy dashboard mock with a sealed name and two open epochs for one index
-// output: proof the task drawer copies the one-path-per-index replay command and downloads that selection as one archive
-// pos: Playwright coverage for the Console replay set
-// note: if this file changes, update this header and console/tests/e2e/README.md
-
 import { test, expect, type Download } from '@playwright/test'
 import { registerMockRoutes } from './fixtures/mock-routes'
 import { mysqlRestoreCommand } from './fixtures/restore-command'

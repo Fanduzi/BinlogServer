@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: RawData whose end_log_pos is 0 and a filled-in Header LogPos
-// output: proof that stampLogPosInRaw writes that LogPos into the bytes (and CRC when asked), and that MariaDB syncer config enables FillZeroLogPos
-// pos: unit coverage for the MariaDB 11.4 LogPos=0 path (#359)
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

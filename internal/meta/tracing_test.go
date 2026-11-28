@@ -1,8 +1,3 @@
-// Package meta provides module-level functionality for meta.
-// input: sqlmock-backed metadata store calls and otel tracer provider
-// output: assertions that metadata store operations emit spans when enabled
-// pos: regression tests for metadata tracing instrumentation
-// note: if this file changes, update this header and module README.md.
 package meta
 
 import (

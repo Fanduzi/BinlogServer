@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a task directory of 150 and 1500 segments, and strace on PATH
-// output: a failure when the cold evaluator pass's filesystem syscalls or the bytes returned by getdents64, read, pread64 and readv exceed the per-segment bound or 10.5 times the 150-segment count; missing strace fails the test
-// pos: the kernel count for one cold walk, including preamble-only opens, the open tail, and work an AfterFunc scheduled during the pass; a directory reread the syscall count still accepts fails on the byte total
-// note: if this file changes, update this header and module README.md.
 //go:build linux
 
 package tasks

@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a task directory whose sealed middle segment has a corrupt event size (high byte 0xff, about 4 GiB, or 0x3f, under 1 GiB but past the file end)
-// output: assertions that storageHealth calls it unreadable and names it, /window degrades with a break naming it instead of failing, /replay stops before it with a warning, and a SEGMENT_UNREADABLE finding is open
-// pos: regression for the #361 QA failure (issue 358)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: a source SQL connection and the server VERSION() string
-// output: the current binary-log file and position, using the statement that server still accepts
-// pos: the only place that chooses SHOW MASTER STATUS, SHOW BINARY LOG STATUS, or SHOW BINLOG STATUS
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

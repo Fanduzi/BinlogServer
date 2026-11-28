@@ -1,8 +1,3 @@
-// input: shared frontend mock route registration with the control-plane-down-worker-running scenario
-// output: regression coverage for worker-continues-running view during control-plane disruption
-// pos: Playwright-backed scenario test for control-plane resilience visibility
-// note: if this file changes, update this header and console/tests/e2e/README.md
-
 import { test, expect } from '@playwright/test'
 import { registerMockRoutes } from './fixtures/mock-routes'
 

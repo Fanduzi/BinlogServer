@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: task id, data dir, KeepLocalSegments, epoch, catalog file_path rows, ClassifySegment when state is empty, and an optional stored checkpoint
-// output: the file, pos, and gtid_set the next Start continues from, including a takeover segment directory under this worker's data_dir (ownership compares absolute, symlink-resolved paths, so a relative data_dir owns its own segments), a readable epoch-0 bare OPEN file on this worker, a magic-only or header-only open file resumed from the saved checkpoint, or the name of a segment this worker cannot read; a position-4 rewind omits gtid_set
-// pos: resume identity shared by the replication runner and GET /api/tasks/{id}/checkpoint
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

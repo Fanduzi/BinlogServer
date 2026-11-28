@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: an open segment on disk that holds complete or unfinished transactions past the stored checkpoint, and fake dumps with GTID holes, out-of-order GTIDs, several UUIDs, a mid-transaction drop, and a re-sent file header
-// output: assertions that a start or reconnect resumes from what the segment holds without a gap or a duplicate, that an unfinished trailing transaction is cut and fetched again whole, and that only a rotate or a backwards transaction position fails with STREAM_REGRESSION
-// pos: unit coverage for the false STREAM_REGRESSION after a reconnect, restart, or upgrade, and for legal GTID holes and order
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

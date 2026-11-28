@@ -1,8 +1,3 @@
-// Package api provides module-level functionality for api.
-// input: a scheduler with a reported finding, HTTP GET on the findings routes and /metrics
-// output: assertions that a finding is listed per task and cluster-wide, that resolved ones need all=1, and that the finding gauges are exported (always at least one series)
-// pos: HTTP coverage for the ADR 0009 finding sink
-// note: if this file changes, update this header and module README.md.
 package api
 
 import (

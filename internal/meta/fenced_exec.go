@@ -1,8 +1,3 @@
-// Package meta provides module-level functionality for meta.
-// input: taskID + (owner, epoch) fence identity and a callback that mutates meta under one transaction
-// output: leaseRowForUpdate (the one task_leases FOR UPDATE read both fences share); FencedExec / UpsertTaskFenced: lock the lease row, then run the write only when tasks.CheckTaskRowFence allows it (the held lease is the writer's, a released lease was released at the writer's epoch, or with no lease row the backup_tasks row names no other owner or newer epoch); otherwise healthstore.ErrFenced and no task-row write (ADR 0009 P2-6a / #360)
-// pos: write fence for STOPPED/STOPPING task-row paths after lease loss (P2-6c / #421: a release at a newer epoch fences the old owner)
-// note: if this file changes, update this header and module README.md.
 package meta
 
 import (

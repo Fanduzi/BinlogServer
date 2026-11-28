@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# input: docs/landing/index.html and the assets it references under docs/landing
-# output: non-zero exit when landing page images are missing, zero-byte, or not valid PNG format
-# pos: build and CI verification gate ensuring landing page console assets ship as real PNGs
-# note: if this file changes, update this header and module README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"

@@ -1,8 +1,3 @@
-// Package app provides module-level functionality for app.
-// input: standalone startup with persisted RUNNING tasks, metadata endpoint policy, and injected runner dependencies
-// output: regression coverage proving safe active tasks resume while metadata-source conflicts stay stopped
-// pos: application startup recovery test for durable standalone task state
-// note: if this file changes, update this header and module README.md.
 package app
 
 import (

@@ -1,8 +1,4 @@
 // Package ownership is the pure task-ownership transition from ADR 0011.
-// input: Step, Check, and CheckStep
-// output: one named assertion for each mutant the safety walk used to miss
-// pos: the guards at a live lease, a stale epoch, ChainOwnerGone, and invariant 7
-// note: if this file changes, update this header and module README.md.
 package ownership
 
 import (

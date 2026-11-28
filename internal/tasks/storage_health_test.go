@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: task directories built by the storage alert and legacy failback fixtures
-// output: assertions that storageHealth returns ok, damaged and legacy failback verdicts, that damage wins over a legacy failback, that the checkpoint gtid_set never changes the kind, and that ReplayWarning and replayCut follow the kind
-// pos: the interface test of the one storage detector (ADR 0007)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

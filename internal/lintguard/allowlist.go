@@ -1,8 +1,4 @@
 // Package lintguard finds ignored errors in the backup data path (ADR 0009 phase 0).
-// input: reviewed ignored-error sites
-// output: allowlist, keyed by Site.Key(), with a count and the reason each site is fine
-// pos: the reviewed baseline for TestNoNewIgnoredErrors; "follow-up:" marks phase 1 gaps
-// note: if this file changes, update this header and module README.md.
 package lintguard
 
 // Allowed is a reviewed ignored-error site: how many there are and why each is fine.

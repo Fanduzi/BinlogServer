@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: a semi-sync dump whose events arrive through SynchronousEventHandler, and a dump that goes silent
-// output: proof that every event path resets the silence timer and that a stall leaves the run at once
-// pos: #338 re-QA-2 regression tests for ADR 0009 S12
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

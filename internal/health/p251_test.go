@@ -1,8 +1,3 @@
-// Package health provides module-level functionality for health.
-// input: DefaultRegistry and chain.local violations from P2-5.1
-// output: proof that SEGMENT_DAMAGED, CHAIN_INDEX_GAP, LEGACY_FAILBACK and SEGMENT_MISSING are Managed with Confirm; ORPHAN_ROW and SEAL_FACTS_ABSENT are managed in P2-5.4
-// pos: P2-5.1 kind-table tests (design 0009 §20)
-// note: if this file changes, update this header and module README.md.
 package health
 
 import (

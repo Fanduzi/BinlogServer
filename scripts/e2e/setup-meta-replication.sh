@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# input: Docker, awk, and the canonical E2E database topology
-# output: configured metadata replication and ProxySQL readiness
-# pos: metadata failover topology setup adapter
-# note: if this file changes, update this header and module README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

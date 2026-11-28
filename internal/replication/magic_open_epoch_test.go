@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: a LATEST anchor checkpoint, an open segment that holds only magic or a log_pos 0 header, and a later epoch after the source outage
-// output: proof that the bumped epoch resumes from that anchor, renames the open file, reaches ready, and keeps every transaction committed during the outage
-// pos: regression for #222, where that file was reported SEGMENT_NOT_ON_WORKER
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

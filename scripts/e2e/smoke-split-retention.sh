@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# input: canonical E2E database topology, meta DSN, and Quay MinIO/mc images
-# output: proof that a shorter bucket retention is rejected, a retention_days-only task still purges object catalog and disk together, and a longer bucket retention deletes only the local file while download replay and replay/archive still serve the object
-# pos: integration-test automation layer validating end-to-end system behavior
-# note: if this file changes, update this header and module README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

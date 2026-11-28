@@ -1,8 +1,4 @@
 // Package ownership is the pure task-ownership transition from ADR 0011.
-// input: Step and Check only. No helper from FairStepBound
-// output: the observed fair-schedule length, and bottom-SCC terminality. Time in the key keeps each Step boundary exact and saturates only strictly past them. The operator FAILED table is an ADR literal
-// pos: the Step search and the adversarial walks that check the upper bound
-// note: if this file changes, update this header and module README.md.
 package ownership
 
 import (

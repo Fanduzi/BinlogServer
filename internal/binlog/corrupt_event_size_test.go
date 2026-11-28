@@ -1,8 +1,3 @@
-// Package binlog provides module-level functionality for binlog.
-// input: a sealed segment whose event-size high byte was flipped to 0xff
-// output: scanSegmentGTIDs and ScanSegmentForGTID return ErrCorruptEventSize without allocating the claimed body; the process stays alive
-// pos: regression for issue 358
-// note: if this file changes, update this header and module README.md.
 package binlog
 
 import (

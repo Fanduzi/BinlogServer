@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: runner errors from a source outage whose text looks like a metadata blip, and a leftover dump while a run is live
-// output: proof that only errors tagged at the metadata-store boundary raise METADATA_WRITE_BLOCKED, and that dump cleanup retries do not pause while the task runs
-// pos: #338 re-QA-2 P2 and the cleanup-retry gap
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# input: docker (mysql:8.0, mariadb:11.4), a locally built binlog-server, curl and jq
-# output: standalone kill -9 -> restart -> automatic resume with a byte-exact restore on both flavors, plus TASK_RECORDS_FAILED for wrong key, corrupt file and missing key (MySQL 8.0)
-# pos: docker coverage for ADR 0010 encrypted standalone task records ({data_dir}/.tasks.enc)
-# note: if this file changes, update this header and scripts/e2e/README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

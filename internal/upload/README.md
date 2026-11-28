@@ -19,10 +19,3 @@
 ## Dependencies
 - Upstream: `internal/replication`, `internal/tasks`。
 - Downstream: S3 兼容 SDK。
-
-## Update Rule
-- 上传协议、重试语义、配置契约变化时，更新本文件。
-
-## Package Comment Rule
-
-- Go 文件的软件包注释采用 `Package [package name] ...` 形式。

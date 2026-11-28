@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a STOPPING/STOPPED task snapshot plus the writer’s (owner, epoch) lease identity
-// output: persistTaskFencedLocked writes through FencedTaskStore.UpsertTaskFenced when the store supports it, so a stale lease-loss path cannot overwrite a newer holder’s row (ADR 0009 P2-6a / #360); otherwise falls back to UpsertTask. CheckTaskRowFence is the one task-row fence rule every FencedTaskStore applies: a held lease must be the writer's, a released lease must be released at the writer's epoch, and with no lease row the task row must not name another owner or a newer epoch (P2-6c / #421)
-// pos: write fence for failSafeStopLocked and writeStoppedLocked
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

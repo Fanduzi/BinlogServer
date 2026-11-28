@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: a task directory with a sealed old-source segment holding old:1-10, a new-source open tail, and a checkpoint row that lags at old:1-5
-// output: assertions that the resume set and the runtime duplicate filter cover every GTID the sealed segments store, not only the checkpoint plus the open tail
-// pos: unit coverage for the stale resume after a source switchover (QA run 3, #391): old:6-10 were sent again and stored twice (SEGMENT_OVERLAP)
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

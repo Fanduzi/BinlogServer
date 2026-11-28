@@ -1,8 +1,3 @@
-// Package meta provides module-level functionality for meta.
-// input: sqlmock for retention_removed_at with and without a fence token
-// output: proof that a token locks task_leases in the same transaction as the marker update, that no token is one UPDATE, and that MySQL 1054 returns ErrRetentionMarkerUnsupported and the next call probes again (design 0009 §26.2, #341)
-// pos: persistence coverage for migration 000010
-// note: if this file changes, update this header and module README.md.
 package meta
 
 import (

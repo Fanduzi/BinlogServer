@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a health store that returns ErrSchemaAbsent, a task store whose seal-fact probe reports a schema version, evaluator modes on/shadow/off, and a legacy finding store for the cluster close
-// output: proof that an unusable health store degrades /api/health from memory with HEALTH_STORE_UNAVAILABLE, logs the open once, and persists the close when the store returns (design 0009 §27)
-// pos: evaluator tests for #436
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

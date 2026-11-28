@@ -1,8 +1,4 @@
 // Package replication tests the dump runner.
-// input: a fresh local fence, a lease verifier, a checkpoint store that blocks one flush, and a seeded .open.eN
-// output: ENOENT on this epoch's open file after the lease moved is a lease handoff; the same ENOENT while this epoch still holds the lease is not
-// pos: regression for #457, the stat after #415 removed the old open file
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

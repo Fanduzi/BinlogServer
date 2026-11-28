@@ -1,8 +1,4 @@
 // Package tasks tests scheduler lease handoff.
-// input: three in-process schedulers, one shared lease, a runner that returns ENOENT for this epoch's .open.eN
-// output: after a peer takes the next epoch, or after this epoch is lost, the task stays desired RUN and is not FAILED
-// pos: regression for #457 on the scheduler side of the stat-after-takeover path
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

@@ -1,8 +1,4 @@
 // Package ownership is the pure task-ownership transition from ADR 0011.
-// input: Step and CheckStep
-// output: proof that an ownerless Start leaves an empty owner and the same epoch
-// pos: N8, the API-only Start that does not Acquire
-// note: if this file changes, update this header and module README.md.
 package ownership
 
 import "testing"

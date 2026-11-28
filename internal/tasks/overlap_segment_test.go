@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a task directory where one sealed source file has a second sealed copy (mysql-bin.000002 and mysql-bin.000002.sealed.e3) that is a full byte copy or all zeros
-// output: assertions that storageHealth calls it an overlap and names the later copy, the storage alert is set, /window has a break naming it, /replay keeps only the segments before both copies with a warning, and a SEGMENT_OVERLAP finding is open; two epochs that continue each other stay ok
-// pos: regression for issue 370 (ADR 0009 I4 at runtime)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

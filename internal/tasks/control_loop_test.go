@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: desired_run, observed state, spec revisions, lease hold, and a local dump
-// output: converge decisions for the desired/observed matrix, a spec bump that restarts one dump, an idempotent second pass, a legacy desired_run reconcile that keeps an active task running, a retry that adopts a stored Stop and leaves a newer Run alone, and SetRunner binding the stored source for a dump-thread KILL
-// pos: control-loop and upgrade-reconcile tests
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

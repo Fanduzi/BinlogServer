@@ -1,8 +1,3 @@
-// Package binlog provides module-level functionality for binlog.
-// input: the real GTID task directory in testdata/ledger/live and temporary copies with a segment removed, rewritten or added
-// output: assertions on the ledger interface: binlog order, per-segment GTID ranges and headers, stored sets, holes, missing/rewritten files, the open tail and resume set, and the absence of sealed event scans after restart
-// pos: unit coverage at the segment ledger's interface (ADR 0006)
-// note: if this file changes, update this header and module README.md.
 package binlog
 
 import (

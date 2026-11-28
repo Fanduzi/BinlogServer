@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a failed or successful KILL of one Binlog Dump connection id, the task row, and the current source password
-// output: a process-local pending-dump registry, pending_dump_cleanup on the task including a held connection id, the row_generation that save bumped, one DUMP_CLEANUP_PENDING event, one DUMP_CLEANUP_CLEARED event, and a 5s-30s KILL retry on every task state until the thread is gone or the task is deleted; a schema-4 empty column drops this process's copy so another process does not keep a cleared warning
-// pos: scheduler side of an operator Stop that could not reach the source
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

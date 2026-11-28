@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: the failure-path matrix pieces (shared task table, MemoryLease, lease-fenced health store) with every metadata call gated: while the gate is closed a lease call and a health or finding store call hang until their ctx ends, as against a SIGSTOPped meta; real Evaluator.Run loops and finding sinks; one shared test clock (EvaluatorConfig.Now, MemoryLease.now, findingBook.now) and explicit noteMetaReach observations; meta_unreachable_after stays 10s
-// output: one row per meta outage shape (30s, 12s, sc5 12s-then-30s, and a 5s control), in cluster (three nodes: the task owner, the _health holder, and a node that is neither) and standalone (one node with a running task): every node records its own META_UNREACHABLE with first_seen at the outage start and resolved at the first answer (cluster: the legacy task_findings row for the latest outage and one FINDING_RESOLVED _cluster event per outage; standalone: one OPEN and one CLOSE per outage, extra UPDATEs ignored, fact_at equal to those clock times); the control records nothing; settle waits until the finding sink has finished the write instead of flushing beside it
-// pos: ADR 0009 P2-6d failure-path matrix, meta outage rows (docs/design/0009-phase2-health-evaluator.md §25.8, #430 QA r1 sc5); runs in the per-PR go test
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

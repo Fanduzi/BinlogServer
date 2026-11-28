@@ -1,8 +1,3 @@
-// Package binlog provides module-level functionality for binlog.
-// input: a temp task directory and real MySQL 8.0 / MariaDB 11.4 sealed segments
-// output: the seal checksum ledger round-trips with the last line of a name winning, skips a torn line and compacts away names no longer on disk; a sealed segment with a flipped CRC32-covered byte is ErrCorruptEventSize wrapping ErrEventChecksum while an open read of the same bytes is not (#380 QA)
-// pos: ADR 0009 phase 2 P2-3 QA round 1
-// note: if this file changes, update this header and module README.md.
 package binlog
 
 import (

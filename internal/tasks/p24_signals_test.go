@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a real Scheduler with a task directory, a healthstore.FileStore, a settable clock, and hot-path signals through SignalFailure/SignalSuccess and the legacy Report/Resolve
-// output: the P2-4 QA plan (design §14) end to end: a restart with meta still read-only never closes the open signal rows; a black-holed source raises DUMP_STALLED from the liveness clock 45s after the last read in any state, keeps a finding open through the retry loop and hands off to SOURCE_UNREACHABLE in the same pass with the real silence in the detail; a 63s planned restart with 92s of backoff never opens SOURCE_UNREACHABLE; a deliberate Stop closes DUMP_STALLED and a restart starts the clock over; the scheduler probes a silent source and counts runner SOURCE_UNREACHABLE errors as failed attempts; no findings is HEALTHY on the first pass; a FAILED task opens TASK_FAILED and is not HEALTHY; a _cluster signal is evaluated in standalone; the legacy sink never writes a managed kind while the evaluator owns it, and still does when the evaluator is off
-// pos: ADR 0009 phase 2 P2-4 (docs/design/0009-phase2-health-evaluator.md §5.5, §5.6, §14)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

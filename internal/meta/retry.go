@@ -1,8 +1,3 @@
-// Package meta provides module-level functionality for meta.
-// input: MySQL connections, SQL schema/contracts, retry/lease timing policies
-// output: persistent metadata retry policy; IsTransientMySQLError uses the task retry allowlist substrings
-// pos: metadata persistence layer between domain scheduler and MySQL storage engine
-// note: if this file changes, update this header and module README.md.
 package meta
 
 import (

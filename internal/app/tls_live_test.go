@@ -1,8 +1,4 @@
 // Package app proves source and meta TLS through the process that ships.
-// input: BINLOG_TEST_TLS=1, a TLS MySQL, and the real App.Run HTTP API
-// output: a verify-ca task's binlog dump is SSL/TLS on the server; verify-identity with server_name mysql.tls.test is SSL/TLS too; a wrong CA and a wrong hostname fail; meta.tls on App.Run is SSL/TLS for that account; migrate --config applies the same block and a wrong CA or hostname prints meta.tls
-// pos: the CI e2e-tls proof that deleting the runner TLS assignment or skipping ApplyDSN goes red
-// note: if this file changes, update this header and module README.md.
 package app
 
 import (

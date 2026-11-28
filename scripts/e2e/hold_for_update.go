@@ -1,10 +1,6 @@
 //go:build ignore
 
 // Package main holds one task_leases row with SELECT ... FOR UPDATE.
-// input: a MySQL DSN with no session variables, and a task id; --take waits for the row instead of holding it; --plain holds through database/sql with a long wait_timeout
-// output: HOLDING on stdout after the holder locks the row through OpenClusterMeta, or through --plain; the process sleeps so it stays alive; --take exits 0 when the lock is acquired within --timeout
-// pos: e2e helper for the ADR 0011 PR-2 SIGSTOP cell
-// note: if this file changes, update this header and scripts/e2e/README.md.
 package main
 
 import (

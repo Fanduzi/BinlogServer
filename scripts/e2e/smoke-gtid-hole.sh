@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
-# input: mysql80 with GTID on, the suite API, the task data directory
-# output: ADR 0009 §6 / design 0009 §628 GTID_HOLE acceptance (the #352
-#   reproduction): a legal GTID_NEXT gap in a stored segment opens GTID_HOLE
-#   on the task and turns /api/health 503; POST /api/alerts/waive with the
-#   exact hole evidence closes it; the stored set growing afterwards keeps
-#   the waiver in force; a new hole in a new segment reopens the finding
-#   under new evidence
-# pos: CI coverage for the evidence-bound GTID_HOLE waiver path end to end
-#   (production-readiness A1)
-# note: if this file changes, update this header and scripts/e2e/README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

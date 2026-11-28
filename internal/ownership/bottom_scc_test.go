@@ -1,8 +1,4 @@
 // Package ownership is the pure task-ownership transition from ADR 0011.
-// input: Step, via observeFair, from a state that has not reached RUNNING
-// output: a failing test when a bottom SCC is not RUNNING or one operator FAILED
-// pos: the first test in this package, so a DumpReady livelock is killed here
-// note: if this file changes, update this header and module README.md.
 package ownership
 
 import "testing"

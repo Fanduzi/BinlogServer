@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a running task whose Stop hits a metadata store that rejects writes, then recovers
-// output: proof that the running dump and the task state never disagree: no RUNNING row without a dump, and Start works after recovery
-// pos: regression test for the #336 QA P1 (zombie RUNNING after Stop on a read-only meta)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

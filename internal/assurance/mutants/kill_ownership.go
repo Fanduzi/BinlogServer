@@ -1,10 +1,5 @@
 //go:build ignore
 
-// Package main provides module-level functionality for main.
-// input: the mutant table in kill.go
-// output: mutantsOwnership appended to mutants in init order
-// pos: ADR 0011 PR-4 claim and stop guard mutants, split from kill.go
-// note: if this file changes, update this header and module README.md.
 package main
 
 var mutantsOwnership = []mutant{

@@ -1,8 +1,3 @@
-// Package health provides module-level functionality for health.
-// input: hand-built Facts for every P2-4 signal and task-state kind
-// output: the P2-4 QA plan at the pure layer: each signal kind opens on failure and closes on the first later success; an open row with no success since start never closes or flaps (meta still read-only); a probe closes a rarely-succeeding signal; a stale open signal is shown as INFO; DUMP_STALLED and SOURCE_UNREACHABLE follow the one source liveness clock (the last byte read at the socket): DUMP_STALLED after 45s of silence in any state, SOURCE_UNREACHABLE once an attempt failed 90s after the last read (backoff does not count), with a same-pass HANDED_OFF and no open-and-close in one pass; TASK_FAILED opens per failure class and closes on restart or stop; TASK_TRANSITION_STALLED derives from the task row; no findings after a restart is HEALTHY and a FAILED task never is
-// pos: ADR 0009 phase 2 P2-4 (docs/design/0009-phase2-health-evaluator.md §5.5, §6, §14)
-// note: if this file changes, update this header and module README.md.
 package health
 
 import (

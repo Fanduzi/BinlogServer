@@ -1,8 +1,3 @@
-// input: localStorage API for token persistence
-// output: getAuthToken, setAuthToken, clearAuthToken, hasAuthToken, getAuthHeaders
-// pos: authentication token management for API requests
-// note: if this file changes, update this header and frontend/README.md
-
 /**
  * Authentication utilities for Binlog Server frontend.
  * Manages API token storage and request authentication.

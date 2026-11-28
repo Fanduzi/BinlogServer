@@ -1,10 +1,5 @@
 //go:build linux
 
-// Package tasks provides module-level functionality for tasks.
-// input: the rehasher's goroutine (locked to its OS thread) and each file it read
-// output: IOPRIO_CLASS_IDLE for that thread and POSIX_FADV_DONTNEED after a read; failures are ignored (the byte budget still holds)
-// pos: Linux I/O hints for the P2-3 Rehasher (design §5.7)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

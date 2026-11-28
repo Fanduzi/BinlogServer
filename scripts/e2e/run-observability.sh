@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# input: the e2e topology (run-suite.sh), python3, and E2E_OTLP_PORT (default 14318)
-# output: smoke-observability run against a binlog-server with OTLP/HTTP tracing on (sample ratio 1) exporting to otlp-sink.py, so the scenario asserts both /metrics and exported API spans
-# pos: entry point of make e2e-observability and the e2e-observability CI job (production-readiness F3)
-# note: if this file changes, update this header and module README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

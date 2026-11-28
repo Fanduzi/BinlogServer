@@ -1,8 +1,3 @@
-// Package lintguard provides module-level functionality for lintguard.
-// input: the health registry's Managed kinds and Go sources under internal/{tasks,replication,api,app,binlog,upload}
-// output: a failure when a Managed kind is named by Report or Resolve, unless it is a tasks.Finding constant or listed in managedWithoutConstant
-// pos: P2-4 guard that a managed kind has one writer, the evaluator (design 0009 §5.6)
-// note: if this file changes, update this header and module README.md.
 package lintguard
 
 import (

@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# Package scripts provides module-level functionality for scripts.
-# input: a running standalone binlog-server API and a JSON map of task id -> {name, cluster_key, source{host,port,user,password,flavor,server_id}, storage?}
-# output: adopts (and with --start starts) every leftover task directory that has an open TASK_UNADOPTED finding; without --map prints the leftover ids and a map template; exits non-zero while any leftover is left unadopted
-# pos: bulk adopt for a standalone upgrade from v0.5.66 (which kept no task record) and for tasks created while no task key was configured (ADR 0010 §Migration)
-# note: if this file changes, update this header and scripts/README.md.
 set -euo pipefail
 
 usage() {

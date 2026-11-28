@@ -22,7 +22,6 @@
 - Upstream: `frontend/src/App.vue`、`frontend/src/components/*`。
 - Downstream: `vue-i18n` 和 Element Plus locale。
 
-## Update Rule
+## Maintenance
 
-- 文案键、语言资源或状态显示语义变化时，更新本文件。
 - 任务详情「起点」是配置的 mode，FILE_POS 带 file:pos，GTID 带 gtid_set。「续传」是下次 Start 的 file:pos，有 GTID 时附在后面。

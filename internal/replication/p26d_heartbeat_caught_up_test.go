@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: a heartbeat from the dump, with a progress reporter that also takes caught-up reports
-// output: proof that a heartbeat is reported as "caught up with the source" (MySQL and MariaDB send one only when the dump thread has sent the whole binlog and is waiting at its end), so an idle source is not TASK_NO_PROGRESS
-// pos: ADR 0009 P2-6d (docs/design/0009-phase2-health-evaluator.md §24.9)
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

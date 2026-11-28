@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: a GTID dump and a file/pos dump whose first read is MySQL 1236, each led by an artificial Rotate with no CRC, plus CRC32 format-description and query events
-// output: proof that sealed segments pass checksum verification, that task-N.binlog is not sealed or uploaded, and that a file/pos rotate still seals a checksum-valid segment
-// pos: regression coverage for issue 205
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

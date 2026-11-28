@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: a sealed uploaded catalog row and a later open epoch of the same source file
-// output: proof the later epoch does not replace the sealed path, upload state, checksum, or object key, and that retention ages each epoch on its own state
-// pos: regression coverage for one catalog row per durable epoch segment
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

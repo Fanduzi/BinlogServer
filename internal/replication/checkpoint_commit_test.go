@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: a GTID dump with one large transaction (BEGIN, thousands of row events, XID) and a checkpoint store whose every write costs time, like the meta DB
-// output: assertions that the checkpoint is written at the commit and not per row event, that it never names a position or GTID the segment has not flushed, and that the large transaction stores in a bounded time
-// pos: unit coverage for #391's P1: a 3MB, ~20k-event transaction did ~28k meta INSERTs (47.5s with meta, 264ms without), so a drop restarted it and the backup stalled silently
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

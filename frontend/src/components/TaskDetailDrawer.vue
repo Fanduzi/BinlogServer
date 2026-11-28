@@ -1,9 +1,3 @@
-<!--
-input: task, replication, checkpoint, the recoverable window, storage_alert, source_chain on the task (stints with prefix, switches with resolved), source_identity and source_server on each file, locale labels, and loadPitr for the datetime window and stop_gtid
-output: task detail drawer with configured start identity, the resume file:pos / GTID, a localized storage_alert (damaged segment, missing GTIDs, segments that still restore, restart gtid_set) when the checkpoint or a segment disagrees with the stored transactions, a warning on replay and point-in-time results that left the damaged segment out, the retained chain's earliest and latest UTC times, a warning when that chain has a break, the source-server chain and a continued or stopped switchover notice, a point-in-time replay command, a stop_gtid replay command, and a warning when a source Binlog Dump connection is still pending KILL
-pos: operator view of the position the next Start continues from and the datetime or GTID restore drill
-note: if this file changes, update this header and frontend/src/components/README.md
--->
 <template>
   <el-drawer
     :model-value="visible"

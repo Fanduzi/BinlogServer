@@ -1,8 +1,3 @@
-// Package meta provides module-level functionality for meta.
-// input: sqlmock for listSealedChecksumsSQL; optionally BINLOG_TEST_MYSQL_ROOT_DSNS for a real catalog with real MySQL 8.0 segments on disk
-// output: the health rehasher's catalog source (#380 QA P1): ListSealedChecksums returns the 000008 sha256 of sealed rows and nothing on schema 6/7, and on a real catalog an in-place flip that keeps size and mtime is a rehash mismatch after reading the sealed bytes
-// pos: ADR 0009 phase 2 P2-3 QA round 1
-// note: if this file changes, update this header and module README.md.
 package meta
 
 import (

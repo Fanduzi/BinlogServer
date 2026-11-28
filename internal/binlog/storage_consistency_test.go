@@ -1,8 +1,3 @@
-// Package binlog provides module-level functionality for binlog.
-// input: segment bytes, a checkpoint gtid_set, and a start gtid_set
-// output: assertions that a stray rotate, a backwards event position, and the case-8 re-dump layout are reported, and that out-of-order commits, interleaved UUIDs, and a holed start set are not; the case-8 report names the damaged segment, the missing GTIDs, the earlier valid segment, and the restart set
-// pos: unit coverage for detecting a backup damaged by a stale GTID re-dump
-// note: if this file changes, update this header and module README.md.
 package binlog
 
 import (

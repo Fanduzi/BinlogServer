@@ -1,8 +1,3 @@
-// Package binlog provides module-level functionality for binlog.
-// input: the path of a sealed segment
-// output: SealFacts: the first and last event-header time and the SHA-256 of the file bytes, from one streaming read (memory does not grow with the segment); the file is opened through the counted walk seam
-// pos: what a seal writes into the catalog row (ADR 0009 phase 1, P1-4: first_event_at, last_event_at, sha256)
-// note: if this file changes, update this header and module README.md.
 package binlog
 
 import (

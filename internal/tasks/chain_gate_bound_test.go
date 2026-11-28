@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a stuck rotate inside HoldChain, a hung checkpoint read, and a health store probed on every sweep
-// output: the evaluator never waits on a stuck rotate (the chain scope comes back incomplete), a checkpoint read under HoldChain is bounded and releases the lock, and a sweep still probes the store while the chain is held
-// pos: design 0009 §27.8 (R1/R2)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

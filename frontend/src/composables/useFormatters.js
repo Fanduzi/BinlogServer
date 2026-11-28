@@ -1,7 +1,3 @@
-// input: dashboard time helpers, i18n, locale; optional single-task lease override for the detail drawer
-// output: label/tag/format helper functions used in template, including resume file:pos and GTID
-// pos: presentation utility composable; list lease risk uses the task copy, not GET /lease
-// note: if this file changes, update this header and frontend/src/composables/README.md
 import { useI18n } from "vue-i18n";
 
 const LEASE_RISK_SECONDS = 45;

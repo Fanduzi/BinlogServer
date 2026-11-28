@@ -1,8 +1,4 @@
 // Package app tests tracing initialization behavior.
-// input: tracing config and an in-process OTLP HTTP collector
-// output: regression coverage for the default OTLP traces request path
-// pos: app tracing lifecycle integration tests
-// note: if this file changes, update this header and module README.md.
 package app
 
 import (

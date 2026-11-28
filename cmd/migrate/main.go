@@ -1,8 +1,3 @@
-// Package main provides module-level functionality for main.
-// input: migration files, META_DSN/env flags, an optional --config whose meta.tls matches the server, golang-migrate driver dependencies
-// output: schema migration commands (up/down/version/force/goto) execution results; up and goto warn and continue when crossing version 11 without PROCESS, abort when a transaction older than 5s is visible, and refuse when an unexpired worker registration guards the crossing (the in-file divisor prechecks need a session sql_mode the pooled driver cannot guarantee, so the deterministic fence is liveRegistrationGate); a dirty version 11 is applied again from version 10 without a manual force because that file's DDL is idempotent; a DSN rewritten with meta.tls when --config is set; the pool is opened in this process so that registered tls config is the one migrate uses; a dial error is prefixed meta.tls the same way server startup prefixes it
-// pos: database schema migration CLI for operational change management
-// note: if this file changes, update this header and module README.md.
 package main
 
 import (

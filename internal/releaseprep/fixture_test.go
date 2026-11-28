@@ -1,8 +1,4 @@
 // Package releaseprep holds a complete fake release for the gate's own tests.
-// input: a version X.Y.Z and the previous version
-// output: file bodies for every release surface, each passing Check
-// pos: shared fixture for the releaseprep tests (gate, CLI and bump); test-only
-// note: if this file changes, update this header and README.md.
 package releaseprep
 
 import (

@@ -1,8 +1,3 @@
-// Package ui provides module-level functionality for ui.
-// input: embedded static assets (the Console under static/, the classic Vue console under classic/) and HTTP handler integration dependencies
-// output: UI static file serving handlers for /ui/ (Console) and /ui-classic/ (classic Vue console, kept for one release)
-// pos: UI delivery adapter exposing bundled frontend assets from backend process
-// note: if this file changes, update this header and module README.md.
 package ui
 
 import (

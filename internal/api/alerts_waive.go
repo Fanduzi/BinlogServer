@@ -1,4 +1,3 @@
-// Package api provides module-level functionality for api.
 package api
 
 import (

@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a temp data_dir, a fake catalog, and the cluster lease-holder gate on the verifier
-// output: proof that VerifyAllows is true only for the task lease holder (epoch > 0) and that a real Verifier.Pass through it checks a held task and skips an unheld one without metrics or findings
-// pos: ADR 0009 phase 3 §10 gate tests for ADR 0011 per_node (docs/design/0009-phase3-verifier.md)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

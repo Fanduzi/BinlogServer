@@ -1,11 +1,6 @@
 //go:build ignore
 
 // Package main replays the verifier review mutants against the tests.
-// input: the module sources (internal/assurance/verify.go, internal/tasks/sealed_upload.go, internal/tasks/verifier.go, internal/tasks/finding.go, internal/app/app.go, internal/meta/mysql_store.go, internal/tasks/evaluator.go, internal/health/reconcile.go, internal/health/fence.go, internal/health/registry.go, internal/meta/health_store.go, internal/replication/mysql_runner.go, internal/assurance/chain.go) and the mutant table in this file
-// output: a kill table on stdout; exit status 1 when a mutant that is not marked equivalent survives
-// pos: the reproducible mutation harness for the phase 3 verifier, excluded from go test; run from the module root with go run ./internal/assurance/mutants/kill*.go [id ...]
-// note ADR 0011 PR-4: P401-P407 cover a stored refusal, an in-memory refusal, an ownerless Start, the terminal window, mixed version, storage mismatch, and StopExpired on a live-looking lease
-// note: if this file changes, update this header and module README.md.
 package main
 
 import (

@@ -1,8 +1,3 @@
-// input: shared pagination mock scenario, createMockSession for paging-stripped dashboard payloads, browser dashboard requests, and task list controls
-// output: regression coverage for server-side page transitions, state filtering, global totals, current-page filter scope, no per-task /lease on page change, and no legacy local page when paging fields are missing
-// pos: Playwright E2E coverage for dashboard pagination contract consumption
-// note: if this file changes, update this header and console/tests/e2e/README.md.
-
 import { test, expect } from '@playwright/test'
 import { createMockSession } from '../../../frontend/src/mocks/mock-handler.js'
 import { registerMockRoutes } from './fixtures/mock-routes'

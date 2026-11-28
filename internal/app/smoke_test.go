@@ -1,8 +1,3 @@
-// Package app provides module-level functionality for app.
-// input: runtime config/template, persisted active tasks, resolved cluster worker id, scheduler/runner/meta store dependencies, process context
-// output: application lifecycle plus real-route production auth, anonymous Console UI, swagger auth, empty encryption-key refuse, TaskStore page/get fakes, worker-only, ClaimRunnableTasks recovery, and claim-loop regression coverage; waitRunExit waits out the runner, background and finding shutdown budgets, and StartAndServeHealth plus ProductionAuth use a 2s bound, their own HTTP client, and a private data directory
-// pos: application composition layer that wires modules into runnable service modes
-// note: if this file changes, update this header and module README.md.
 package app
 
 import (

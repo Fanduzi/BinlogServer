@@ -1,8 +1,3 @@
-// Package health provides module-level functionality for health.
-// input: DefaultRegistry and GTID / checkpoint violations
-// output: proof that GTID_HOLE and CHECKPOINT_AHEAD are Managed; ORPHAN_ROW is managed in P2-5.4
-// pos: P2-5.3 kind-table tests (design 0009 §22)
-// note: if this file changes, update this header and module README.md.
 package health
 
 import (

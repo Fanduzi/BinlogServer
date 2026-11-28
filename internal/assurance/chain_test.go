@@ -1,8 +1,3 @@
-// Package assurance provides module-level functionality for assurance.
-// input: copies of the segment-ledger test directories, mutated the way past incidents left them (#223 overlap, #209 orphan row, #173 unverified upload), with catalog rows and an object listing built from them
-// output: proof that Check reports each invariant violation kind (I1-I7) on at least two directories and nothing on a healthy chain
-// pos: acceptance tests for the backup chain (ADR 0009 phase 1, P1-1)
-// note: if this file changes, update this header and module README.md.
 package assurance
 
 import (

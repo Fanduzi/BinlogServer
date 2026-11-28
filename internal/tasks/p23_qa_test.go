@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: real MySQL 8.0 segments (testdata/real-mysql80, CRC32, GTID on) corrupted on disk the way BinlogServerQA did on #380, a real disk-only scheduler and a FileStore
-// output: regression tests for the #380 QA findings: mid-file 0x3f/0xff corruption opens SEGMENT_UNREADABLE exactly when /window says the segment is not readable, an in-place flip with size and mtime kept is caught by the rehasher from the seal checksum on disk, a half-length .open copy keeps SEGMENT_OVERLAP open
-// pos: ADR 0009 phase 2 P2-3 QA round 1 (docs/design/0009-phase2-health-evaluator.md §17)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: startTask taking the task at an epoch (start or claim, before a leftover dump KILL; an operator Start resets the clock), the runner's progress reports (ReportReplicationProgress: file, pos, at-tip) and caught-up reports (ReportSourceCaughtUp: a heartbeat), and the scheduler's data_dir
-// output: one progress book per task this process holds at an epoch (it outlives runs, retries and a run that never opened, design §24.15) (run start, last advance, current segment file) and the health.Progress facts read from it, with InDataDir telling whether a segment for that file exists under {data_dir}/{task_id}; TASK_NO_PROGRESS is derived from them
-// pos: ADR 0009 P2-6d (docs/design/0009-phase2-health-evaluator.md §24.9): the result-based backstop for a run that holds a task and gets nowhere (#421 sc1)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

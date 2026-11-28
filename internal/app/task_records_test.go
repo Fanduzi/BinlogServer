@@ -1,8 +1,3 @@
-// Package app provides module-level functionality for app.
-// input: a standalone data_dir (no meta_dsn) holding an encrypted task record written by an earlier process, a 0600 key file, and an injected runner
-// output: ADR 0010 at the app boundary: with standalone.task_records on and the key configured, a restart Starts the recorded task with its source password; with records off the same data_dir starts nothing
-// pos: application startup coverage for the standalone task record (#385)
-// note: if this file changes, update this header and module README.md.
 package app
 
 import (

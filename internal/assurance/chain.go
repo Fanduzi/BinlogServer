@@ -1,12 +1,3 @@
-// Package assurance provides module-level functionality for assurance.
-// input: Inputs: the task's chain order, catalog rows, task directory ledger, object listing snapshot, checkpoint, start set and recorded source switches
-// output: the backup chain: its segments with where each one is readable, and the I1-I7 violations of ADR 0009 plus the order self-check, each a closed Kind with the segments involved and the evidence; an unset upload grace is 15 minutes; since P2-3 I4 includes open copies on the replay order (same content only: GTIDs intersect or one file is a byte prefix of the other) and an empty leftover open file is INFO I4_EMPTY_LEFTOVER; an order entry that still names an open file resolves its sealed rename (SealedRenameCandidates) so a mid-scan rotate is not read as missing content; ChainSteps is WalkOps (stat, open, readdir and every file stamp), so a nested walk cannot skip the count by avoiding the call in Segments
-// note P2-5.1 (design 0009 §20.2): a local size is compared with a sealed row only for a legacy segment with no .seal-sha256 line and not while a legacy failback is planned; an object size mismatch is I6_OBJECT_SIZE_MISMATCH
-// note P2-5.3 (design 0009 §22): Switches suppress cross-stint I3_GTID_HOLE (switchHole); CheckCheckpoint is separate from Check so I5 stays out of the chain cache
-// note ck0020: a same-prefix index gap is I2 only when the missing span is not GTID-covered by the chain (gapCovered); a source purge past a covered resume loses redundancy, not coverage
-// pos: the one answer to "is this backup complete, and where is each part" (ADR 0009 phase 1); depends on binlog only
-// note #405: an open file of only header events is never an I4 copy (every copy of a source file starts with the same header)
-// note: if this file changes, update this header and module README.md.
 package assurance
 
 import (

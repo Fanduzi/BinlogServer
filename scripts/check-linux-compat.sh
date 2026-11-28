@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# input: target Linux binary path plus local inspection tools such as file/readelf/ldd when available
-# output: compatibility inspection logs and non-zero exit when a Linux binary carries dynamic libc dependencies
-# pos: release guardrail ensuring distributed Linux binaries stay portable across older glibc environments
-# note: if this file changes, update this header and module README.md.
 set -euo pipefail
 
 if [[ $# -ne 1 ]]; then

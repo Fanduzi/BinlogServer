@@ -1,9 +1,3 @@
-<!--
-input: useDashboard.refreshAll orchestration, dashboard task copy (owner/epoch), local current-page filter state, auth-required browser event
-output: operator-focused console UI with server-paged task list, list lease risk from the task copy, a storage-inconsistency tag when storage_alert is set, explicit global/current-page filter scopes, single-process pull copy when overview.single_process, status KPIs, detail drawer including the source-server chain, per-file segment download, replay-set tar download, a recoverable window, a point-in-time replay command, a stop_gtid replay command, forms, and settings
-pos: single-page frontend entry for Binlog Server operations console; page change does not GET /lease
-note: if this file changes, update this header and frontend/README.md.
--->
 <template>
   <el-config-provider :locale="elLocale">
   <div class="page-shell" :class="{ 'page-shell--menu-collapsed': menuCollapsed }">

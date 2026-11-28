@@ -34,7 +34,3 @@ Playwright 端到端回归模块，验证新 Console（`/ui/`）的首屏、导�
 
 - Upstream: `frontend/src` 应用、mock handler 和 Playwright。
 - Downstream: 本地 Vite dev server；不依赖真实 API 数据库。
-
-## Update Rule
-
-- 新增/删除回归场景、mock contract 或测试入口变化时，更新本文件。

@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# input: docker mysql:8.0 (compose mysql80) and mariadb:11.4, the suite metadata DSN, curl and jq
-# output: SIGSTOP of a holder opened through OpenClusterMeta is released inside the session-kill bound on MySQL 8.0 and MariaDB; TestSessionKillDropsSleepingForUpdate, TestQA484DeadlineMargin and TestQA484PoolPressure pass on both; a database-only account's live evaluator opens META_LOCK_STALLED and /api/health returns 503; a cluster server with one task and the default 60s sweep keeps /api/health at 200 with no HEALTH_STALE
-# pos: ADR 0011 PR-2 e2e cells, in the quick profile so unit-and-e2e runs them
-# note: if this file changes, update this header and scripts/e2e/README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

@@ -31,7 +31,7 @@ P2-5.4（设计 0009 §26，#353）：封存事实列缺失（1054）之后，�
 - `retry.go`: 重试策略适配层与执行器封装（基于 backoff v4，屏蔽第三方类型）。`IsTransientMySQLError` 与任务重试白名单共用同一组文本（deadlock、lock wait timeout、connection reset、connection refused、broken pipe、server has gone away、invalid connection、bad connection、read-only、read only、timeout、eof）。
 - `tracing.go`: metadata store tracing 开关与 span helper（默认关闭）。
 - `sql/*.sql`: sqlc 查询定义（当前试点覆盖 lease、task_runs、worker_heartbeats）。
-- `sqlcgen/*`: sqlc 生成代码（禁止手改，使用 `make sqlc-generate` 更新）。`stamp_sqlc_headers.sh` 在生成后补上 L3 文件头。
+- `sqlcgen/*`: sqlc 生成代码（禁止手改，使用 `make sqlc-generate` 更新）。
 
 ## Exports
 - Task/Checkpoint/Event/File（含 OPEN/SEALED）/Lease/Run/Worker metadata 存储接口（含 `GetTask`、`ListTasksPage`、`ListStartingUnownedTasks`、`CountTaskStates`、`CountTasksBySource`、`ListRunningTaskRefs`）。
@@ -51,10 +51,3 @@ P2-5.4（设计 0009 §26，#353）：封存事实列缺失（1054）之后，�
 - 已试点迁移：`lease_store`，`task_runs`，`worker_heartbeats`。
 - 生成包路径：`internal/meta/sqlcgen`。
 - 调用侧适配：业务层继续暴露原有 store 接口，内部通过 `sqlcgen.New(db|tx)` 调用。
-
-## Update Rule
-- 表结构契约、查询语义、重试策略变化时，更新本文件。
-
-## Package Comment Rule
-
-- Go 文件的软件包注释采用 `Package [package name] ...` 形式。

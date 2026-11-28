@@ -1,7 +1,3 @@
-// input: refreshAll callback, validateTaskPayload, parseErr, and batch/start API calls
-// output: batchForm state, local 100-item preview validation, one-request batch creation actions, and safe text errors
-// pos: batch task creation logic
-// note: if this file changes, update this header and frontend/src/composables/README.md.
 import { reactive, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { ElMessage, ElMessageBox } from "element-plus";

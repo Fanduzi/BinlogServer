@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a failback chain (A, B, A), repeated SOURCE_SWITCHOVER stops, a task that runs again after a stop, and segments on both sides of a server switch
-// output: assertions that a repeated stop counts once, a stop the task has recovered from is no longer the outcome and stays resolved after a normal Stop and a process restart, the window does not report a hole where the new server's header lacks transactions the backup already stored or names transactions of the task's start set, and failback files order after the middle server
-// pos: unit coverage for the #292 failback-chain findings
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

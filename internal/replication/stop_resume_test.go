@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: scheduler stop/start, in-memory lease, optional checkpoint store, and a scripted binlog stream
-// output: proof that stop then start appends source events from the previous durable end for standalone and catalog tasks, that mysqlbinlog or the binlog parser can read that boundary, that adopt keeps its saved position, that empty-disk takeover does not rebuild from position 4, and that kill-equivalent adopt resumes the open segment as one readable binlog
-// pos: operator-path regression for contiguous resume after stop and after kill-then-adopt
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

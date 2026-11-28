@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: fake source metadata, fake streamer/syncer, and injected writer/checkpoint doubles
-// output: runner-level tests for start selection, LATEST and caught-up FILE_POS at-tip vs catch-up/idle-behind progress, a resolved LATEST file/pos kept across retry with an empty gtid_set, a mid-file format description kept ahead of the first copied event without moving the cursor or the delay sample, checkpoint semantics, error propagation, stop cleanup, a leftover dump thread killed with the current password before the next StartSync, and a fake source whose uuid and GTID probe can change between dump connections An unconfirmed KILL does not call StartSync.
-// pos: replication runtime test boundary around mysql runner orchestration
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

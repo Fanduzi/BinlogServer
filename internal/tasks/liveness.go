@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: bytes read from the source at the socket (the runner's dump connection, through SourceLiveness.Touch), failed connection attempts (runner SOURCE_UNREACHABLE errors and probe failures), and a SourceProber the runner provides
-// output: the one source liveness clock per task (last byte read, latest failed attempt and why, since when the clock runs) that DUMP_STALLED and SOURCE_UNREACHABLE are derived from; a probe loop that, for every task with desired RUN this node drives and no read for a probe period, connects to the source and reads its greeting (bounded) whatever the task state, so the clock keeps running through STARTING and RETRY_BACKOFF
-// pos: ADR 0009 phase 2 P2-4 (docs/design/0009-phase2-health-evaluator.md §18, #383 QA)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

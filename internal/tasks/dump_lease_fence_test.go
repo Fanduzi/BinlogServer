@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a shared MemoryLease with a test clock, a leftover dump KILL slower than the lease TTL, and a lease taken over while a dump runs
-// output: proof that Start does not open a dump unless it holds an unexpired lease after the KILL, and that a worker that loses its lease stops its dump without writing the new owner's row
-// pos: regression for issue 346 (two dumps open at once in the control-loop e2e)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

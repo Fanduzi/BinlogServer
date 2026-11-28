@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# input: mysql57 source, a scratch metadata database, and the current binlog-server binary
-# output: one Binlog Dump after a password rotation then a Stop/Start probe that retries until it catches the transient STOPPING phase on the same epoch, zero dumps when a reachable Stop is STOPPED, a proxy cut that leaves pending_dump_cleanup on STOPPED and clears it with zero dumps after the path returns, a held proxy path where Stop then Start never has two Binlog Dumps and ends with pending cleared and dumps=1, a v0.5.45-shaped RUNNING row that stays running after upgrade reconcile, dropping 000006 restores uk_task_file_epoch on schema 5, schema 4 still has pending_dump_cleanup after dropping 000005, and schema 3 (column absent) is refused by this binary with schema version too old and ./migrate up
-# pos: acceptance check for the desired-run control loop, issue 193, issue 249, issue 252, and the spec_revision=0 upgrade reconcile
-# note: if this file changes, update this header and module README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

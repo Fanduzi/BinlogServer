@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a runner that fails permanently, an unlisted source error, and the terminal allowlist clock
-// output: proof that SOURCE_AUTH/LOG_BIN_OFF retry only inside terminalRetry, that an error outside the allowlist yields on the first attempt, and that STORAGE_INCONSISTENT is FAILED instead
-// pos: scheduler retry policy coverage for the terminal allowlist, split from runner_test.go
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

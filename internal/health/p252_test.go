@@ -1,8 +1,3 @@
-// Package health provides module-level functionality for health.
-// input: DefaultRegistry and object-origin chain violations
-// output: proof that UPLOAD_LATE and the object kinds follow §21, and that ORPHAN_ROW is Managed with Confirm (design 0009 §26)
-// pos: P2-5.2 kind-table tests
-// note: if this file changes, update this header and module README.md.
 package health
 
 import (

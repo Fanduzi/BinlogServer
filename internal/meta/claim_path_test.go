@@ -1,8 +1,3 @@
-// Package meta provides module-level functionality for meta.
-// input: the claim SQL and the finding upsert
-// output: proof that claim does not read worker_registrations and the finding upsert does not lock task_leases
-// pos: ADR 0011 PR-2 claim-path assertion
-// note: if this file changes, update this header and module README.md.
 package meta
 
 import (

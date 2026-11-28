@@ -1,8 +1,3 @@
-// Package app provides module-level functionality for app.
-// input: tracing runtime config (enabled/exporter/endpoint/sampling/service name)
-// output: OpenTelemetry tracer provider initialization, default OTLP trace path compatibility, and shutdown hook
-// pos: app bootstrapping layer that controls tracing lifecycle for all modules
-// note: if this file changes, update this header and module README.md.
 package app
 
 import (

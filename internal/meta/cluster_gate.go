@@ -1,8 +1,3 @@
-// Package meta provides module-level functionality for meta.
-// input: cluster.storage, worker_registrations.cluster_protocol_version, and task_node_refusal
-// output: the registered storage mode, the count of older live protocols, one transaction that writes a yield with its refusal row through rowGenerationBump, and a claim-time read of an open refusal. Zero rows on that update are a lost lease
-// pos: ADR 0011 F11 and F12 on the metadata store
-// note: if this file changes, update this header and module README.md.
 package meta
 
 import (

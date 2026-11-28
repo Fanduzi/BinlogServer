@@ -1,8 +1,3 @@
-// Package meta provides module-level functionality for meta.
-// input: mocked MySQL contracts including OPEN/SEALED file state, retry and lease timing policies, optional AES-256 source-password key
-// output: persistence contract coverage for tasks, files, leases, runs, checkpoints, GetTask by id, SQL LIMIT/OFFSET pages, GROUP BY state and source rollups, SameSourceHost loopback SQL identity, expired-lease listing, catalog file list replay order and limit window, a bounded binlog_files page query, an unknown end_pos bound as NULL without assigning end_pos, DeleteBinlogFile by task id, source file name, and epoch, a failed-upload list that returns sha256 and event times and falls back when those columns are absent, ListEvents newest-row window returned oldest-first, ListSourceSwitchEvents oldest SOURCE_SWITCHOVER rows, the legacy desired_run reconcile update, source_json password encryption, schema 5 refusal that names ./migrate up, schema 6 acceptance without uk_task_file_epoch, and the pre-step-9 index list refusing schema 6 with missing index uk_task_file_epoch
-// pos: metadata persistence layer between domain scheduler and MySQL storage engine
-// note: if this file changes, update this header and module README.md.
 package meta
 
 import (

@@ -23,7 +23,3 @@
 
 - Upstream: `frontend/src/App.vue` 与 `frontend/src/composables/*`。
 - Downstream: Vue、Element Plus、i18n 文案。
-
-## Update Rule
-
-- 指标字段、状态卡、组件 props/emits 或跨组件职责变化时，更新本文件。

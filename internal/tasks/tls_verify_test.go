@@ -1,8 +1,4 @@
 // Package tasks proves a TLS verify failure on a leftover dump is terminal.
-// input: a stopped task with a pending Binlog Dump id and a KILL that returns an x509 error
-// output: FAILED, last_error contains the x509 text, and the runner does not start; one UPLOAD_RECORD_FAILED leaves UPLOAD_TLS and health 503; a protocol-version upload failure counts and stays UPLOAD_TLS
-// pos: unit coverage for a verify-identity change applied while a dump is still open
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

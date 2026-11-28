@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: in-process Acquire/Renew/Release calls with worker id, epoch, and TTL
-// output: exclusive task ownership without a lease table; same-owner reclaim keeps the epoch; a different worker taking an expired lease increases it; Release frees the row immediately; Verify answers seal-time ownership; ViewLease exposes the stored owner/epoch for TaskFacts cross-checks (P2-6a)
-// pos: in-memory LeaseManager adapter for standalone and tests (the ownership door)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

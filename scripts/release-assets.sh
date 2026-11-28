@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# input: repo source tree, Go toolchain, Node toolchain, and target version/platform settings
-# output: complete local release archives with service/migrate binaries, migration SQL, example configs, scripts/adopt-leftovers.sh, docs/guide, docs/security.md, docs/releases, and checksums
-# pos: local release packaging validator mirroring the GoReleaser archive contract
-# note: if this file changes, update this header and module README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"

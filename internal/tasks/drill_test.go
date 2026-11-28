@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a standalone scheduler whose task dir holds one GTID segment (coverageGTIDFile), a stubbed drillExec, and a verifier carrying a drill DSN
-// output: the drill never dials an empty DSN or the task's own source address; a stubbed replay plus a containing executed set resolves DRILL_FAILED, stamps the metric and writes RESTORE_DRILL; a failing replay or a short executed set opens CRITICAL DRILL_FAILED; one period runs one attempt and reuses its persisted point
-// pos: restore-drill unit coverage for ADR 0009 phase 3 §12
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

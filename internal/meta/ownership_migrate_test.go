@@ -1,8 +1,3 @@
-// Package meta provides module-level functionality for meta.
-// input: migration 000011 up and down SQL, the task-write sources, and a sqlmock connection for the innodb_trx precheck
-// output: proof that the up file stays inside the schema grant, the backfill bumps row_generation, down drops a routine only when information_schema shows it, and a missing PROCESS privilege is a warning
-// pos: static check for ADR 0011 migration 000011; a live server is not required
-// note: if this file changes, update this header and module README.md.
 package meta
 
 import (

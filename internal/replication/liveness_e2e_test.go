@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: a real MySQL source (BINLOG_TEST_MYSQL_ROOT_DSNS, first DSN) behind faultProxy, a real Scheduler + MySQLRunner + health Evaluator on a FileStore, thresholds and retry backoff scaled 1/15 (heartbeat 1s, read timeout and DUMP_STALLED 3s, SOURCE_UNREACHABLE 6s, probe every 0.7s with a 0.4s timeout, backoff 67ms..2s)
-// output: the #383 QA plan for one source liveness clock: a black-holed source (under load and idle) and a killed source raise a finding within DUMP_STALLED's bound and keep at least one finding open until it is back; SOURCE_UNREACHABLE opens within its bound and its detail tells the real outage; a planned restart shorter than the SOURCE_UNREACHABLE threshold (the 50s and 63s cases) never opens it, whatever the backoff does; recovery closes everything
-// pos: ADR 0009 P2-4 e2e (docs/design/0009-phase2-health-evaluator.md §18); env-gated, CI skips it
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

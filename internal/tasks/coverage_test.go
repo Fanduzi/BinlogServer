@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a scheduler with on-disk segments and, separately, cluster mode
-// output: coverage stop offsets that match the next GTID, a plan whose full-backup overlap is red, and a cluster refusal that is not a partial answer
-// pos: adapter coverage for ADR 0009 phases 4 and 5
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

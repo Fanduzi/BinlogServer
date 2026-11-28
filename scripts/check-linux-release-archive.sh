@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# input: Linux release tar.gz archive path plus local tar/mktemp tooling and the binary compatibility checker script;
-#        optional EXPECT_VERSION / EXPECT_COMMIT env the packaged `binlog-server version` banner must report
-# output: archive asset checks plus non-zero exit when required binaries/migrations/scripts/adopt-leftovers.sh or Linux compatibility are missing,
-#         or when the banner's Version / Commit differ from EXPECT_VERSION / EXPECT_COMMIT
-# pos: release artifact guardrail verifying packaged Linux archives are operationally complete and glibc-safe
-# note: if this file changes, update this header and module README.md.
 set -euo pipefail
 
 if [[ $# -ne 1 ]]; then

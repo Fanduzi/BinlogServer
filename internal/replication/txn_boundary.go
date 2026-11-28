@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: each copied binlog event of a run, in order, with a decoder for raw query bodies
-// output: whether the segment stands at a transaction boundary after that event (XID, XA PREPARE, a compressed transaction payload, COMMIT/ROLLBACK/XA COMMIT, an autocommit statement, or any event outside a transaction), how long the open transaction has run, and a once-per-interval log line when a transaction runs past longTxnWarnAfter with no commit
-// pos: the commit rule for checkpoint writes (#391): the runner writes the checkpoint and the OPEN catalog row only at a boundary, so a large transaction costs one meta write, not one per row event
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

@@ -1,8 +1,3 @@
-// Package meta provides module-level functionality for meta.
-// input: an injected clock, sqlmock, and one real per-statement deadline
-// output: proof that a lock-statement deadline after innodb_lock_wait_timeout is ErrLockWait classified by elapsed time, including when the statement blocks until its own deadline; a cancel before that timeout is not, an outer cancel is not, the context deadline is the lock timeout plus 2s, and the normal suite kills the per-statement deadline, the watch confirm bit, mark removal, in-flight publication, and an exceeded checkout
-// pos: ADR 0011 PR-2 elapsed lock-wait classification and the mutants the QA cells do not pin
-// note: if this file changes, update this header and module README.md.
 package meta
 
 import (

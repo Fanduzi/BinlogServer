@@ -1,8 +1,3 @@
-// input: locale JSON catalogs in console/src/locales, vue-i18n, and @intlify/message-compiler
-// output: non-zero exit when a catalog message fails production compile, or form.flavorHint does not render @@server_uuid
-// pos: build-time gate for embedded /ui/ copy; Vite dev only warns on the same @ syntax
-// note: if this file changes, update this header and module README.md.
-
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";

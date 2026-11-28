@@ -1,8 +1,3 @@
-// Package api provides module-level functionality for api.
-// input: HTTP requests, router params, ListClusterObservation, worker heartbeats, GetTask, and ListRuns
-// output: REST cluster overview/workers from the unfiltered store ownership copy (store list errors are 5xx); a heartbeats-less in-process owner is single_process with worker_count 0, plus lease and run history views
-// pos: external control-plane API layer for cluster observation and per-task lease/run reads
-// note: if this file changes, update this header and module README.md.
 package api
 
 import (

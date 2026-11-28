@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: raw and parsed GTID events, a stored checkpoint, and a file/pos dump whose MySQL 1236 arrives on GetEvent
-// output: proof that a flushed checkpoint grows the executed GTID under raw mode after the dump names a source file, that resume uses it when the stream returns 1236, and that a file/pos 1236 with no stored GTID names 1236 and a purged binlog; the checkpoint is written at the commit, not for the GTID or BEGIN event (#391)
-// pos: regression coverage for GTID checkpoint retention and purged-file resume
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

@@ -1,8 +1,3 @@
-// Package health provides module-level functionality for health.
-// input: task.state facts with and without a local run's progress book (run start, last advance, current segment file, whether that segment is under this worker's data_dir), desired/state/owner combinations, the source liveness clock and health.no_progress_after
-// output: proof that TASK_NO_PROGRESS is CRITICAL and Managed on task.state, opens for a run that has not advanced under data_dir past the threshold (including a run whose progress is outside data_dir, #421 sc1) and for a desired-RUN task no worker runs, and stays closed for an advancing or caught-up run, FAILED, desired STOP, a task owned elsewhere, SOURCE_UNREACHABLE, a run with no progress book, and below the threshold
-// pos: ADR 0009 P2-6d (docs/design/0009-phase2-health-evaluator.md §24.9)
-// note: if this file changes, update this header and module README.md.
 package health
 
 import (

@@ -1,8 +1,3 @@
-// Package binlog provides module-level functionality for binlog.
-// input: paths the segment walk stats, opens or lists
-// output: Stat, Lstat, Open, OpenFile, ReadDir, ReadFile, Glob and EntryInfo, each counted in WalkOps together with every StampOf; ResetWalkOps zeroes that count
-// pos: the filesystem seam the cold segment walk uses, so a nested stat, open, list, read or glob cannot skip the count by calling os directly
-// note: if this file changes, update this header and module README.md.
 package binlog
 
 import (

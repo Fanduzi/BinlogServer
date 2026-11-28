@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a MySQL task directory that switched source at least once, its SOURCE_SWITCHOVER events (the gtid_set each continued switch recorded as stored), the task's start gtid_set, and the GTIDs of its local segments
-// output: a storage problem when a switch recorded transactions as stored that no local segment holds, between transactions the segments do hold, or right after the task's start set while the task's first file is still on disk (a stored GTID hole), naming the first segment after the hole so /replay and /window stop before it; segment GTID ranges come from the segment ledger (binlog.Ledger.Contents, ADR 0006)
-// pos: safety net for a failback chain whose segment was lost (a hole is not reported while a sealed UPLOADED catalog row before the cut is only in object storage: replay reads it from there) (an earlier build's first-stint file kept only in object storage, or a file deleted by hand); read-only, Start is not refused by it; the third class of storageHealth, sharing its ledger (ADR 0007)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

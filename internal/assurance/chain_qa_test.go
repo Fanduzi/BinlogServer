@@ -1,8 +1,3 @@
-// Package assurance provides module-level functionality for assurance.
-// input: the live and failback ledger fixtures with the #348 QA mutations
-// output: assertions for the QA findings: the default upload grace, I5 for a checkpoint file after the tail or a position past a sealed file, the order self-check (coverage of local segments, increasing index per prefix, a dropped failback stint), I6 for a chain segment with no row and no file, both size mismatches, an UPLOADED row without an object key, and a second interior GTID hole
-// pos: regression coverage for #348 QA (ADR 0009 phase 1)
-// note: if this file changes, update this header and module README.md.
 package assurance
 
 import (

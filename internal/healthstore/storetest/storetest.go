@@ -1,8 +1,3 @@
-// Package storetest provides module-level functionality for storetest.
-// input: a healthstore.Store constructor and, for stores with a lease table, a hook that sets a task_leases row
-// output: Run, the contract every Store must pass (design §14 P2-2): store-allocated generations, digest replay, complete paging, standalone and cluster fences, 1000-way concurrent writers; a cluster storm seeds chain_owner with an empty holder write first (§30)
-// pos: shared contract tests for the file store and the MySQL store
-// note: if this file changes, update this header and module README.md.
 package storetest
 
 import (

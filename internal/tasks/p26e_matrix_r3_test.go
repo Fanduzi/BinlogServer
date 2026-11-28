@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: the failure matrix env of p26d_failure_matrix_test.go
-// output: meta read-only wrappers for that env (roNodeStore: task row writes; roLease: lease acquire/renew/release, on top of a freezable renew for a node that died; roHealthStore: health writes), all failing with the MariaDB read-only error while env.ro is set, and the QA r3 row helpers
-// pos: ADR 0009 design §24.13-24.16 (#424 QA r3, #425): dead owner with only a control-plane node left, meta read-only that must not end in a silent STOPPED, an owner retrying with no run open
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

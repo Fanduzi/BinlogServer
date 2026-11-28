@@ -1,8 +1,3 @@
-// Package config provides module-level functionality for config.
-// input: every file under docs/landing and the repo VERSION file
-// output: a failure when the landing page drifts from its fixed shape: extra files or sections, a version other than VERSION, a version pin outside the four allowed sites, dates, checksums, network loads, or size
-// pos: allowlist contract that keeps the landing page a product page with one release version
-// note: if this file changes, update this header and module README.md.
 package config
 
 import (

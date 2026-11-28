@@ -1,8 +1,3 @@
-// Package config provides module-level functionality for config.
-// input: AES-256 keys and plaintext/ciphertext fixture values
-// output: enc:aes256: encrypt/decrypt round-trip coverage
-// pos: configuration boundary translating external settings into internal options
-// note: if this file changes, update this header and module README.md.
 package config
 
 import (

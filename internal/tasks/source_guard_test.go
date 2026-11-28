@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: scheduler metadata endpoint policy and loopback source configurations
-// output: regression coverage preventing metadata/source replication feedback loops across endpoint spellings
-// pos: public task-service boundary tests for metadata source isolation
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

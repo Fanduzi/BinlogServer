@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a task store whose PingMeta ignores ctx and blocks, a health store whose ApplyTransitions blocks, and a manual test clock
-// output: proof that Evaluator.Run's metadata ping counts a hung ping as a failure dated when it was sent, that the ping is not sent until a full interval has elapsed, and that the next ping still runs while that store call is blocked
-// pos: design 0009 §25.8 R1 and R2, the independent meta ping (runMetaProbe / probeMeta)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

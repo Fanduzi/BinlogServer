@@ -1,8 +1,3 @@
-// Package meta provides module-level functionality for meta.
-// input: BINLOG_TEST_MYSQL_ROOT_DSNS, one scratch database per server; BINLOG_TEST_NOPROCESS_DSN for an account granted only that database
-// output: proof that a newly opened pool connection carries the session-kill timeouts and that a sleeping FOR UPDATE holder is dropped inside the bound; proof that two health writes against a stopped holder return server error 1205 when that account has no PROCESS privilege. The live evaluator and /api/health 503 are the smoke cell
-// pos: ADR 0011 PR-2 e2e cell for MySQL 8 and MariaDB; skipped when the DSN list is unset
-// note: if this file changes, update this header and module README.md.
 package meta
 
 import (

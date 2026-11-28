@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: two real Schedulers (worker-a, worker-b) sharing one task table, one MemoryLease and one lease-fenced health store; worker-b runs at epoch 1 and is frozen (its lease renew blocks, as under SIGSTOP) until the lease expires; worker-a claims epoch 2 through ClaimExpiredTasks and its run has not failed yet; worker-b thaws and its renew, its data-plane fence, or its remote-stop poll acts before worker-a writes FAILED
-// output: proof that in each reverse order worker-b's run exits without writing a task row (no STOPPING / STOPPED over worker-a's claim), and that worker-a's SEGMENT_NOT_ON_WORKER yields LEASE_DEGRADED with desired RUN; a later poll does not rewrite that row
-// pos: integration regression for ADR 0009 P2-6c/P2-6d (docs/design/0009-phase2-health-evaluator.md §24.11, #421 QA on #424: the reverse fence order was only unit-tested)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

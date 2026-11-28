@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: BINLOG_TEST_META_DSN pointing at a migrated metadata database, and the same sealed-epoch dump used by the in-memory issue 189 tests
-// output: two binlog_files rows for one source name at epoch 0 and epoch 1, with start_pos and end_pos taken from the events in each sealed file and upload_state UPLOADED
-// pos: real-MySQL proof that the catalog writer keeps the v0.5.49 failover positions when the segment key is (task_id, source_file, epoch)
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

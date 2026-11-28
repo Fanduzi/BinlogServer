@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# input: the suite all-in-one server, mysql80, meta-primary, the task data directory, and the suite server log
-# output: proof that a sealed-file conflict and a file/pos MySQL 1236 with no stored GTID yield once as LEASE_DEGRADED with desired RUN and no RETRY_BACKOFF, that Start after that yield returns to RUNNING, and that one metadata outage returns to RUNNING without FAILED
-# pos: integration-test automation layer validating end-to-end system behavior
-# note: if this file changes, update this header and module README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

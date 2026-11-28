@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# Package e2e provides module-level functionality for e2e.
-# input: a 30MB tmpfs as a standalone data_dir (needs passwordless sudo to mount; skipped otherwise), the suite mysql80 for the live-dump cell
-# output: with the disk full, a refused create answers 503 TASK_RECORDS_UNAVAILABLE, GET /api/findings serves TASK_RECORDS_FAILED/write and FINDINGS_PERSIST_FAILED from memory, GET /api/health is 503 degraded; after space is freed both close and health is ok. A5 live-dump cell: filling the disk under a RUNNING task leaves the row non-FAILED with findings open and /api/health 503; freeing space resumes the dump and the checkpoint's file:pos covers every transaction written during the outage — no chain gap
-# pos: #395 QA P2 (a full data_dir must not hide TASK_RECORDS_FAILED) plus production-readiness A5 active-dump cell; the cluster-owner cell is the fault-matrix row15
-# note: if this file changes, update this header and scripts/e2e/README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

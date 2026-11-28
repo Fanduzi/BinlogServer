@@ -1,8 +1,4 @@
 // Package releaseprep finds every copy of the previous release outside release history.
-// input: the version being released, the previous release, and every tracked file (decoded, never skipped; symlinks not followed)
-// output: one failed Finding per stale line (file:line) that no History rule allows
-// pos: the primary release-prep gate; the Surfaces manifest is the positive check next to it
-// note: if this file changes, update this header and README.md.
 package releaseprep
 
 import (

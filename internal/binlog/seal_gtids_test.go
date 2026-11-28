@@ -1,8 +1,3 @@
-// Package binlog provides module-level functionality for binlog.
-// input: synthetic multi-stint chains, sealed index snapshots and rewritten segments
-// output: full-scan equivalence, incremental backfill, retention and invalidation regressions
-// pos: coverage of the persisted sealed resume index
-// note: if this file changes, update this header and module README.md.
 package binlog
 
 import (

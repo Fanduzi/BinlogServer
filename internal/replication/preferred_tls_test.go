@@ -1,8 +1,4 @@
 // Package replication proves preferred keeps one socket.
-// input: a local TCP server that sends one MySQL greeting and then closes
-// output: one accept when the greeting offers TLS, one accept and no CLIENT_SSL when it does not, and one accept plus an error when the greeting cannot be read
-// pos: unit coverage for ADR 0012 preferred, including a handshake error that is not "does not support TLS"
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

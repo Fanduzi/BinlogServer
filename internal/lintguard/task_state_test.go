@@ -1,8 +1,4 @@
 // Package lintguard checks that task state writes stay on the persist-first path.
-// input: internal/tasks Go sources parsed as AST
-// output: test failure when State is assigned outside the allowlist
-// pos: AST guard for the task state machine
-// note: if this file changes, update this header and module README.md.
 package lintguard
 
 import (

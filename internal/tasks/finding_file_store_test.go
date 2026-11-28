@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a standalone data_dir
-// output: assertions that open findings survive a restart through .findings.json and that a reopen keeps first_seen
-// pos: coverage for the standalone FindingStore
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

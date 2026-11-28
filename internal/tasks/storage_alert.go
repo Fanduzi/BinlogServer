@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a task id, the scheduler data directory, and the stored checkpoint gtid_set
-// output: a copy of the task with storage_alert set when one segment has a stray rotate or a backwards event position (the segment, the earlier segments that still restore, the missing GTIDs, and the restart gtid_set), or when an earlier build wrote a failback under the first stint's names (legacy_failback.go: the files, and whether Start repairs it), or when a source switch recorded transactions as stored that no local segment holds between segments that do (stored_hole.go); the replay file choice without the damaged segment and later ones plus a warning (no files when a problem names no segment); out-of-order GTIDs leave the task unchanged
-// pos: surface an already-damaged backup on list and get without a schema change; the verdict itself comes from storageHealth (storage_health.go, ADR 0007)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

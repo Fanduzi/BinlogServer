@@ -12,5 +12,6 @@ ADR 0010（#385）standalone 任务记录文件 `{data_dir}/.tasks.enc` 的唯�
 - Upstream: `internal/tasks`（`RecordFile`）、`internal/app`、`cmd/binlog-server/cmd`（`task-key generate`）
 - Downstream: `crypto/aes`、`crypto/cipher`、`crypto/sha256`、`crypto/rand`
 
-## Update Rule
-- 文件格式、版本、密钥来源或错误分类变化时，更新本文件和 ADR 0010。
+## Maintenance
+
+- 文件格式、版本、密钥来源或错误分类变化时，更新ADR 0010。

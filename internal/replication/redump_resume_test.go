@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: a fake dump that ends with EOF or a contradictory rotate, GTID, or position
-// output: assertions that a reconnect resumes from the flushed file position with the flushed GTID set as its 1236 fallback, and that a rotate to the open or an older file or a position behind the cursor fails with STREAM_REGRESSION without recording the dropped GTID
-// pos: unit coverage for the stale GTID re-dump that dropped transactions after a dump reconnect
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# input: canonical E2E topology module and Compose adapter defaults
-# output: fast contract assertions for defaults, overrides, topology selection, and validation
-# pos: no-Docker regression check for the E2E database-topology boundary
-# note: if this file changes, update this header and module README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

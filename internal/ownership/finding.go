@@ -1,8 +1,4 @@
 // Package ownership is the pure task-ownership transition from ADR 0011.
-// input: State facts (tail, chain, refusal, phase)
-// output: the open finding set, as a function of those facts
-// pos: ADR 0011 §3.5 derivation; a held fact does not close and reopen
-// note: if this file changes, update this header and module README.md.
 package ownership
 
 import "sort"

@@ -1,8 +1,4 @@
 // Package ownership is the pure task-ownership transition from ADR 0011.
-// input: Step and the pure predicates in spec.go
-// output: one named test per §4.3 walk the model can decide
-// pos: ADR 0011 §4.3 GAP rows, closed by the revised rules
-// note: if this file changes, update this header and module README.md.
 package ownership
 
 import (

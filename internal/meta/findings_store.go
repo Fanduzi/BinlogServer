@@ -1,8 +1,3 @@
-// Package meta provides module-level functionality for meta.
-// input: tasks.Finding rows from the scheduler's finding sink
-// output: task_findings upsert/list (migration 000007; a resolved row written again takes the new first_seen and count, §25.8 R4); tasks.ErrFindingStoreAbsent on schema 6 so the sink keeps findings in memory
-// pos: metadata persistence for ADR 0009 findings
-// note: if this file changes, update this header and module README.md.
 package meta
 
 import (

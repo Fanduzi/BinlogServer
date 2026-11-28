@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: on-disk and catalog segments, including a chain that exists only as uploaded objects, plus mysql and mariadb flavors
-// output: assertions for a continuous recoverable window, a missing source index, a GTID hole, checksum mismatch, a segment that is not durable off-host, a source switch that does not invent a missing index, and agreement with PITR replay
-// pos: regression coverage for the retained-chain window and its breaks
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

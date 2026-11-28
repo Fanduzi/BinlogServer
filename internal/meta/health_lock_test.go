@@ -1,8 +1,3 @@
-// Package meta provides module-level functionality for meta.
-// input: sqlmock for the health insert, the task_leases lock, and a slow health update
-// output: proof that a 1205 and a confirmed lock wait are ErrLockWait, the 1205 number stays readable, a confirmed deadline is not also a client deadline, a plain slow statement is not a stall, an insert 1213 is retried once, and the main transaction's 1213 is retried once
-// pos: ADR 0011 PR-2 lock-stall classification
-// note: if this file changes, update this header and module README.md.
 package meta
 
 import (

@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a scheduler on MemoryLease (the standalone door) with a runner that fails every run with a non-retryable error, and a lease Release the test can hold
-// output: the regression test for the FAILED-then-GET race: a GET between a run writing FAILED and that run's exit keeps the task FAILED with its error, and the lease is released once (never a silent STOPPED)
-// pos: scheduler run exit and the GET remote-stop check (scheduler_lifecycle.go noteRemoteStopLocked, runTask exit)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

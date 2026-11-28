@@ -1,8 +1,3 @@
-// input: shared frontend mock handler module under src/mocks
-// output: regression coverage for dashboard one-read page/summary/source counts, strict limit validation, and lookup/dashboard SameSourceHost accept/reject filters
-// pos: Playwright-backed regression test for the shared mock handler contract
-// note: if this file changes, update this header and console/tests/e2e/README.md
-
 import { test, expect } from '@playwright/test'
 
 test('shared mock handler returns healthy dashboard payload', async () => {

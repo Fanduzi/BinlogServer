@@ -1,8 +1,3 @@
-// Package binlog provides module-level functionality for binlog.
-// input: MySQL GTID set text with several UUIDs, holes, and a tag
-// output: assertions that GTIDSet add, minus, contain, gaps and print agree with GTID set arithmetic, that the lenient parser rejects garbage, and that the strict parser and Contains agree with go-mysql on random sets
-// pos: unit coverage for the one GTID interval type behind the segment ledger
-// note: if this file changes, update this header and module README.md.
 package binlog
 
 import (

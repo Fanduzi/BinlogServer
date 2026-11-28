@@ -1,6 +1,3 @@
-// input: auth token storage, auth-required browser events, i18n
-// output: settings dialog state, auth banner state, open/save handlers
-// pos: auth token management and settings dialog logic
 import { computed, ref, onMounted, onBeforeUnmount } from "vue";
 import { useI18n } from "vue-i18n";
 import { ElMessage } from "element-plus";

@@ -1,8 +1,3 @@
-// Package health provides module-level functionality for health.
-// input: DefaultRegistry
-// output: proof that HEALTH_STALE is Managed, WARNING, and not Confirm (design 0009 §28)
-// pos: kind-table test for P2-6.1
-// note: if this file changes, update this header and module README.md.
 package health
 
 import (

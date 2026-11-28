@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: the full files inventory, every sealed segment plus the highest open epoch per source index, and each segment's event-header time span
-// output: the ordered paths whose copied events cover a UTC point-in-time window, locations aligned with those paths, plus one mysqlbinlog or mariadb-binlog command that starts with set -o pipefail, adds --verify-binlog-checksum, adds --skip-gtid-strict-mode for mariadb-binlog, and comments the pipe and a row-count or GTID check; stdout stays SQL; a format description or previous-GTIDs timestamp does not select a path; start equal to stop yields no paths and no command; Note explains an executed-GTID window that already contains every transaction up to the stop; the damaged segment and every later one are left out and warning says so
-// pos: point-in-time seek on the existing replay selection; the limit window stays on GET /replay without stop_datetime
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

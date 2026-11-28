@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: findings from the sink in standalone mode (no metadata DSN)
-// output: {data_dir}/.findings.json written atomically (temp file, fsync, rename), so open findings survive a restart
-// pos: standalone FindingStore adapter for ADR 0009
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

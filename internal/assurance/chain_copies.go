@@ -1,8 +1,3 @@
-// Package assurance provides module-level functionality for assurance.
-// input: pairs of chain segments with their local paths and summaries
-// output: same-content verdicts for I4/I6 copy checks: GTID intersection, event-position overlap, or byte-prefix equality of the local files
-// pos: the content-identity helpers split out of chain.go to keep it under the file-size ceiling
-// note: if this file changes, update this header and module README.md.
 package assurance
 
 import (

@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# input: Docker and the canonical E2E database topology
-# output: removed E2E containers and volumes
-# pos: E2E environment teardown adapter
-# note: if this file changes, update this header and module README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

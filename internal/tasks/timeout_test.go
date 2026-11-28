@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: scheduler store/lease/uploader dependencies and timeout option configuration
-// output: timeout-boundary regression coverage for GetTask/ListTasksPage/claim read, lease, and upload calls
-// pos: scheduler timeout governance tests for internal dependency interactions
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

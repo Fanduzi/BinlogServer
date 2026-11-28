@@ -24,7 +24,3 @@
 
 - Upstream: `frontend/src/api.js`、Vue 响应式运行时和 i18n。
 - Downstream: `frontend/src/App.vue` 及表单/详情组件。
-
-## Update Rule
-
-- API 字段映射、筛选语义、刷新编排或 composable 返回接口变化时，更新本文件。

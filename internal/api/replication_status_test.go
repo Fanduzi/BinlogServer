@@ -1,8 +1,3 @@
-// Package api provides module-level functionality for api.
-// input: replication progress snapshots and task state for delay/status mapping
-// output: regression coverage that at-tip RUNNING lag stays NORMAL with JSON delay_seconds 0, while catch-up lag stays DELAYED and a missing sample stays omitted
-// pos: API-layer test boundary for operator-visible replication delay semantics
-// note: if this file changes, update this header and module README.md.
 package api
 
 import (

@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: local open segments and stored checkpoints
-// output: proof that NextResumePosition matches the position Start continues from, that a magic-only or header-only open file on this worker is resumed from the saved checkpoint instead of being reported missing, and that a readable catalog path outside this worker's data_dir is Missing (#421 sc1) while a path under data_dir continues, including when data_dir is relative and the catalog path absolute (or the reverse)
-// pos: regression coverage for the operator-visible resume identity
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

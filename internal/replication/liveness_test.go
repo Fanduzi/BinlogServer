@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: local TCP listeners that answer, black-hole or refuse, and a dump whose last consumed event is newer than its last socket read
-// output: proof that the dump connection touches the liveness clock on every read with bytes, that ProbeSource needs the greeting (a black hole that accepts but never writes is a failure), and that a stall is judged from the socket clock, not from event consumption (#383 QA F1)
-// pos: ADR 0009 P2-4 source liveness unit tests (CI runs them; liveness_e2e_test.go needs a real source)
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

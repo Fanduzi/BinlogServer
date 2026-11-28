@@ -6,7 +6,7 @@
 
 | File | Responsibility |
 |------|---------------|
-| build-ui.sh | `console/`（React Console）构建到 `internal/ui/static`（`/ui/`），`frontend/`（经典 Vue 控制台）构建到 `internal/ui/classic`（`/ui-classic/`，保留一个版本）。先跑 `npm run test:locales`（编译 `console/src/locales`）和 Console 的 `npm test`；每个目标目录整体替换（保留 README），JS 按字节拼上 L3 头，然后跑 `check-ui-bundle.sh`；本地没有 vite 时先 `npm ci` |
+| build-ui.sh | `console/`（React Console）构建到 `internal/ui/static`（`/ui/`），`frontend/`（经典 Vue 控制台）构建到 `internal/ui/classic`（`/ui-classic/`，保留一个版本）。先跑 `npm run test:locales`（编译 `console/src/locales`）和 Console 的 `npm test`；每个目标目录整体替换（保留 README），然后跑 `check-ui-bundle.sh`；本地没有 vite 时先 `npm ci` |
 | check-ui-bundle.sh | 对 `/ui/`（`internal/ui/static`）和 `/ui-classic/`（`internal/ui/classic`）各自沿 `index.html` 的静态和动态 import 走完 bundle 图，每个 chunk 做 `node --check --input-type=module`；并要求 `console/src` 里的可恢复窗口标记（`task-recovery-window`、`这条备份链有缺口`）、PITR 标记（`task-pitr`、停止/开始/GTID/已执行 GTID、生成、复制、下载、`stop_datetime`、`start_datetime`、`stop_gtid`、`start_gtid_set`、`停止时间`、`停止 GTID`、`已执行 GTID`）、换主标记（`task-source-chain`、`task-source-continued`、`task-source-stopped`、`task-source-next`、`保留这份备份`、`kept copying`）、`task-storage-alert`、`task-replay-damaged` 和「损坏的分段」出现在 `/ui/` 的图里。缺标记时退出非 0。`.js` 路径上的 `node --check` 会按 CommonJS 解析，抓不到 Chrome 拒绝的 import |
 | check-linux-compat.sh | 检查 Linux 二进制是否为静态链接且无动态 libc 依赖，防止发布产物绑定构建机 glibc |
 | check-linux-release-archive.sh | 解包 Linux release tar.gz，校验服务端、可执行 migrate、双向 migration SQL、可执行的 `scripts/adopt-leftovers.sh`，并复用 glibc 兼容性检查；设了 `EXPECT_VERSION` / `EXPECT_COMMIT` 时再核对包里 `binlog-server version` 报的 Version 和 Commit |
@@ -53,11 +53,3 @@
 - Linux 分发二进制统一以 `CGO_ENABLED=0` 构建，兼容老环境中的 `glibc 2.17` 基线。
 - 每个 tag 发布前需要先提交英文主 release note：`docs/releases/release-notes-vX.Y.Z.md`。
 - 发版准备 PR（在打 tag 之前合入）改 `VERSION`、README/README_ZH 安装段、`docs/guide/admin/deployment.md`、示例配置头和落地页；逐版本升级说明加在 `docs/guide/admin/upgrade.md` 与 `upgrade.zh-CN.md` 列表最上方，README 的 `Upgrading` / `升级` 一节只改 `Latest release` / `最新版本` 那一行摘要，不加条目。`internal/config/config_doc_test.go` 校验版本钉住，`internal/config/readme_doc_test.go` 校验 README 只出现 `VERSION` 和白名单版本号、标题不变、不超字节上限、升级一节保持两行模板，以及升级指南从新到旧。
-
-## Update Rule
-
-- 脚本入口、执行依赖或调用约定变化时，更新本文件。
-
-## Package Comment Rule
-
-- Go 文件的软件包注释采用 `Package [package name] ...` 形式。

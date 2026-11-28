@@ -1,8 +1,4 @@
 // Package ownership is the pure task-ownership transition from ADR 0011.
-// input: Step
-// output: one named test per §4.1 trajectory the pure model can run
-// pos: the table-driven QA traces in ADR 0011 §4.1
-// note: if this file changes, update this header and module README.md.
 package ownership
 
 import (

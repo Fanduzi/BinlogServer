@@ -1,7 +1,3 @@
-// input: detail-format helpers and a test translator
-// output: assertions that a multi-file restore command uses pipefail, the MariaDB flag, and a verification comment
-// pos: unit coverage for the copied replay command
-// note: if this file changes, update this header and console/src/features/task-detail/README.md.
 import { describe, expect, it } from 'vitest'
 import { t } from '@/test/t'
 import {

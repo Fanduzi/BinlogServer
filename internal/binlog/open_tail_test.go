@@ -1,8 +1,3 @@
-// Package binlog provides module-level functionality for binlog.
-// input: synthetic open segments with complete, out-of-order, multi-UUID, DDL, XA, compressed, MariaDB, and unfinished transactions
-// output: assertions that the open-tail scan lists every complete transaction, cuts an unfinished one only where a complete one ended, and otherwise reports the GTID the resume continues inside
-// pos: unit coverage for checkpoint reconciliation on resume
-// note: if this file changes, update this header and module README.md.
 package binlog
 
 import (

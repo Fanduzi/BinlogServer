@@ -1,8 +1,3 @@
-// Package app provides module-level functionality for app.
-// input: HTTP timeout config, PRODUCTION environment values, and control-plane listen_addr
-// output: HTTP timeout plus production encryption-key and non-loopback auth fail-closed regression coverage
-// pos: application composition layer that wires modules into runnable service modes
-// note: if this file changes, update this header and module README.md.
 package app
 
 import (

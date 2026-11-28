@@ -1,8 +1,4 @@
 // Package releaseprep reads release surfaces from the working tree or from one git commit.
-// input: a repo directory and, for a tag check, a git ref
-// output: file bodies for Check (one file, or every tracked file for the stale scan) and the repo's release tags
-// pos: I/O side of the release-prep gate; checks live in releaseprep.go
-// note: if this file changes, update this header and README.md.
 package releaseprep
 
 import (

@@ -1,8 +1,4 @@
 // Package ownership is the pure task-ownership transition from ADR 0011.
-// input: State, the caller clock, and RefusalDelay
-// output: FairStepBound, an upper bound on fair steps. NextDeadline and the window share fairDeadlines. A non-reader refusal strictly inside that window is part of the minimum when the claim set is already open, and does not extend the window
-// pos: the RTO step ceiling in ADR 0011 §4.1(a). It is not a schedule search
-// note: if this file changes, update this header and module README.md.
 package ownership
 
 import "time"

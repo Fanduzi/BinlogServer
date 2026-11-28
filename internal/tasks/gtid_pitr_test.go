@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: on-disk binlog segments that contain MySQL GTID events, plus MariaDB and MySQL task flavors
-// output: assertions for the stop-position command, sealed and open segments, a later file left out, start_datetime, and the 400 sentences
-// pos: regression coverage for stopping replay before one GTID
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

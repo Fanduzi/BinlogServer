@@ -1,9 +1,5 @@
 # console/
 
-<!-- input: BinlogServer HTTP API (/api/*), src/locales message catalogs (shared with the classic console) -->
-<!-- output: new operator Console built on shadcn-admin conventions (Vite, React, TanStack Router, shadcn/ui, Tailwind v4) -->
-<!-- pos: the operator Console embedded at /ui/ (internal/ui/static); replaced frontend/ (Vue + Element Plus), which stays at /ui-classic/ for one release (#302) -->
-
 The operator Console, built on [shadcn-admin](https://github.com/satnaing/shadcn-admin)
 conventions (#302). `make ui-build` builds it into `internal/ui/static`, which the
 server embeds and serves at `/ui/`. The classic Vue console (`frontend/`) is built

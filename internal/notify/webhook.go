@@ -1,8 +1,4 @@
 // Package notify posts health and finding events to one generic webhook.
-// input: a batch of events, a URL, an optional token, timeout, attempt count and backoff
-// output: one JSON POST; X-BinlogServer-Token when a token is set; X-BinlogServer-Delivery is the SHA-256 of the body; non-2xx and transport errors retry with exponential backoff; redirects are not followed
-// pos: ADR 0009 decision 1, the only outbound notifier
-// note: if this file changes, update this header and module README.md.
 package notify
 
 import (

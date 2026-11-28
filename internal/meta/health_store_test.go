@@ -1,8 +1,3 @@
-// Package meta provides module-level functionality for meta.
-// input: sqlmock for the health statements; optionally BINLOG_TEST_MYSQL_ROOT_DSNS (comma-separated root DSNs ending in "/") for real MySQL 8.0, 5.7 and MariaDB
-// output: assertions that a missing 000009 maps to healthstore.ErrSchemaAbsent without being remembered, the upsert dialect per server version, the healthstore contract on real servers, and 6/7/8 → latest migrations (through 000009) with down to 8 and up again
-// pos: persistence coverage for ADR 0009 phase 2 (P2-2)
-// note: if this file changes, update this header and module README.md.
 package meta
 
 import (

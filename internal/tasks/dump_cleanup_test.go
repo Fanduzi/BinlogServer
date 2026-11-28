@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: KILL results for one saved connection id
-// output: pending, repeat, clear, and deleted-task cases of the cleanup state machine
-// pos: unit coverage for an unreachable Stop that still becomes STOPPED
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

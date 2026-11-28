@@ -1,8 +1,3 @@
-// Package meta provides module-level functionality for meta.
-// input: a SEALED tasks.BinlogFile that carries seal facts (first/last event time, sha256), or asks to reset them; a probe of schema_migrations and of the 000008 columns
-// output: the facts written to binlog_files (migration 000008) after the row upsert, under the run's fence token when the context carries one; on a catalog without the columns (MySQL 1054) the write is skipped, one warning is logged, and the next write or ProbeSealFacts asks again so an online migrate up resumes without a restart (#353); ListSealedChecksums reads the sha256 of each sealed row back for the health rehasher (P2-3), empty while the columns are absent
-// pos: ADR 0009 phase 1 P1-4 and phase 2 P2-5.4 (§26.5); the schema floor stays 6
-// note: if this file changes, update this header and module README.md.
 package meta
 
 import (

@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: run phases built directly (no source, no dump): a runLoop with a fake writer opener and an executed GTID set
-// output: assertions that a cancelled stream ends the run with nil and any other error is returned, that a reconnect resumes from the open segment's flushed file/pos (refreshing the 1236 fallback from the executed set), then the executed GTID set, then the last cursor, then the planned start; that the dump's synthetic rotate only moves the cursor forward, the first rotate of a GTID dump opens the named file without writing it, a rotate behind the open file is STREAM_REGRESSION, and a format description before any file is held
-// pos: interface tests of MySQLRunner.run's phases (ADR 0008)
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

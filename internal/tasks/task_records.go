@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a standalone task record file (RecordFile, the encrypted {data_dir}/.tasks.enc of ADR 0010), the key problem found at startup, the in-memory tasks, and the task directories under data_dir
-// output: the record snapshot (spec, source password, source.tls, desired state, terminal failure, id seq, delete tombstones; never a position) saved before memory changes at the two operator commit points and best effort when a worker failure changes desired state; Restore of standalone tasks from that file with the start computed fresh from disk (diskResumeStart, adopt semantics) and RESUME_POSITION_UNKNOWN instead of a guessed position; ResumeRecordedTasks that Starts every desired-RUN task after a restart; TASK_RECORDS_FAILED (key_missing, key_invalid, wrong_key, corrupt, write) and refused record-changing actions while the file cannot be used; EvaluateClusterNow stores a startup clear before the API listens when the evaluator was attached before Restore
-// pos: ADR 0010 (#385): standalone auto-resume after restart; memory stays the runtime authority (ADR 0005), the file is a write-through journal read once at startup
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

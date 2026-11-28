@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: the files inventory window, SelectReplayFiles, the point-in-time selection, the GTID stop selection, the executed-GTID selection, and OpenTaskSegment for each selected basename; replayArchiveTempDir chooses where the temp tar is created (empty: the process temp dir)
-// output: one complete ustar of those basenames, or an error and no archive when a selected segment cannot be read; a damaged segment and every later one are not archived; an open member sealed after the selection is read under its sealed name or selected again (#322); replayArchiveTempDir stores the directory archive temps are created in so a concurrent reader does not race the write
-// pos: replay-set archive for the authenticated download route, including the same datetime window, the same GTID stop, and the same executed-GTID roll-forward as the replay JSON
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

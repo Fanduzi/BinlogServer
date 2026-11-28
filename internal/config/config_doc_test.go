@@ -1,8 +1,3 @@
-// Package config provides module-level functionality for config.
-// input: quoted YAML keys in config.go, docs/guide/admin/configuration.md, the repo VERSION file, and internal/releaseprep (History allowlist and Surfaces manifest)
-// output: a failure when a loader key is undocumented, a tracked file names the previous release outside release history, or a release surface disagrees with VERSION
-// pos: documentation contract for configuration keys and the current release pin; the surface list itself lives in internal/releaseprep
-// note: if this file changes, update this header and module README.md.
 package config
 
 import (

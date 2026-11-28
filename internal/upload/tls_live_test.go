@@ -1,8 +1,4 @@
 // Package upload proves object-storage TLS against a private CA.
-// input: BINLOG_TEST_TLS=1, openssl, and a MinIO process (docker image or the GitHub release binary)
-// output: one sealed object uploaded over HTTPS with upload.tls.ca_file, a failure when that CA is not trusted, and a plain-HTTP MinIO that tells the operator to set upload.use_ssl: false
-// pos: the CI e2e-tls proof that dropping the S3 TLS transport goes red
-// note: if this file changes, update this header and module README.md.
 package upload
 
 import (

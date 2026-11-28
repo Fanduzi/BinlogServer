@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# input: canonical E2E database topology, retry-upload e2e dependencies, Quay MinIO/mc images, and GitHub release binaries when that pull is denied
-# output: deterministic e2e orchestration, background retry of sealed UPLOAD_FAILED rows without the manual API, retention that keeps an expired unuploaded sealed file until it uploads and is then purged, checksum match on the files API, MinIO mismatch proof, and verification logs
-# pos: integration-test automation layer validating end-to-end system behavior
-# note: if this file changes, update this header and module README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

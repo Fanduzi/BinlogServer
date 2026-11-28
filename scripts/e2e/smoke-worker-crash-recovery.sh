@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# input: canonical E2E database topology and worker crash-recovery dependencies
-# output: deterministic e2e orchestration, scenario execution, and verification logs
-# pos: integration-test automation layer validating end-to-end system behavior
-# note: if this file changes, update this header and module README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

@@ -1,8 +1,3 @@
-// Package upload provides module-level functionality for upload.
-// input: local binlog files, object store credentials/config, upload retry context, and an existing object key
-// output: object storage upload operations, sealed ETag cases, a reader for one stored object at its size at open, a bucket HEAD that separates a missing bucket, an auth error, and a dead endpoint, and deletion of one stored key including a missing object; UseSSL true sends a TLS client hello; upload.tls.ca_file trusts only that CA (ADR 0012); a protocol-version alert is not a probe timeout; concurrent TLS failures each keep their own text
-// pos: outbound storage adapter layer for sealed binlog upload and download
-// note: if this file changes, update this header and module README.md.
 package upload
 
 import (

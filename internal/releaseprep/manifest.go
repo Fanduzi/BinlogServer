@@ -1,8 +1,4 @@
 // Package releaseprep lists every file a release edits and what each must say.
-// input: a version X.Y.Z
-// output: Surfaces, the one release-surface manifest (the positive check), and checkSurfaces, which applies it
-// pos: shared by the release-check gate (Check) and internal/config's doc pin test, so the two cannot drift
-// note: if this file changes, update this header and README.md. A PR that adds or changes a release surface edits Surfaces only.
 package releaseprep
 
 import (

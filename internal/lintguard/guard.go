@@ -1,8 +1,4 @@
 // Package lintguard finds ignored errors in the backup data path (ADR 0009 phase 0).
-// input: Go source directories
-// output: Site values for `_ = call(...)` statements and `if err != nil { log... }` blocks whose body only logs
-// pos: the scanner behind ignored_errors_test.go; runs inside `go test ./...`, so CI enforces it without a workflow change
-// note: if this file changes, update this header and module README.md.
 package lintguard
 
 import (

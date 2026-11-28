@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: flavor/log_bin/identity fixtures plus wrapped source-network and stream-read errors
-// output: source identity plus permanent/retryable operator-error classification assertions
-// pos: unit tests for MariaDB/MySQL source probe semantics
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

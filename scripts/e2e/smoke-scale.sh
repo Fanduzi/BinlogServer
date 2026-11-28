@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# input: canonical E2E topology, batch/pagination APIs, local capacity, and the suite server process
-# output: opt-in full-live-stream progress assertions and a machine-readable capacity/performance report
-# pos: E2E scale evidence for control-plane pagination and bounded live replication streams
-# note: if this file changes, update this header and module README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

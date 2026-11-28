@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: task epoch, file metadata store, local open files, uploader and lease verification
-// output: regression coverage for OPEN visibility/progress, sealing, upload, lease-safe file publication, and adopted resume that keeps existing segments
-// pos: data-plane runtime that consumes MySQL binlog stream and emits durable outputs
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

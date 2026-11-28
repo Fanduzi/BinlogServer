@@ -1,8 +1,3 @@
-// Package health provides module-level functionality for health.
-// input: an open SEGMENT_MISSING and whether chain.local is complete and still derives the key
-// output: PR-5 proof that an incomplete chain.local never closes SEGMENT_MISSING, that a close happens only when chain.local is complete and the violation is gone, with reason EVAL; I6_MISSING_LOCAL detail names chain_owner or node, and a size or object SEGMENT_MISSING does not
-// pos: ADR 0011 PR-3 temporary no-close ban (docs/adr/0011-cluster-ownership-and-failover.md §3.5 and rollout row 3); PR-5 replaces it
-// note: if this file changes, update this header and module README.md.
 package health
 
 import (

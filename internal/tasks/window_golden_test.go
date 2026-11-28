@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: the segment-ledger test directories (live, failback) and the same eleven mutations the ledger golden uses, with and without object storage, with and without a GTID start set, plus mariadb
-// output: a byte-for-byte golden of GET /window (RecoveryWindow) for 47 directory cases, recorded on main e39b6a9 before the window derivation moved into internal/assurance
-// pos: behavior freeze for ADR 0009 phase 1 (P1-2); WINDOW_GOLDEN_RECORD=1 rewrites testdata/window/golden.json
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

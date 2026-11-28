@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a written HealthOf verdict and that pass's finding transitions; HealthNotifier from config
-// output: one webhook batch on a health change or a CRITICAL finding OPEN, CLOSE, or ESCALATE; nothing on a steady pass; an undelivered batch retried on the next pass
-// pos: F2 notifier on the evaluator write path; every applied pass may post
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

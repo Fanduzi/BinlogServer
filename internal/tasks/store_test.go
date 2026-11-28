@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: task commands/events, runner callbacks, store/lease/uploader dependencies
-// output: persistence-backed scheduler coverage including GetTask/ListTasksPage fakes; fakeStore locks its map so a runner and a test can use it together
-// pos: core domain orchestration layer governing backup task lifecycle and policies
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

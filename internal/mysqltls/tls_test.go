@@ -1,8 +1,4 @@
 // Package mysqltls tests the TLS block without a server.
-// input: PEM files generated in the test, including a key whose text must not appear in errors
-// output: shape errors, DSN rewrite, verify-ca versus verify-identity, key material absent from errors, and PrefixMeta still prefixes a metadb.example hostname
-// pos: unit coverage for ADR 0012 config parsing and validation
-// note: if this file changes, update this header and module README.md.
 package mysqltls
 
 import (

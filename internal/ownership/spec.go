@@ -1,8 +1,4 @@
 // Package ownership is the pure task-ownership transition from ADR 0011.
-// input: Params and the migration facts the caller already collected
-// output: effective stale_after, node_gone_after, RTO, the session-kill bound, the same-node restart bound, the capped refusal delay, and MigrationAllowed, which refuses a live registration or a long transaction and allows log_bin without SUPER
-// pos: formulas from ADR 0011 §2, §3.4, and §5 that are not themselves transitions
-// note: if this file changes, update this header and module README.md.
 package ownership
 
 import "time"

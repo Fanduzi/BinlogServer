@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: in-memory task snapshots, TaskListFilter host/port/state/limit/offset using SameSourceHost, and binlog file snapshots
-// output: numeric-id-ordered filtered pages with loopback-equivalent host identity, COUNT totals, state and per-source rollups, RUNNING id refs, STARTING-unowned subsets, and UPLOAD_FAILED file subsets
-// pos: shared list/filter/page helpers for TaskStore fakes and standalone Scheduler paging
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

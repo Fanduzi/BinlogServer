@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: a sealed binlog whose upload state was not written, a hung uploader, and a task with no uploader
-// output: proof that a crash between seal and the upload-state write is uploaded by the existing retry path, a hung post-seal upload times out as UPLOAD_FAILED and replication continues, and LOCAL_ONLY without an uploader stays unuploaded
-// pos: regression for sealed-file upload recovery and the post-seal upload deadline
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

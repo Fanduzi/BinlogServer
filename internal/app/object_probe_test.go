@@ -1,8 +1,3 @@
-// Package app provides module-level functionality for app.
-// input: a fake object client and the startup probe timeout
-// output: proof that the probe deadline stays near 2s, a fast healthy probe is success, a timeout says "timed out after", a deadline wrapped around x509 keeps the x509 text, and a failure is warn-level and names the bucket and endpoint without secrets
-// pos: startup object-probe tests for ADR 0009 phase 3
-// note: if this file changes, update this header and module README.md.
 package app
 
 import (

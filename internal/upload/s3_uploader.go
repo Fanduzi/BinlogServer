@@ -1,8 +1,3 @@
-// Package upload provides module-level functionality for upload.
-// input: local binlog files, object store credentials/config, upload retry context, and an existing object key
-// output: sealed-file upload, a HEAD ETag comparison against that sealed file, a reader plus the object size at open for one stored key, a HEAD size for one stored key (a missing key is os.ErrNotExist; a NoSuchBucket body is not), a bucket HEAD for the startup probe whose errors name the bucket and endpoint and not the credentials, deletion of one stored key, and HTTPS trust limited to upload.tls.ca_file when that path is set; a TLS handshake error is returned on the first attempt with its original text and one hint for plain HTTP, a hostname mismatch, or an unknown authority; a protocol-version mismatch and a remote TLS alert keep that text; each call keeps its own TLS error
-// pos: outbound storage adapter for sealed binlog upload, checksum, download, and retention delete
-// note: if this file changes, update this header and module README.md.
 package upload
 
 import (

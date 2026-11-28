@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: in-memory segment views (catalog row, event span, GTID log) the older window tests build by hand
-// output: the RecoveryWindow assurance.WindowOf derives for them, through the same row projection RecoveryWindow uses
-// pos: test adapter so the pre-ADR-0009 window tests keep asserting the moved derivation unchanged
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

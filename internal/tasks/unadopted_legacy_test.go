@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a standalone data_dir with a leftover task directory (no .tasks.enc record), with and without an evaluator wired
-// output: TASK_UNADOPTED opens CRITICAL and degrades /api/health before the evaluator exists and through a signal once it runs; it closes when the directory moves out of data_dir
-// pos: tip QA b4c52f4 P1 / ADR 0010 unadopted records
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

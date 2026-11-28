@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: an evaluator with a webhook pointed at httptest, and a CRITICAL signal
-// output: one delivery on the transition to unhealthy, a retry inside that delivery, no second POST while the verdict stays, and a failed Post left pending until a later pass delivers it
-// pos: F2 steady-state webhook test
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

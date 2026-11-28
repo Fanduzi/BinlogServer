@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: two lock-wait observations and later acquisitions of the same row
-// output: proof that the first observation stays healthy, the second opens META_LOCK_STALLED, a successful acquisition resets that count, two takes inside lock_wait close it, another node does not, a late take restarts the count, and lock_detail=reduced does not degrade health
-// pos: ADR 0011 PR-2 F12 confirm and the close rule
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

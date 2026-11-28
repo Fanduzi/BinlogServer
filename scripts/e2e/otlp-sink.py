@@ -1,8 +1,4 @@
 #!/usr/bin/env python3
-# input: listen port and an output directory (argv); OTLP/HTTP trace exports POSTed to /v1/traces
-# output: one file per export request body (protobuf, as received) in the output directory; HTTP 200 with an empty ExportTraceServiceResponse
-# pos: test-only collector for smoke-observability's trace assertion (run-observability.sh starts it)
-# note: if this file changes, update this header and module README.md.
 import http.server
 import os
 import sys

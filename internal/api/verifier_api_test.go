@@ -1,8 +1,3 @@
-// Package api provides module-level functionality for api.
-// input: a running verifier, a catalog row whose local file is missing or whose object bytes differ, and the HTTP API
-// output: proof that the worker's finding is returned by GET /api/tasks/{id}/findings and degrades GET /api/health, and that the verify series are on /metrics
-// pos: the CI check for production-readiness A4 (go test ./internal/api, part of go test ./...)
-// note: if this file changes, update this header and module README.md.
 package api
 
 import (

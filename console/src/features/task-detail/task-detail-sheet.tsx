@@ -1,7 +1,3 @@
-// input: one task, including desired_run, and its replication and replay data
-// output: the task detail drawer, including the desired RUN or STOP state
-// pos: Console task detail
-// note: if this file changes, update this header and console/src/features/task-detail/README.md.
 // Task detail drawer, ported from frontend/src/components/TaskDetailDrawer.vue
 // plus its handlers in App.vue. Rendered by the /tasks/$taskId and
 // /alerts/$taskId routes, so a detail link opens directly.

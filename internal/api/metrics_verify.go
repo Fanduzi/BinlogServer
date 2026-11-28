@@ -1,8 +1,3 @@
-// Package api provides module-level functionality for api.
-// input: the scheduler's verifier snapshot (last finished pass per task)
-// output: binlog_server_task_last_verified_timestamp, binlog_server_verify_bytes_total, binlog_server_verify_pass_incomplete, and the unverifiable, backfill and deferred gauges (ADR 0009 phase 3)
-// pos: metrics half of the phase 3 verifier; the drill success gauge is not emitted while the drill is off
-// note: if this file changes, update this header and module README.md.
 package api
 
 import (

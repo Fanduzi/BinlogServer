@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: task id, on-disk basename, the files inventory, ClassifySegment, this process data_dir, and the configured object uploader when a sealed row is already UPLOADED
-// output: a size-capped reader (also under io.Copy) for one inventory segment from local disk, or from object storage when the local file is missing and the sealed row is UPLOADED with an object key
-// pos: segment open for the authenticated download route; replay path selection stays in disk_files.go
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

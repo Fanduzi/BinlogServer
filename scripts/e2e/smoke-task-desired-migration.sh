@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# input: meta-primary MySQL, a MySQL 8 server, migrations through 000006, the current binlog-server binary, and the published v0.5.49 and v0.5.52 binaries
-# output: proof that 000005 still adds both unique keys, the current binary refuses schema 5, 000006 drops uk_task_file_epoch without deleting rows, the current binary starts on schema 11 and seals a task, v0.5.52 refuses schema 6 with missing index uk_task_file_epoch, and down restores that index with the binlog_files count unchanged
-# pos: acceptance check for ADR 0005 step 9 on a real metadata database
-# note: if this file changes, update this header and module README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

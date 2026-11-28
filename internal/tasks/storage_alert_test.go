@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a task directory and a checkpoint reader
-// output: assertions that AttachStorageAlert reports a stray rotate with the segment and restart set, refreshes an older STORAGE_INCONSISTENT last_error, stays quiet for out-of-order replica commits, and leaves the stored task unchanged; that replay drops the damaged segment and every later one; and that the recoverable window stops at the same place and reports the damage
-// pos: list and get surface a backup damaged by a stale GTID re-dump, and replay stops before the damaged segment
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

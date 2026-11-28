@@ -41,6 +41,3 @@
 ## Dependencies
 - Upstream: `cmd/binlog-server`, `internal/app`, `internal/meta`
 - Downstream: `viper`, process env, `crypto/aes`, `crypto/cipher`
-
-## Update Rule
-- 配置项、默认值、覆盖规则、加密格式变化时，更新本文件。

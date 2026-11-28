@@ -1,8 +1,3 @@
-// Package config provides module-level functionality for config.
-// input: YAML health blocks and the built-in defaults
-// output: proof that health.evaluator, sweep, rehash, signal, no-progress, stale_after and node_gone_after keys load, and that illegal values are rejected (design 0009 §28 for stale_after, §30 for node_gone_after)
-// pos: config tests for the health evaluator keys
-// note: if this file changes, update this header and module README.md.
 package config
 
 import (

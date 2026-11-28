@@ -1,6 +1,3 @@
-// input: source host/port query input from user
-// output: reactive sourceQuery, lookup result state
-// pos: state container for source coverage filter panel
 import { reactive } from "vue";
 
 export function useSourceLookup() {

@@ -1,7 +1,3 @@
-// input: refreshAll callback, parseErr, API calls
-// output: form state and actions for create, catalog edit, leftover adopt, start, stop, and delete
-// pos: task form logic; a leftover directory submits POST adopt and does not start replication
-// note: if this file changes, update this header and frontend/src/composables/README.md.
 import { reactive, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { ElMessage, ElMessageBox } from "element-plus";

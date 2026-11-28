@@ -1,8 +1,3 @@
-// Package replication provides module-level functionality for replication.
-// input: local segment files, retention clock, catalog rows, and an object deleter
-// output: proof that retention deletes an expired checksum-matched uploaded object, keeps a mismatched or unchecked uploaded file and records it UPLOAD_FAILED, keeps a segment inside retention and an open segment, leaves a name ClassifySegment rejects including .takeover-* and task-N.binlog, leaves the local file plus OBJECT_PURGE_FAILED when a matched object's delete fails without rewriting checksum, keeps an expired UPLOAD_FAILED or LOCAL_ONLY file and its catalog row when upload and a catalog are configured, removes only the local file when bucket retention is longer, drops the catalog row and records RETENTION_REMOVED when no uploader deletes a sealed file that has no remote copy, leaves a single-key config on the old full purge, and reads a catalog larger than one page through bounded pages without the unbounded list
-// pos: retention purge coverage for the replication file-open path
-// note: if this file changes, update this header and module README.md.
 package replication
 
 import (

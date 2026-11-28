@@ -1,8 +1,3 @@
-// Package assurance provides module-level functionality for assurance.
-// input: the live ledger fixture, copies of it under new names, synthetic object-only segments, in-memory object stores, fixed deadlines and per-pass byte caps
-// output: proof that every object is HEAD'd before any content is paid for; that content is paid in queue order (forced, recent, slot, oldest last_verified_at); that a deadline or an exhausted budget ends the pass normally with the rest SKIPPED and only cancel aborts; that repeated short passes reach every item within the documented bound; that Report.Bytes is what was paid; that positions come from the parse stream; and the closing rules for a removed local copy, a removed row and an unknown row size
-// pos: scheduling, budget and closing tests for the phase 3 verifier (docs/design/0009-phase3-verifier.md §5.2, §6, §7)
-// note: if this file changes, update this header and module README.md.
 package assurance
 
 import (

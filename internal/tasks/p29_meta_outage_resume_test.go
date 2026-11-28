@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: three in-process schedulers sharing one MemoryLease and one fenced task table; the owner's meta calls can hang until their ctx ends, or its renew can freeze as under SIGSTOP; an in-flight append that returns WRITE_FENCED when grace cancels the dump
-// output: proof that a meta outage longer than lease grace resumes the task on a new epoch with one dump and no overlap, that a WRITE_FENCED append at that handoff leaves a claimable row and resumes at epoch+1 (#454), that a STOPPED row with desired RUN and an empty owner is claimed the same way, that a shorter outage and a SIGSTOP keep the same dump, that an operator Stop and a FAILED task stay stopped, and that a desired-RUN task nobody claims opens CRITICAL TASK_NO_PROGRESS within one sweep and degrades HealthSummary
-// pos: regression for issue 450 (design 0009 §29); the in-process three-scheduler harness
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

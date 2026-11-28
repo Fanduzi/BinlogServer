@@ -1,8 +1,4 @@
 // Package releaseprep checks that a release-prep commit carries every release surface for one version.
-// input: a tag vX.Y.Z, the repo's release tags, and files read from the working tree or a git ref
-// output: one Finding per check; any failed Finding blocks the release. Check is the tag gate (rel from git and GitHub) and, with a nil rel, the per-PR run against VERSION; both check the notes and CHANGELOG and share checkTree (stale scan + Surfaces)
-// pos: release gate behind `make release-check` and the release-prep job in release.yml
-// note: if this file changes, update this header and README.md.
 package releaseprep
 
 import (

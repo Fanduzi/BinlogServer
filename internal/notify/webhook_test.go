@@ -1,8 +1,4 @@
 // Package notify posts health and finding events to one generic webhook.
-// input: an httptest server that records POSTs
-// output: proof of a JSON delivery with the token header, a retry after 500, no retry after 400, and no token on a redirect to another host
-// pos: F2 webhook tests
-// note: if this file changes, update this header and module README.md.
 package notify
 
 import (

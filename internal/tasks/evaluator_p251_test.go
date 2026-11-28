@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: golden chain directories and a catalog whose sealed row disagrees with the local file, or whose local file was removed
-// output: proof that the P2-5.1 chain kinds open after Confirm and close when the cause is gone; standalone still opens SEGMENT_MISSING for a deleted sealed file, names the node on the finding and on HealthSummary, and closes it with EVAL when the file returns; cluster mode reports I6_MISSING_LOCAL for that file (ADR 0011 PR-3)
-// pos: evaluator coverage for design 0009 §20.5 and the cluster half of issue #462
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

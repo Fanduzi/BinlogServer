@@ -1,8 +1,3 @@
-// Package api provides module-level functionality for api.
-// input: a task service whose progress, checkpoint, recovery window and heartbeat reads fail
-// output: proof that S10 (a failed metric source drops the series) and S11 (a failed progress read looks like no progress) are now visible
-// pos: fault-injection tests for ADR 0009 phase 0, metrics and the task list
-// note: if this file changes, update this header and module README.md.
 package api
 
 import (

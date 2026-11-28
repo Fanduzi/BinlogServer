@@ -1,8 +1,3 @@
-// Package assurance provides module-level functionality for assurance.
-// input: synthetic chain segments with event times and MySQL GTIDs, plus breaks
-// output: coverage inside, outside, and on segment boundaries; a 250-segment prefix is not truncated; full-backup precheck is red on a hole or an overlap
-// pos: unit coverage for ADR 0009 phases 4 and 5
-// note: if this file changes, update this header and module README.md.
 package assurance
 
 import (

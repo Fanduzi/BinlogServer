@@ -1,9 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: lease renew ticks and lease manager renew responses/errors
-// output: lease renewal decisions delegated to centralized lifecycle transitions; a lost lease whose row has a new owner or newer epoch stops the dump and yields in memory without writing the row (#346); grace, a lease lost with no new owner, and a renew panic yield the epoch for a later claim and do not write desired STOP (§29); a WRITE_FENCED append with no successor leaves LEASE_DEGRADED or RETRY_BACKOFF instead of STOPPED (#454); the renew loop start marks LEASE_ACQUIRED and a yield marks LEASE_LOST for the health evaluator; each successful renew confirms the lease clock (WithLeaseClock) from the time the renew was sent, and a lost renew, exceeded grace or yield marks that epoch lost so the runner's write fence refuses the next write (ADR 0009 P2-6b, #417)
-// note P2-6c (#421): a renew error after the run's context ended returns without LEASE_DEGRADED (it would cover the state the run ended in)
-// pos: scheduler cluster lease-maintenance loop separated from transition recipes
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

@@ -1,8 +1,3 @@
-// Package config provides module-level functionality for config.
-// input: YAML files, environment variables, default config constants, optional encryption key
-// output: config loading regression coverage including unresolved protected-auth secret rejection, an unset meta_dsn ${ENV} naming the variable, booleans other than true or false, enabled-auth protect-flag defaults, EncryptionKey passthrough, non-numeric integer and number rejection, and no plaintext warning for a file ${ENV} token; upload.use_ssl defaults to true, upload.tls.ca_file is parsed, and meta.tls is validated (ADR 0012)
-// pos: configuration boundary translating external settings into internal options
-// note: if this file changes, update this header and module README.md.
 package config
 
 import (

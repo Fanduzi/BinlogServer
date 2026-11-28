@@ -17,6 +17,6 @@ Generic webhook for ADR 0009 decision 1. One JSON POST. No chat-vendor clients.
 - Upstream: `internal/tasks` (the evaluator is the only caller) and `internal/app` (builds it from `notify.*`).
 - Downstream: `net/http`.
 
-## Update Rule
+## Maintenance
 
-- Payload fields, headers, or retry behavior change here and in `docs/guide/admin/observability.md`.
+- Payload fields, headers, or retry behavior change in `docs/guide/admin/observability.md`.

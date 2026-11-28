@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a GTID task, a stored checkpoint that lags the open segment, and that segment on disk
-// output: assertions that ResumePosition adds the open segment's complete transactions to gtid_set, reports the cut of an unfinished trailing transaction, and keeps updated_at from the stored row
-// pos: GET /checkpoint shows the gtid_set Start will resume from
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

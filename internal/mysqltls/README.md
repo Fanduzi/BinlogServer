@@ -16,6 +16,6 @@
 - Upstream: `internal/config` (meta block), `internal/replication` (source dial and binlog syncer), `internal/app` (meta DSN rewrite before the pool opens), `internal/tasks` (the struct stored on the task).
 - Downstream: `crypto/tls`, `github.com/go-sql-driver/mysql`.
 
-## Update Rule
+## Maintenance
 
-- A mode, a DSN rewrite, or a secret-handling rule change updates this file and `docs/adr/0012-connection-tls.md`.
+- A mode, a DSN rewrite, or a secret-handling rule change updates `docs/adr/0012-connection-tls.md`.

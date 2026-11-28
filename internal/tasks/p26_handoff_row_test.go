@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: worker B running at epoch 1 with a lease clock and a store fenced on task_leases; worker A claims epoch 2 on task_leases before it writes the task row; B's data-plane fence refuses its next append (lease handoff) or B's renew sees the lost lease first
-// output: proof that B leaves the shared task row as it is in both orders, so A's claim is not read back as a remote STOPPED (#420 QA test 3: a 30s metadata pause left the task STOPPED with no owner)
-// pos: regression for the P2-6a / P2-6b interaction (ADR 0009 §8.4, #360, #417)
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

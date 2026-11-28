@@ -1,9 +1,3 @@
-// Package binlog provides module-level functionality for binlog.
-// input: a task data directory and on-disk binlog segment bytes
-// output: the source file and end log_pos of the last complete event in a task directory or in one segment, the cursor that finds where that event ends (skipping an artificial event whose end log_pos is 0), the start and end binlog positions of the contiguous event chain in one segment, whether a segment is only magic or a log_pos 0 header, and the next file named by a sealed rotate, and SegmentPositions as that cursor end plus the event-chain start; the highest open segment chosen for resume, shared with the open-tail scan; SegmentPositions is cached per path and file stamp (size, mtime, ctime), bounded; directory lists, stats and opens go through the counted walk seam
-// pos: shared durable-position reader used by the replication runner and the task resume API
-// note #405: HeaderEventsOnly is true for a file of only header events (format description, previous GTIDs, MariaDB GTID list and checkpoint, start v3, rotate) at any log_pos
-// note: if this file changes, update this header and module README.md.
 package binlog
 
 import (

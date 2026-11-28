@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a task's segment listing, the catalog's sealed sha256 rows (SealedChecksumLister, migration 000008) and the task directory's .seal-sha256 ledger
-// output: sealChecksums: the sha256 and size each sealed segment had at seal, by base name; a catalog row wins over a sha on the listing, which wins over the ledger
-// pos: ADR 0009 P2-3 rehash source (#380 QA); without it the rehasher reads nothing
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

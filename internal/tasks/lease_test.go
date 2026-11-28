@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: task commands/events, runner callbacks, store/lease/uploader dependencies
-// output: task state transitions, scheduling decisions, cluster lease, expired-lease takeover coverage, split control-plane/worker stop coverage, an expired STOPPING row finalized by StopExpired, pending_delete erased in that same step, and a Stop that still stores STOPPED when the upsert keeps a newer spec_revision
-// pos: core domain orchestration layer governing backup task lifecycle and policies
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

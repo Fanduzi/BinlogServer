@@ -1,8 +1,3 @@
-// Package cmd provides module-level functionality for cmd.
-// input: build metadata, root cobra command wiring, process startup dependencies
-// output: version banner rendering, version-only output, default app startup hook, a startup failure written to the configured logger before the process exits, and a bounded SIGINT/SIGTERM shutdown (shutdownWatchdog: second signal exits at once, exit 2 after 30s)
-// pos: CLI support layer separating user-facing version queries from runtime boot
-// note: if this file changes, update this header and module README.md.
 package cmd
 
 import (

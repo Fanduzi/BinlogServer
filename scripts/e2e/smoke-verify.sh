@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# input: docker or a GitHub MinIO release binary, and the phase 3 verifier tests
-# output: MinIO started on 127.0.0.1, then TestVerifyAgainstMinIO (delete one object, flip one object byte, flip one local byte)
-# pos: real-object scenario for ADR 0009 phase 3; not in the quick profile; run by the e2e-verify job in e2e.yml on every PR
-#      (fails if the test is skipped, so a missing MinIO env can't pass silently)
-# note: if this file changes, update this header and module README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

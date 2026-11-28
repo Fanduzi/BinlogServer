@@ -1,8 +1,4 @@
 // Package ownership is the pure task-ownership transition from ADR 0011.
-// input: State, one Event (LeaseUnreadable included), and the caller-supplied clock
-// output: Result, the next state, the side-effect intents, and one applied-event trace entry. NULL tail refusals are re-checked against CanRead. A lost chain directory becomes CHAIN_OWNER_GONE. ChainVerified and ChainOwnerBack reject a stopped, missing, or unreadable node. Ownerless Start writes STARTING with an empty owner and does not Acquire. Ownerless Start during STOPPING records desired RUN and keeps the worker lease and epoch. TerminalError accepts SOURCE_AUTH, LOG_BIN_OFF, SOURCE_SWITCHOVER, and SOURCE_UNREACHABLE
-// pos: the single transition function; it does no I/O and reads no clock
-// note: if this file changes, update this header and module README.md.
 package ownership
 
 import "time"

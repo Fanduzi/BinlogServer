@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: on-disk binlog segments with MySQL GTID events and a previous-GTIDs event, plus a MariaDB task flavor
-// output: assertions for segment omission, --exclude-gtids, the covered note, the gap sentence, and stop_datetime
-// pos: regression coverage for rolling forward from a restored backup's executed GTID set
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

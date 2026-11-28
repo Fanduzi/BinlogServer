@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
-# input: canonical E2E database topology (compose mysql57 as source), two workers
-#   on per_node storage with separate data_dirs
-# output: ADR 0011 PR-4 e2e (production-readiness C3, #473): SIGSTOP the owner
-#   past lease_ttl; the peer claims then yields because the chain tail is on the
-#   frozen node's disk — the row never becomes FAILED and desired_run never
-#   becomes STOP; SIGCONT lets the original owner yield its stale epoch and
-#   reclaim under a larger one; the source shows at most one Binlog Dump thread
-#   at every sample
-# pos: integration-test automation layer validating end-to-end cluster failover
-# note: if this file changes, update this header and scripts/e2e/README.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

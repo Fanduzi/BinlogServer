@@ -1,8 +1,3 @@
-// Package tasks provides module-level functionality for tasks.
-// input: a task store whose second STARTING upsert waits, plus GetTask and syncTasksFromStore in that window
-// output: proof that the runner starts with the owner and epoch StartTask acquired, reaches RUNNING, and renews that epoch
-// pos: regression for a store read during StartTask persist replacing the in-memory task with STOPPED epoch 0
-// note: if this file changes, update this header and module README.md.
 package tasks
 
 import (

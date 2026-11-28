@@ -1,8 +1,3 @@
-// input: STARTING dashboard mock scenario and rendered operations console
-// output: regression coverage for separate starting/running KPI and source counts
-// pos: Playwright E2E coverage for startup visibility at the first screen
-// note: if this file changes, update this header and console/tests/e2e/README.md.
-
 import { test, expect } from '@playwright/test'
 import { createMockSession } from '../../../frontend/src/mocks/mock-handler.js'
 import { registerMockRoutes } from './fixtures/mock-routes'

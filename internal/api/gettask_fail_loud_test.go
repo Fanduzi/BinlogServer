@@ -1,8 +1,3 @@
-// Package api provides module-level functionality for api.
-// input: HTTP GET /api/tasks/{id}, scheduler with TaskStore, in-memory ownership copy
-// output: store-not-found is 404, other store errors are 5xx, no-store still reads memory
-// pos: control-plane HTTP seam tests for fail-loud task reads
-// note: if this file changes, update this header and module README.md.
 package api
 
 import (

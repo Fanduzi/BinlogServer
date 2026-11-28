@@ -1,8 +1,3 @@
-// Package meta provides module-level functionality for meta.
-// input: context from callers and optional tracer provider configured by app
-// output: metadata store spans around DB-backed store operations
-// pos: observability hook inside metadata persistence layer
-// note: if this file changes, update this header and module README.md.
 package meta
 
 import (
