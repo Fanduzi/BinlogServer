@@ -56,7 +56,7 @@ func loadSealGTIDs(dir string) sealGTIDIndex {
 	if err != nil {
 		return nil
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	b, err := io.ReadAll(io.LimitReader(f, sealGTIDsLimit+1))
 	if err != nil || len(b) < sha256.Size || len(b) > sealGTIDsLimit {
 		return nil
@@ -115,8 +115,8 @@ func updateSealGTIDs(dir string, add sealGTIDIndex, forget string) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
-	defer f.Close()
+	defer func() { _ = os.Remove(f.Name()) }()
+	defer func() { _ = f.Close() }()
 	sum := sha256.Sum256(body)
 	if _, err := f.Write(append(sum[:], body...)); err != nil {
 		return err
@@ -173,7 +173,7 @@ func readSealedGTIDs(seg LedgerSegment, cached sealedGTIDEntry) (set GTIDSet, en
 	if err != nil {
 		return nil, entry, false, false
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	opened, err := f.Stat()
 	if err != nil {
 		return nil, entry, false, false
