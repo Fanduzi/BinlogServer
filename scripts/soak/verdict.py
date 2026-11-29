@@ -1328,7 +1328,12 @@ def verify_replays(ordered, explained):
     # SOAK_REPLAY_POINTS replays an evenly-spaced sample of points instead of
     # all of them; unsampled points are covered by the event comparison.
     labels = [row[1] for row in snaps]
-    if REPLAY_POINTS and REPLAY_POINTS < len(snaps):
+    # H1 is the release gate: every planned point must be replayed, so the
+    # spot-check demotion is refused outright. Sampling stays available for
+    # smoke/exploratory work, which is not what certifies a release.
+    if PROFILE == "h1":
+        sampled = set(labels)
+    elif REPLAY_POINTS and REPLAY_POINTS < len(snaps):
         step = max(1, REPLAY_POINTS - 1)
         sampled = {labels[round(i * (len(snaps) - 1) / step)]
                    for i in range(REPLAY_POINTS)}
@@ -1916,8 +1921,17 @@ def verify_acceptance_scope():
     if (MIN_SNAPSHOTS < 10 or HEALTHY_MIN < 0.999 or ROTATE_MAX > 300 or GROWTH_MAX > 1.5
             or LATENCY_MAX_SEC > LATENCY_SLO_SEC or DISK_SLACK_BYTES > 8 << 30):
         gaps.append("verdict thresholds below H1")
-    if REPLAY_POINTS and REPLAY_POINTS < MIN_SNAPSHOTS:
-        gaps.append(f"replay samples {REPLAY_POINTS} of {MIN_SNAPSHOTS} snapshots")
+    # Compare against the plan's own labels, not the configured floor: a plan
+    # with s1..s10 + latest + final has 12 required points, and sampling 10 of
+    # them silently drops two the release gate must check.
+    plan_points = None
+    try:
+        with open(os.path.join(WORK, "snapshot-plan.tsv")) as fh:
+            plan_points = len([line for line in fh.read().splitlines() if line.strip()])
+    except OSError:
+        pass
+    if REPLAY_POINTS and (not plan_points or REPLAY_POINTS < plan_points):
+        gaps.append(f"replay samples {REPLAY_POINTS} of {plan_points or 'unknown'} planned points")
     check("h1_policy", not gaps, "; ".join(gaps) or
           f"H1 thresholds enabled: latency<={LATENCY_SLO_SEC}s, all {MIN_SNAPSHOTS} snapshots replayed")
 

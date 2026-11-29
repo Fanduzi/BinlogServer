@@ -18,7 +18,7 @@ GTID = "11111111-1111-1111-1111-111111111111:1-2"
 
 class ReplayVerdictTest(unittest.TestCase):
     def verdict(self, plan, records, outcome, gtid=GTID, minimum=1, evidence=None,
-                replay_points=0, called=None):
+                replay_points=0, called=None, profile="h1", checksums=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             if plan is not None:
@@ -56,6 +56,7 @@ class ReplayVerdictTest(unittest.TestCase):
             with patch.object(sys, "argv", ["verdict.py", str(root)]), \
                     patch.dict(os.environ, {"SOAK_CONTAINER_PREFIX": "soak"}):
                 spec.loader.exec_module(module)
+            module.PROFILE = profile
             module.MIN_SNAPSHOTS = minimum
             module.REPLAY_POINTS = replay_points
 
@@ -429,19 +430,70 @@ esac
         )
         self.assertFalse(checks["replay_checksums"]["ok"])
 
-    def test_replay_points_samples_evenly(self):
-        # ck0030 spot-check demotion: with SOAK_REPLAY_POINTS=N the replay
-        # covers an evenly-spaced sample, never the whole list, and the
-        # unsampled points are reported, not silently skipped.
+    def test_replay_points_samples_evenly_in_smoke(self):
+        # ck0030 spot-check demotion is for smoke/exploratory runs: with
+        # SOAK_REPLAY_POINTS=N the replay covers an evenly-spaced sample and
+        # the unsampled points are reported, not silently skipped.
         called = []
         checks = self.verdict(
             "s1\nlatest\nfinal\n",
             "1\ts1\tbin.1\t4\t123\n2\tlatest\tbin.1\t5\t123\n3\tfinal\tbin.1\t6\t123\n",
             {"covered": True, "checksum": "123"}, replay_points=2, called=called,
+            profile="smoke",
         )
         self.assertEqual(["s1", "final"], called)
         self.assertTrue(checks["replay_checksums"]["ok"])
         self.assertIn("1 unsampled", checks["replay_checksums"]["detail"])
+
+    def test_h1_refuses_sampling_and_catches_a_skipped_point(self):
+        # H1 must replay every planned label. The 12-point plan below is the
+        # real shape (s1..s10 + latest + final); sampling 10 of its points
+        # skipped s4 and s9, so a wrong checksum on s4 still passed.
+        labels = [f"s{i}" for i in range(1, 11)] + ["latest", "final"]
+        plan = "".join(f"{label}\n" for label in labels)
+        records = "".join(f"{i}\t{label}\tbin.1\t{n}\t123\n"
+                          for i, (label, n) in enumerate(zip(labels, range(4, 16)), 1))
+        called = []
+        checks = self.verdict(plan, records, {"covered": True, "checksum": "123"},
+                              minimum=10, replay_points=10, called=called)
+        self.assertEqual(labels, called)  # h1 replays all 12, not 10
+        self.assertTrue(checks["replay_checksums"]["ok"])
+
+        def replay_point(*args, **kwargs):
+            label = args[2]
+            return {"covered": True, "checksum": "999" if label == "s4" else "123"}, None
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "snapshot-plan.tsv").write_text(plan)
+            (root / "snapshots.tsv").write_text(records)
+            (root / "baseline").mkdir(parents=True)
+            (root / "baseline" / "source-a-uuid.txt").write_text(
+                "11111111-1111-1111-1111-111111111111\n")
+            (root / "baseline" / "source-b-uuid.txt").write_text(
+                "22222222-2222-2222-2222-222222222222\n")
+            for line in records.splitlines():
+                parts = line.split("\t")
+                folder = root / "snapshots" / parts[1]
+                folder.mkdir(parents=True)
+                (folder / "gtid_executed.txt").write_text(GTID)
+                (folder / "owner.txt").write_text("soak-w1\n")
+                (folder / "locked.txt").write_text("locked\n")
+                (folder / "checkpoint.json").write_text('{"file":"b.1"}\n')
+                (folder / "objects.txt").write_text("")
+                (folder / "worker-files.txt").write_text("/data:\n")
+            spec = importlib.util.spec_from_file_location(
+                "soak_verdict", Path(__file__).with_name("verdict.py"))
+            module = importlib.util.module_from_spec(spec)
+            with patch.object(sys, "argv", ["verdict.py", str(root)]), \
+                    patch.dict(os.environ, {"SOAK_CONTAINER_PREFIX": "soak"}):
+                spec.loader.exec_module(module)
+            module.MIN_SNAPSHOTS = 10
+            module.REPLAY_POINTS = 10
+            module.replay_point = replay_point
+            module.verify_replays([], {})
+        checks = {c["name"]: c for c in module.checks}
+        self.assertFalse(checks["replay_checksums"]["ok"])
+        self.assertIn("s4", checks["replay_checksums"]["detail"])
 
     def test_empty_gtid_or_null_checksum_fails(self):
         for gtid, checksum in (("", "123"), (GTID, "NULL")):
