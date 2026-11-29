@@ -10,10 +10,26 @@ import (
 	"binlog_server/internal/tasks"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
 const allFilesLimit = int(^uint(0) >> 1)
+
+var processRuntimeCollectors = []prometheus.Collector{
+	collectors.NewGoCollector(),
+	collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
+}
+
+// RuntimeMetricsHandler serves only go_* and process_* series. The worker
+// health port mounts it so worker-only nodes still expose RSS, fd and
+// goroutine counts; the control-plane /metrics registry includes the same
+// collectors.
+func RuntimeMetricsHandler() http.Handler {
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(processRuntimeCollectors...)
+	return promhttp.HandlerFor(reg, promhttp.HandlerOpts{})
+}
 
 type apiMetricsCollector struct {
 	tasks       taskService
@@ -359,6 +375,7 @@ func newMetricsHandler(taskSvc taskService) http.Handler {
 		// Collect the task metrics first: their source reads report findings,
 		// and finding_open below must show them in this same scrape.
 		registry := prometheus.NewRegistry()
+		registry.MustRegister(processRuntimeCollectors...)
 		registry.MustRegister(precollect(collector))
 		if source, ok := taskSvc.(findingMetricsSource); ok {
 			registry.MustRegister(newFindingCollector(source, r.Context()))

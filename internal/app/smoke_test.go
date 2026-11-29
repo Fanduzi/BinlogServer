@@ -479,6 +479,7 @@ func TestApp_ClusterWorkerRoleWithHealthProbe(t *testing.T) {
 	assertHTTPStatus(t, "http://"+a.WorkerHealthAddr()+"/readyz", http.StatusOK)
 	assertHTTPStatus(t, "http://"+a.WorkerHealthAddr()+"/api/tasks", http.StatusNotFound)
 	assertHTTPStatus(t, "http://"+a.WorkerHealthAddr()+"/debug/pprof/", http.StatusNotFound)
+	assertHTTPStatus(t, "http://"+a.WorkerHealthAddr()+"/metrics", http.StatusOK)
 
 	cancel()
 	waitRunExit(t, errCh)
