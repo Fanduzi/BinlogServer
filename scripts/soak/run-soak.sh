@@ -589,13 +589,17 @@ export SOAK_SOURCE_ARCHIVE_DIR="$SOAK_WORK/source-archive"
     done
     sleep "$ARCHIVE_SEC"
   done
-  # final sweep: load has stopped, the still-active file is now stable.
+  # final sweep: load has stopped, so overwrite every file still in the
+  # source index with its final bytes. The in-loop archive only wrote each
+  # name once (the active file then was still growing), which left the last
+  # file short and forced source_event_compare to report the post-archive
+  # tail as unverifiable. Purged files are no longer in the index, so their
+  # earlier archive copy is kept as the only evidence.
   for s in a b; do
     idx="$SOAK_CONTAINER_PREFIX-src-$s"
     docker exec "$idx" sh -c 'cat /var/lib/mysql/mysql-bin.index 2>/dev/null' |
       while read -r f; do
         b="$(basename "$f")"; d="$SOAK_WORK/source-archive/src-$s/$b.gz"
-        [[ -s "$d" ]] && continue
         docker exec "$idx" cat "/var/lib/mysql/$b" 2>/dev/null | gzip >"$d.tmp" \
           && mv -f "$d.tmp" "$d" || rm -f "$d.tmp"
       done
