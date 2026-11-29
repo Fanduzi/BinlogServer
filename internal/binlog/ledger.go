@@ -1,6 +1,7 @@
 package binlog
 
 import (
+	"bufio"
 	"errors"
 	"io"
 	"os"
@@ -311,7 +312,7 @@ func sealedSegmentCorrupt(p string) (string, bool) {
 		return "", false
 	}
 	defer f.Close()
-	_, scanErr := scanSegmentSummaryBounded(f, info.Size(), true)
+	_, scanErr := scanSegmentSummaryBounded(bufio.NewReaderSize(f, int(min(info.Size(), 256<<10))), info.Size(), true)
 	reason := ""
 	if errors.Is(scanErr, ErrCorruptEventSize) {
 		reason = UnreadableReason(scanErr)
@@ -373,7 +374,7 @@ func segmentSummaryAt(p string) (SegmentSummary, error) {
 	if err != nil {
 		return SegmentSummary{}, err
 	}
-	c, err := scanSegmentSummaryBounded(f, info.Size(), false)
+	c, err := scanSegmentSummaryBounded(bufio.NewReaderSize(f, int(min(info.Size(), 256<<10))), info.Size(), false)
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
