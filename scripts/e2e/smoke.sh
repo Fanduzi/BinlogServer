@@ -83,11 +83,12 @@ wait_checkpoint() {
 wait_advanced() {
   local id="$1"
   local before="$2"
+  local source_name="$3"
   local i key
   for i in $(seq 1 60); do
     key=$(checkpoint_key "$id")
     if checkpoint_ready "$key" && [[ "$key" != "$before" ]]; then
-      echo "$key"
+      echo "$source_name task $id -> $key"
       return 0
     fi
     sleep 0.5
@@ -126,10 +127,10 @@ docker compose -f "$COMPOSE_FILE" exec -T percona80 mysql -uroot -proot -e "INSE
 
 echo "[e2e] checkpoints"
 # checkpoint 离开写入前的 file/pos，才算这次拉流成立。
-echo "mysql57 task $id57 -> $(wait_advanced "$id57" "$before57")"
-echo "mysql80 task $id80 -> $(wait_advanced "$id80" "$before80")"
-echo "mysql84 task $id84 -> $(wait_advanced "$id84" "$before84")"
-echo "percona57 task $idp57 -> $(wait_advanced "$idp57" "$beforep57")"
-echo "percona80 task $idp80 -> $(wait_advanced "$idp80" "$beforep80")"
+wait_advanced "$id57" "$before57" mysql57
+wait_advanced "$id80" "$before80" mysql80
+wait_advanced "$id84" "$before84" mysql84
+wait_advanced "$idp57" "$beforep57" percona57
+wait_advanced "$idp80" "$beforep80" percona80
 
 echo "[e2e] done"
