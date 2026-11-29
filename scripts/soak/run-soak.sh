@@ -292,10 +292,10 @@ cleanup() {
   fi
   for pid in $(jobs -pr); do
     case "$pid" in
-      "${LOAD_PID:-}"|"${SAMPLE_PID:-}"|"${ROT_PID:-}"|"${INJECT_PID:-}"|"${FORWARD_PID:-}"|"${EVIDENCE_WATCH_PID:-}"|"${PAUSE_PID:-}"|"${VERDICT_PID:-}"|"${FLUSH_PID:-}") kill "$pid" 2>/dev/null || true ;;
+      "${LOAD_PID:-}"|"${SAMPLE_PID:-}"|"${ROT_PID:-}"|"${INJECT_PID:-}"|"${FORWARD_PID:-}"|"${EVIDENCE_WATCH_PID:-}"|"${PAUSE_PID:-}"|"${VERDICT_PID:-}"|"${FLUSH_PID:-}"|"${ARCHIVE_PID:-}") kill "$pid" 2>/dev/null || true ;;
     esac
   done
-  for pid in "${LOAD_PID:-}" "${SAMPLE_PID:-}" "${ROT_PID:-}" "${INJECT_PID:-}" "${FORWARD_PID:-}" "${EVIDENCE_WATCH_PID:-}" "${PAUSE_PID:-}" "${VERDICT_PID:-}" "${FLUSH_PID:-}"; do
+  for pid in "${LOAD_PID:-}" "${SAMPLE_PID:-}" "${ROT_PID:-}" "${INJECT_PID:-}" "${FORWARD_PID:-}" "${EVIDENCE_WATCH_PID:-}" "${PAUSE_PID:-}" "${VERDICT_PID:-}" "${FLUSH_PID:-}" "${ARCHIVE_PID:-}"; do
     [[ -z "$pid" ]] || wait "$pid" 2>/dev/null || true
   done
   if [[ "${VERDICT_TOKEN:-}" =~ ^[0-9a-f]{32}$ ]]; then
@@ -574,35 +574,34 @@ ROT_PID=$!
 # fraction, never guessed.
 ARCHIVE_SEC="${SOAK_ARCHIVE_SEC:-5}"
 export SOAK_SOURCE_ARCHIVE_DIR="$SOAK_WORK/source-archive"
-( set +e
-  mkdir -p "$SOAK_WORK/source-archive/src-a" "$SOAK_WORK/source-archive/src-b"
-  while (( $(ts) < END_TS )); do
-    for s in a b; do
-      idx="$SOAK_CONTAINER_PREFIX-src-$s"
-      docker exec "$idx" sh -c 'head -n -1 /var/lib/mysql/mysql-bin.index 2>/dev/null' |
-        while read -r f; do
-          b="$(basename "$f")"; d="$SOAK_WORK/source-archive/src-$s/$b.gz"
-          [[ -s "$d" ]] && continue
-          docker exec "$idx" cat "/var/lib/mysql/$b" 2>/dev/null | gzip >"$d.tmp" \
-            && mv -f "$d.tmp" "$d" || rm -f "$d.tmp"
-        done
-    done
-    sleep "$ARCHIVE_SEC"
+archive_source_files() {
+  local mode="$1" src container index f name dest
+  for src in a b; do
+    container="$SOAK_CONTAINER_PREFIX-src-$src"
+    index="$(docker exec "$container" cat /var/lib/mysql/mysql-bin.index)" || return 1
+    if [[ "$mode" == closed ]]; then
+      # Only closed files have immutable bytes while the load is running.
+      index="$(sed '$d' <<<"$index")"
+    fi
+    while IFS= read -r f; do
+      [[ -n "$f" ]] || continue
+      name="${f##*/}"
+      dest="$SOAK_WORK/source-archive/src-$src/$name.gz"
+      [[ -s "$dest" ]] && continue
+      if docker exec "$container" cat "/var/lib/mysql/$name" | gzip >"$dest.tmp"; then
+        mv -f "$dest.tmp" "$dest" || return 1
+      else
+        rm -f "$dest.tmp"
+        return 1
+      fi
+    done <<<"$index"
   done
-  # final sweep: load has stopped, so overwrite every file still in the
-  # source index with its final bytes. The in-loop archive only wrote each
-  # name once (the active file then was still growing), which left the last
-  # file short and forced source_event_compare to report the post-archive
-  # tail as unverifiable. Purged files are no longer in the index, so their
-  # earlier archive copy is kept as the only evidence.
-  for s in a b; do
-    idx="$SOAK_CONTAINER_PREFIX-src-$s"
-    docker exec "$idx" sh -c 'cat /var/lib/mysql/mysql-bin.index 2>/dev/null' |
-      while read -r f; do
-        b="$(basename "$f")"; d="$SOAK_WORK/source-archive/src-$s/$b.gz"
-        docker exec "$idx" cat "/var/lib/mysql/$b" 2>/dev/null | gzip >"$d.tmp" \
-          && mv -f "$d.tmp" "$d" || rm -f "$d.tmp"
-      done
+}
+mkdir -p "$SOAK_WORK/source-archive/src-a" "$SOAK_WORK/source-archive/src-b"
+(
+  while (( $(ts) < END_TS )); do
+    archive_source_files closed || echo 'source archive poll incomplete; retrying' >&2
+    sleep "$ARCHIVE_SEC"
   done
 ) &
 ARCHIVE_PID=$!
@@ -790,6 +789,11 @@ tail -3 "$SOAK_WORK/load.log" | tee -a "$SOAK_WORK/logs/orchestrator.log"
 docker exec "$SOAK_CONTAINER_PREFIX-$(src_now)" mysql -uroot -proot -e "FLUSH BINARY LOGS;"
 sleep "${SOAK_SETTLE_SEC:-90}"
 snapshot "final" || true
+# LOAD_PID runs through END_TS+5. Join the poller and include active files
+# after settle, before the verifier can open the archive.
+wait "$ARCHIVE_PID"
+ARCHIVE_PID=""
+archive_source_files final || { log "final source archive incomplete"; exit 1; }
 # Durable metadata snapshot: the verdict may run hours after settle and the
 # meta container can die in between (a34 read task_findings live and got
 # "cannot read"). Dump the same rows the verdict queries, after the settle
