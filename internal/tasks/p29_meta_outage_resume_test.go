@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -621,4 +622,66 @@ func TestUnclaimedAfterGraceOpensNoProgress(t *testing.T) {
 	if sum = peer.HealthSummary(ctx); sum.Status != HealthOK {
 		t.Fatalf("health after resume %+v, want ok", sum)
 	}
+}
+
+// TestDeadOwnerTailRefusalStaysUnclaimedButEscalates pins the dead-owner contract:
+// with per_node storage the open tail exists only on the dead owner's disk,
+// so every peer attach sees SEGMENT_NOT_ON_WORKER, yields the lease with an
+// open-ended refusal, and nobody claims forever. That is honest — the data
+// is unavailable until the owner returns — but the task still desires RUN,
+// so the _health holder must proxy the dead-owner row and open CRITICAL
+// TASK_NO_PROGRESS. A desired-RUN task that cannot be claimed is never
+// silent.
+func TestDeadOwnerTailRefusalStaysUnclaimedButEscalates(t *testing.T) {
+	w := newP29World(t, 2*time.Second, 15*time.Millisecond, 80*time.Millisecond, true, false)
+	id, _ := w.start()
+	w.outagePastGrace(id)
+	for _, n := range []string{"n1", "n2", "n3"} {
+		w.runner(n).fail = errors.New(CodeSegmentNotOnWorker + ": open tail is on n1")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for !w.leaseFree(id) {
+		if time.Now().After(deadline) {
+			t.Fatal("lease still held")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	w.claim()
+	time.Sleep(150 * time.Millisecond)
+	w.claim()
+	time.Sleep(50 * time.Millisecond)
+	if n := w.openRuns(id); n != 0 {
+		t.Fatalf("open runs %d, want 0: no node may run a tail it cannot read", n)
+	}
+	if w.log.peak() != 1 || w.log.overlaps() {
+		t.Fatalf("peak %d overlap %v; want only the original dump, no overlap", w.log.peak(), w.log.overlaps())
+	}
+	got, err := w.table.GetTask(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State == StateFailed || got.DesiredRun != TaskDesiredRun {
+		t.Fatalf("row %s desired %s; a refused tail must not go FAILED and must still desire RUN", got.State, got.DesiredRun)
+	}
+	ev := NewEvaluator(w.nodes["n2"], EvaluatorConfig{
+		Store: w.hs, Cluster: true, NodeID: "n2", Instance: "n2-i",
+		Sweep: 30 * time.Millisecond, NoProgressAfter: time.Hour,
+	})
+	ctx := context.Background()
+	for i := 0; i < 3; i++ {
+		if err := ev.SweepNow(ctx); err != nil {
+			t.Fatalf("sweep %d: %v", i, err)
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	open, err := w.hs.ListOpenFindings(ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range open {
+		if f.TaskID == id && f.Kind == FindingKind(health.TaskNoProgress) && f.Severity == FindingCritical {
+			return
+		}
+	}
+	t.Fatalf("findings %+v, want CRITICAL TASK_NO_PROGRESS for the unclaimable desired-RUN task", open)
 }
