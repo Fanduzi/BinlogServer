@@ -158,6 +158,15 @@ def gtid_or_empty(text):
         return {}
 
 
+def gtid_covers(have, want):
+    """True when every interval in want is inside have. Comparing per-uuid
+    maxima instead reports a covering set while a hole below the maximum is
+    still missing, which is exactly the case latency must catch."""
+    return all(all(have.get(u, Intervals()).covers_range(lo, hi)
+                   for lo, hi in iv.ranges)
+               for u, iv in want.items())
+
+
 def run_intersect(lo, hi, target_iv):
     """The part of [lo,hi] that falls inside target_iv's ranges."""
     out = Intervals()
@@ -1827,18 +1836,20 @@ def verify_source_latency():
             continue
         if not start <= t < end:
             continue
-        seen.add(t)
         if row[2] == "?" or row[3] == "?":
             continue
         src, ck = gtid_or_empty(row[2]), gtid_or_empty(row[3])
         if not src or not ck:
             fails.append("unparseable lag gtid sample")
             continue
-        samples.append((t, {u: s.maximum() for u, s in src.items() if len(s)},
-                        {u: s.maximum() for u, s in ck.items() if len(s)}))
+        samples.append((t, src, ck))
     samples.sort()
-    buckets = {(t - start) // RESOURCE_SAMPLE_INTERVAL_SEC for t in seen}
-    times = sorted(seen)
+    # Coverage counts only rows where both sides parsed. Counting every
+    # in-window timestamp first let one real reading plus thousands of "?"
+    # rows pass the sampling gate.
+    buckets = {(t - start) // RESOURCE_SAMPLE_INTERVAL_SEC
+               for t, _s, _c in samples}
+    times = [t for t, _s, _c in samples]
     minimum = max(RESOURCE_MIN_SAMPLES, math.ceil(
         (end - start) / RESOURCE_SAMPLE_INTERVAL_SEC * LAG_SAMPLE_COVERAGE))
     if (not times or len(buckets) < minimum
@@ -1851,8 +1862,7 @@ def verify_source_latency():
             continue
         evaluated += 1
         j = i
-        while j < len(samples) and not all(
-                samples[j][2].get(u, 0) >= m for u, m in smax.items()):
+        while j < len(samples) and not gtid_covers(samples[j][2], smax):
             j += 1
         if j < len(samples):
             latencies.append(samples[j][0] - t)

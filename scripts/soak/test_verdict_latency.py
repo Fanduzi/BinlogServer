@@ -84,6 +84,23 @@ class LatencyVerdictTest(unittest.TestCase):
         check = self.verdict(self.series(uncaught=range(20)), injections=inj)
         self.assertFalse(check["source_latency_bounded"]["ok"])
 
+    def test_hole_below_checkpoint_max_is_not_coverage(self):
+        # Checkpoint reaches sequence 200 but never has 100. Comparing maxima
+        # called this covered at t=0 and reported 0s latency; the hole is an
+        # uncaptured transaction, so every sample stays uncovered.
+        rows = [f"{i * 10}\tsrc-a\t{UUID}:1-100\t{UUID}:1-99:101-200" for i in range(20)]
+        check = self.verdict("\n".join(rows) + "\n")["source_latency_bounded"]
+        self.assertFalse(check["ok"])
+
+    def test_invalid_rows_do_not_count_toward_coverage(self):
+        # 8640 timestamps, one real reading: coverage must count parsed rows,
+        # not every row the sampler emitted.
+        rows = ["0\tsrc-a\t" + f"{UUID}:1-100" + "\t" + f"{UUID}:1-100"]
+        rows += [f"{i * 10}\tsrc-a\t?\t?" for i in range(1, 8640)]
+        check = self.verdict("\n".join(rows) + "\n", window="0\t86400\n")["source_latency_bounded"]
+        self.assertFalse(check["ok"])
+        self.assertIn("incomplete lag samples", check["detail"])
+
     def test_malformed_rows_fail(self):
         bad = self.series() + f"xx\tsrc-a\t{UUID}:1-9\t{UUID}:1-9\n"
         self.assertFalse(self.verdict(bad)["source_latency_bounded"]["ok"])
