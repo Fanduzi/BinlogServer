@@ -1141,6 +1141,9 @@ func startWorkerHealthServer(ctx context.Context, listenAddr string, timeoutCfg 
 		}
 		w.WriteHeader(http.StatusOK)
 	})
+	// Runtime-only series keep worker RSS/fd/goroutine observable without
+	// exposing task or source data on the unauthenticated health port.
+	mux.Handle("/metrics", api.RuntimeMetricsHandler())
 
 	server, closeIdle := buildHTTPServer(mux, timeoutCfg)
 	ln, err := net.Listen("tcp", listenAddr)

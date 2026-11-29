@@ -1499,6 +1499,8 @@ func TestAPI_MetricsEndpointContainsCoreMetrics(t *testing.T) {
 		"binlog_server_upload_retry_total",
 		"binlog_server_upload_retry_last_ts",
 		"binlog_server_retention_blocked_files",
+		"go_goroutines",
+		"process_resident_memory_bytes",
 	}
 	for _, name := range required {
 		if !strings.Contains(body, name) {
