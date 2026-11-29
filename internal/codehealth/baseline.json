@@ -11,7 +11,7 @@
   },
   "files": {
     "internal/api/handlers_tasks.go": 1695,
-    "internal/app/app.go": 1530,
+    "internal/app/app.go": 1527,
     "internal/assurance/chain.go": 832,
     "internal/assurance/mutants/kill.go": 897,
     "internal/assurance/verify.go": 1820,
@@ -50,7 +50,7 @@
   },
   "complex_functions": {
     "internal/api:Server.handleTaskAction": 54,
-    "internal/app:App.Run": 80,
+    "internal/app:App.Run": 77,
     "internal/assurance:Chain.CheckBody": 42,
     "internal/assurance:closes": 56,
     "internal/binlog:ScanOpenTail": 43,
@@ -82,7 +82,7 @@
   },
   "long_functions": {
     "internal/api:Server.handleTaskAction": 159,
-    "internal/app:App.Run": 341,
+    "internal/app:App.Run": 331,
     "internal/config:LoadConfigWithEncryption": 326,
     "internal/healthstore/storetest:Run": 196,
     "internal/replication:MySQLRunner.enrollSealedUploads": 154,
@@ -94,7 +94,7 @@
   },
   "statement_functions": {
     "internal/api:Server.handleTaskAction": 121,
-    "internal/app:App.Run": 195,
+    "internal/app:App.Run": 188,
     "internal/config:LoadConfigWithEncryption": 111,
     "internal/tasks:Evaluator.evaluate": 116,
     "internal/tasks:Scheduler.runTask": 117,

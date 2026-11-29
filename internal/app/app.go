@@ -219,26 +219,12 @@ func (a *App) Run(ctx context.Context) error {
 		}
 		// 如果配置了 metadata DB，把它同时注入 scheduler（control plane）
 		// 和 runner（data plane 的 checkpoint/file metadata）。
-		mysqlStore, err = newAppMetaStoreForRun(a.cfg)
+		mysqlStore, err = openMetaStoreForRun(runCtx, a.cfg)
 		if err != nil {
 			return err
 		}
-		defer mysqlStore.Close()
-		opts = append(opts, tasks.WithStore(mysqlStore))
-		opts = append(opts, tasks.WithCheckpointReader(mysqlStore))
-		opts = append(opts, tasks.WithEventStore(mysqlStore))
-		opts = append(opts, tasks.WithFileStore(mysqlStore))
-		if findingStore, ok := mysqlStore.(tasks.FindingStore); ok {
-			opts = append(opts, tasks.WithFindingStore(findingStore))
-		}
-		runnerOpts = append(runnerOpts, replication.WithCheckpointStore(mysqlStore))
-		runnerOpts = append(runnerOpts, replication.WithFileMetaStore(mysqlStore))
-		if isClusterMode(a.cfg) {
-			leaseManager = newClusterLeaseRuntimeForRun(mysqlStore)
-			if column, ok := mysqlStore.(interface{ PendingDumpColumn() bool }); ok && !column.PendingDumpColumn() {
-				log.Printf("%s", tasks.ClusterDumpFenceSchemaMessage)
-			}
-		}
+		defer func() { _ = mysqlStore.Close() }()
+		opts, runnerOpts, leaseManager = metaStoreRunOptions(mysqlStore, isClusterMode(a.cfg), opts, runnerOpts)
 	}
 	if workerEnabled && !isClusterMode(a.cfg) {
 		leaseManager = tasks.NewMemoryLease()
