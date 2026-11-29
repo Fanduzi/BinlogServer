@@ -5,6 +5,7 @@
 # note: if this file changes, update this header and scripts/soak/README.md.
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -236,6 +237,28 @@ class InjectionVerdictTest(unittest.TestCase):
             checks = {check["name"]: check for check in module.checks}
             self.assertFalse(checks["disk_growth_bounded"]["ok"])
             self.assertFalse(checks["source_latency_bounded"]["ok"])
+
+    def test_h1_policy_rejects_relaxed_latency_and_sampled_replays(self):
+        # The 120s SLO is the gate. A verdict that greens 300s or a 3-of-10
+        # replay sample would certify a run the SLO fails.
+        cases = (({}, True), ({"SOAK_LATENCY_MAX_SEC": "121"}, False),
+                 ({"SOAK_LATENCY_MAX_SEC": "300"}, False),
+                 ({"SOAK_REPLAY_POINTS": "3"}, False))
+        for env, want in cases:
+            with self.subTest(env=env), tempfile.TemporaryDirectory() as directory:
+                for key in ("SOAK_LATENCY_MAX_SEC", "SOAK_REPLAY_POINTS", "SOAK_MIN_SNAPSHOTS"):
+                    os.environ.pop(key, None)
+                spec = importlib.util.spec_from_file_location(
+                    "soak_verdict", Path(__file__).with_name("verdict.py")
+                )
+                module = importlib.util.module_from_spec(spec)
+                with patch.object(sys, "argv", ["verdict.py", directory]), \
+                        patch.dict(os.environ, env):
+                    spec.loader.exec_module(module)
+                module.checks.clear()
+                module.verify_acceptance_scope()
+                checks = {c["name"]: c for c in module.checks}
+                self.assertEqual(checks["h1_policy"]["ok"], want, checks["h1_policy"]["detail"])
 
     def test_smoke_pass_is_explicitly_not_h1(self):
         with tempfile.TemporaryDirectory() as directory:

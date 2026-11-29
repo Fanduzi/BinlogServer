@@ -73,6 +73,9 @@ MIN_SNAPSHOTS = int(os.environ.get("SOAK_MIN_SNAPSHOTS", "10"))
 BINLOG_IMAGE = os.environ.get("SOAK_BINLOG_IMAGE", "percona/percona-server:8.0")
 GROWTH_MAX = float(os.environ.get("SOAK_GROWTH_MAX", "1.5"))
 LATENCY_MAX_SEC = int(os.environ.get("SOAK_LATENCY_MAX_SEC", "120"))
+# The recovery SLO is 120s. h1_policy must reject any relaxed value: a run that
+# judges 300s "bounded" would green a gate the SLO fails.
+LATENCY_SLO_SEC = 120
 DISK_SLACK_BYTES = int(os.environ.get("SOAK_DISK_SLACK_BYTES", str(4 << 30)))
 DISK_PEAK_SLACK_BYTES = int(os.environ.get("SOAK_DISK_PEAK_SLACK", str(4 << 30)))
 LAG_SAMPLE_COVERAGE = 0.8
@@ -1911,9 +1914,12 @@ def verify_acceptance_scope():
     if TPS_MIN < 500 or MIN_DURATION_SEC < 86400:
         gaps.append("load thresholds below H1")
     if (MIN_SNAPSHOTS < 10 or HEALTHY_MIN < 0.999 or ROTATE_MAX > 300 or GROWTH_MAX > 1.5
-            or LATENCY_MAX_SEC > 300 or DISK_SLACK_BYTES > 8 << 30):
+            or LATENCY_MAX_SEC > LATENCY_SLO_SEC or DISK_SLACK_BYTES > 8 << 30):
         gaps.append("verdict thresholds below H1")
-    check("h1_policy", not gaps, "; ".join(gaps) or "H1 thresholds enabled")
+    if REPLAY_POINTS and REPLAY_POINTS < MIN_SNAPSHOTS:
+        gaps.append(f"replay samples {REPLAY_POINTS} of {MIN_SNAPSHOTS} snapshots")
+    check("h1_policy", not gaps, "; ".join(gaps) or
+          f"H1 thresholds enabled: latency<={LATENCY_SLO_SEC}s, all {MIN_SNAPSHOTS} snapshots replayed")
 
 
 def verify_topology():
