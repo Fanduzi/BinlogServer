@@ -53,6 +53,11 @@ def handle(conn, name):
     try:
         up = socket.create_connection((host, port), timeout=10)
         up.settimeout(None)
+        if name == "meta":
+            # A prepared statement close has no reply. Forward its following
+            # request immediately instead of waiting for a delayed ACK.
+            conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            up.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     except OSError:
         conn.close()
         with LOCK:
