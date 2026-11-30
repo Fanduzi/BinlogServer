@@ -692,6 +692,21 @@ class CanonicalDigestTest(unittest.TestCase):
         self.assertNotEqual(m.txn_digests(ddl("db1"))[UUID_A][9],
                             m.txn_digests(ddl("db2"))[UUID_A][9])
 
+    def test_same_gtid_twice_in_one_file_with_different_payloads_conflicts(self):
+        # A file that carries GTID 9 twice with different row images is
+        # corrupt evidence, not "the last copy wins".
+        m = self.module()
+        lines = self.stream(UUID_A, 9, "n")
+        lines += [l.replace("@1=5", "@1=6") if "@1=5" in l else l
+                  for l in self.stream(UUID_A, 9, "n")]
+        conflicts = []
+        m.txn_digests(lines, conflicts)
+        self.assertEqual(conflicts, [f"{UUID_A}:9"])
+        same = self.stream(UUID_A, 9, "n") * 2
+        conflicts = []
+        m.txn_digests(same, conflicts)
+        self.assertEqual(conflicts, [])
+
     def test_payload_change_moves_digest(self):
         m = self.module()
         lines = self.stream(UUID_A, 9, "noise")

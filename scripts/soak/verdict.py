@@ -683,10 +683,14 @@ def canonical_line(line):
     return None if any(rx.search(line) for rx in CANON_RES) else line
 
 
-def txn_digests(lines):
+def txn_digests(lines, conflicts=None):
     """{uuid: {gno: digest}} of canonical transaction payloads in a decoded
     mysqlbinlog -v stream. The digest covers GTID_NEXT through the next
-    GTID boundary, minus framing noise."""
+    GTID boundary, minus framing noise.
+
+    conflicts, when a list is passed, receives 'uuid:gno' for every GTID that
+    appears twice in this stream with different payloads. Returning only the
+    last digest would silently accept a corrupted copy."""
     out = defaultdict(dict)
     uuid = gno = None
     h = None
@@ -696,7 +700,11 @@ def txn_digests(lines):
         m = GTID_NEXT_RE.search(line)
         if m:
             if h is not None:
-                out[uuid][gno] = h.digest()[:16]
+                digest = h.digest()[:16]
+                if uuid in out and gno in out[uuid] and out[uuid][gno] != digest:
+                    if conflicts is not None:
+                        conflicts.append(f"{uuid}:{gno}")
+                out[uuid][gno] = digest
             uuid, gno = m.group(1).lower(), int(m.group(2))
             h = hashlib.sha256()
             db_marked = False
@@ -715,7 +723,11 @@ def txn_digests(lines):
                 db_marked = True
             h.update(keep.encode("utf-8", "replace") + b"\x00")
     if h is not None:
-        out[uuid][gno] = h.digest()[:16]
+        digest = h.digest()[:16]
+        if uuid in out and gno in out[uuid] and out[uuid][gno] != digest:
+            if conflicts is not None:
+                conflicts.append(f"{uuid}:{gno}")
+        out[uuid][gno] = digest
     return out
 
 
