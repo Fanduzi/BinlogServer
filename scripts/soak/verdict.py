@@ -618,15 +618,32 @@ DML_STMT_RE = re.compile(
     re.IGNORECASE)
 
 
+INDEX_ON_RE = re.compile(r"\bON\s+`?([A-Za-z0-9_$]+)", re.IGNORECASE)
+RENAME_TO_RE = re.compile(r"\bTO\s+`?([A-Za-z0-9_$]+)", re.IGNORECASE)
+
+
+def _unqualified_at(line, end):
+    rest = line[end:]
+    if rest.startswith("`"):
+        rest = rest[1:]
+    return not rest.startswith(".")
+
+
 def unqualified_table(line):
-    """True when the statement names a table without a schema qualifier."""
-    for rx in (TABLE_STMT_RE, DML_STMT_RE):
-        m = rx.search(line)
-        if m:
-            rest = line[m.end():]
-            if rest.startswith("`"):
-                rest = rest[1:]
-            return not rest.startswith(".")
+    """True when any table the statement touches lacks a schema qualifier.
+
+    Every reference counts, not just the first: RENAME TABLE moves a named
+    table to an unqualified target, and CREATE INDEX creates its index on the
+    table after ON, so both depend on the session default database."""
+    checks = [(TABLE_STMT_RE, True), (DML_STMT_RE, False), (INDEX_ON_RE, False)]
+    for rx, is_rename in checks:
+        for m in rx.finditer(line):
+            if _unqualified_at(line, m.end()):
+                return True
+            if is_rename:
+                for to in RENAME_TO_RE.finditer(line, m.end()):
+                    if _unqualified_at(line, to.end()):
+                        return True
     return False
 
 

@@ -622,6 +622,21 @@ class CanonicalDigestTest(unittest.TestCase):
         tail = "SET @@SESSION.GTID_NEXT= 'AUTOMATIC' /* added by mysqlbinlog */ /*!*/;"
         self.assertEqual(clean, m.txn_digests(self.stream(UUID_A, 9, "n", tail))[UUID_A][9])
 
+    def test_rename_target_and_index_on_carry_the_default_database(self):
+        # RENAME TABLE common_db.t TO t2 moves into the default schema, and
+        # CREATE INDEX ... ON t creates on it; only the first table token was
+        # inspected, so db1 and db2 digested identically.
+        m = self.module()
+        def stmt(db, sql):
+            return [f"SET @@SESSION.GTID_NEXT= '{UUID_A}:9'/*!*/;", "BEGIN", "/*!*/;",
+                    f"use `{db}`/*!*/;", sql, "COMMIT/*!*/;"]
+        for sql in ("RENAME TABLE common_db.t TO t2/*!*/;",
+                    "CREATE INDEX idx ON t (id)/*!*/;"):
+            with self.subTest(sql=sql):
+                self.assertNotEqual(
+                    m.txn_digests(stmt("db1", sql))[UUID_A][9],
+                    m.txn_digests(stmt("db2", sql))[UUID_A][9])
+
     def test_lowercase_ddl_and_rename_carry_the_default_database(self):
         m = self.module()
         def stmt(db, sql):
