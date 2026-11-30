@@ -619,7 +619,7 @@ func checkpointWriteError(err error) error {
 // segment (run_segment.go) is opened; the dump connects (run_dump.go);
 // handleEvent (run_events.go) applies each event; pump (run_dump.go)
 // reconnects and classifies how a stream error ends the run.
-func (r *MySQLRunner) run(ctx context.Context, task tasks.Task, onReady func()) error {
+func (r *MySQLRunner) run(ctx context.Context, task tasks.Task, onReady func()) (runErr error) {
 	// ADR 0009 P2-6 (#417): every write of this run is fenced by (owner,
 	// epoch). The context carries the token to the metadata store; the local
 	// lease clock is asked before any byte reaches the task directory.
@@ -679,7 +679,11 @@ func (r *MySQLRunner) run(ctx context.Context, task tasks.Task, onReady func()) 
 			return err
 		}
 	}
-	defer seg.close()
+	defer func() {
+		if closeErr := seg.close(); closeErr != nil {
+			runErr = errors.Join(runErr, closeErr)
+		}
+	}()
 
 	// 建立复制连接。
 	semiSyncRequested := task.Source.SemiSync

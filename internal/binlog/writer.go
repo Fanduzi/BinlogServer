@@ -1,6 +1,7 @@
 package binlog
 
 import (
+	"io"
 	"sync"
 	"time"
 )
@@ -32,8 +33,12 @@ func (w *Writer) Append(event []byte, next Checkpoint) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	if _, err := w.file.Write(event); err != nil {
+	n, err := w.file.Write(event)
+	if err != nil {
 		return err
+	}
+	if n != len(event) {
+		return io.ErrShortWrite
 	}
 	w.pending = next
 	w.hasPending = true

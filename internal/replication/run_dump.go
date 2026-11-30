@@ -121,6 +121,9 @@ func (l *runLoop) durableDumpStart() tasks.StartConfig {
 }
 
 func (l *runLoop) reopenDurableDump() error {
+	if err := l.seg.flushPendingBytes(); err != nil {
+		return err
+	}
 	next := l.durableDumpStart()
 	log.Printf("dump reconnect %d/%d task=%s mode=%s file=%s pos=%d", l.dump.reconnects, maxDumpReconnectAttempts, l.task.ID, next.Mode, next.File, next.Pos)
 	if err := l.replaceSyncer(); err != nil {
