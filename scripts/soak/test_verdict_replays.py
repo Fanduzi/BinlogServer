@@ -637,6 +637,24 @@ class CanonicalDigestTest(unittest.TestCase):
                     m.txn_digests(stmt("db1", sql))[UUID_A][9],
                     m.txn_digests(stmt("db2", sql))[UUID_A][9])
 
+    def test_multi_table_ddl_and_string_literals(self):
+        # DROP TABLE a, b and RENAME TABLE a TO x, b TO y touch every item, and
+        # text inside COMMENT='...' is not a table reference. Scanning only the
+        # first keyword missed t2, while scanning literals invented a reference
+        # that made a mid-file `use` echo look like a schema difference.
+        m = self.module()
+        def dg(db, sql, use=True):
+            lines = [f"SET @@SESSION.GTID_NEXT= '{UUID_A}:9'/*!*/;", "BEGIN", "/*!*/;"]
+            if use:
+                lines.append(f"use `{db}`/*!*/;")
+            return m.txn_digests(lines + [sql, "COMMIT/*!*/;"] )[UUID_A][9]
+        for sql in ("DROP TABLE common_db.t, t2/*!*/;",
+                    "RENAME TABLE common_db.t TO common_db.x, t2 TO common_db.y/*!*/;"):
+            with self.subTest(sql=sql):
+                self.assertNotEqual(dg("db1", sql), dg("db2", sql))
+        q = "CREATE TABLE `common_db`.`t` (id INT) COMMENT='index on foo'/*!*/;"
+        self.assertEqual(dg("db1", q, use=True), dg("db1", q, use=False))
+
     def test_lowercase_ddl_and_rename_carry_the_default_database(self):
         m = self.module()
         def stmt(db, sql):

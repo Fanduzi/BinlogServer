@@ -620,6 +620,15 @@ DML_STMT_RE = re.compile(
 
 INDEX_ON_RE = re.compile(r"\bON\s+`?([A-Za-z0-9_$]+)", re.IGNORECASE)
 RENAME_TO_RE = re.compile(r"\bTO\s+`?([A-Za-z0-9_$]+)", re.IGNORECASE)
+MULTI_TABLE_RE = re.compile(r"\b(?:DROP|RENAME)\s+TABLE\s+(.*)$", re.IGNORECASE)
+IDENT_RE = re.compile(r"`?([A-Za-z0-9_$]+)")
+LITERAL_RE = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
+
+
+def strip_literals(line):
+    """Drop string-literal bodies so text inside COMMENT='…' is never read as
+    a table reference."""
+    return LITERAL_RE.sub("''", line)
 
 
 def _unqualified_at(line, end):
@@ -635,6 +644,16 @@ def unqualified_table(line):
     Every reference counts, not just the first: RENAME TABLE moves a named
     table to an unqualified target, and CREATE INDEX creates its index on the
     table after ON, so both depend on the session default database."""
+    line = strip_literals(line)
+    multi = MULTI_TABLE_RE.search(line)
+    if multi:
+        # DROP TABLE a, b and RENAME TABLE a TO x, b TO y touch every item;
+        # both pairs' effect depends on the default schema.
+        for item in multi.group(1).split(","):
+            item = item.strip().rstrip(";")
+            m = IDENT_RE.match(item)
+            if m and _unqualified_at(item, m.end()):
+                return True
     checks = [(TABLE_STMT_RE, True), (DML_STMT_RE, False), (INDEX_ON_RE, False)]
     for rx, is_rename in checks:
         for m in rx.finditer(line):
