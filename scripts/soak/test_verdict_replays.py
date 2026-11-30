@@ -585,6 +585,21 @@ class CanonicalDigestTest(unittest.TestCase):
         b = m.txn_digests(payload("server id B"))[UUID_A][9]
         self.assertNotEqual(a, b)
 
+    def test_row_image_text_matching_noise_patterns_is_still_payload(self):
+        # Header-noise patterns (commit_timestamp, the decoder's own phrasing)
+        # also appear inside row values. Filtering a row-image line on them
+        # made two different payloads digest identically.
+        m = self.module()
+        def payload(value):
+            return [f"SET @@SESSION.GTID_NEXT= '{UUID_A}:9'/*!*/;", "BEGIN", "/*!*/;",
+                    "### UPDATE `soak`.`t`", "### WHERE", "###   @1=5",
+                    f"###   @2='{value}'", "COMMIT/*!*/;"]
+        for prefix in ("commit_timestamp", "added by mysqlbinlog"):
+            with self.subTest(prefix=prefix):
+                a = m.txn_digests(payload(f"{prefix} A"))[UUID_A][9]
+                b = m.txn_digests(payload(f"{prefix} B"))[UUID_A][9]
+                self.assertNotEqual(a, b)
+
     def test_payload_change_moves_digest(self):
         m = self.module()
         lines = self.stream(UUID_A, 9, "noise")
@@ -661,6 +676,28 @@ class SourceEventCompareTest(unittest.TestCase):
         m.verify_source_compare([], {})
         checks = {c["name"]: c for c in m.checks}
         self.assertFalse(checks["source_event_compare"]["ok"])
+
+    def test_row_value_text_matching_noise_is_a_mismatch(self):
+        # End to end through the real digest and the real comparison: two
+        # payloads that differ only inside a row value whose text matches a
+        # header-noise pattern must report a mismatch.
+        def payload(value):
+            return [f"SET @@SESSION.GTID_NEXT= '{UUID_A}:1'/*!*/;", "BEGIN", "/*!*/;",
+                    "### UPDATE `soak`.`t`", "### WHERE", "###   @1=5",
+                    f"###   @2='{value}'", "COMMIT/*!*/;"]
+        for prefix in ("commit_timestamp", "added by mysqlbinlog"):
+            with self.subTest(prefix=prefix), tempfile.TemporaryDirectory() as d:
+                m = load_verdict(d)
+                m.ARCHIVE_DIR = tempfile.mkdtemp()
+                m.archive_files = lambda: {"src-a": ["a/bin.1"]}
+                arch = m.txn_digests(payload(f"{prefix} A"))
+                cap = m.txn_digests(payload(f"{prefix} B"))
+                m.file_event_digests = lambda path: arch if path == "a/bin.1" else cap
+                m.owner_stream = lambda path: "src-a"
+                m.verify_source_compare([("c/bin.1", None, None)], {})
+                checks = {c["name"]: c for c in m.checks}
+                self.assertFalse(checks["source_event_compare"]["ok"])
+                self.assertIn("mismatch=[", checks["source_event_compare"]["detail"])
 
     def test_payload_mismatch_fails(self):
         arch = {"src-a": {"a/bin.1": {UUID_A: {1: b"x" * 16}}}}

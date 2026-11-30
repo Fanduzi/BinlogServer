@@ -601,7 +601,12 @@ CANON_RES = tuple(re.compile(p) for p in (
 
 
 def canonical_line(line):
-    """None when the line is framing noise a faithful copy may rewrite."""
+    """None when the line is framing noise a faithful copy may rewrite.
+    Row images ('###   @2=...') are payload and never filtered: a value whose
+    text happens to contain 'server id', 'commit_timestamp' or the decoder's
+    own phrasing would otherwise digest identically to a different value."""
+    if line.startswith("###"):
+        return line
     return None if any(rx.search(line) for rx in CANON_RES) else line
 
 
