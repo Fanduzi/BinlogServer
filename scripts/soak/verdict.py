@@ -758,8 +758,15 @@ def verify_source_compare(ordered, explained):
     for cmap in cap.values():
         for u, gmap in cmap.items():
             cap_any[u].update(gmap)
+    # Union the streams per uuid. A dict comprehension over streams kept only
+    # the last stream's transactions, so a GTID archived solely in the peer's
+    # copy was never required to appear in any captured stream.
+    arch_any = defaultdict(dict)
+    for cmap in arch.values():
+        for u, gmap in cmap.items():
+            arch_any[u].update(gmap)
     missing = []
-    for u, gmap in {u: m for cmap in arch.values() for u, m in cmap.items()}.items():
+    for u, gmap in arch_any.items():
         unexplained = (explained or {}).get(u, Intervals())
         for g in gmap:
             if g not in cap_any.get(u, {}) and g not in unexplained:
@@ -1828,8 +1835,9 @@ def verify_source_latency():
     inj = [(int(r[3]), int(r[4]) + GRACE_SEC)
            for r in tsv(os.path.join(WORK, "injections.tsv"), 6)]
     fails = []
-    pairs = []    # both sides parsed: coverage evidence and checkpoint readings
-    sources = []  # every row with a source reading, even if the checkpoint read failed
+    pairs = []        # both sides parsed: the sampling-coverage denominator
+    sources = []      # every row with a source reading, even if the checkpoint read failed
+    ck_readings = []  # every valid checkpoint read, paired or not: when coverage began
     for row in tsv(os.path.join(WORK, "lag.tsv"), 4):
         try:
             t = int(row[0])
@@ -1850,10 +1858,13 @@ def verify_source_latency():
         # checkpoint dates the moment it stopped waiting.
         if src:
             sources.append((t, src))
+        if ck:
+            ck_readings.append((t, ck))
         if src and ck:
             pairs.append((t, src, ck))
     pairs.sort()
     sources.sort()
+    ck_readings.sort()
     # Coverage counts only rows where both sides parsed. Counting every
     # in-window timestamp first let one real reading plus thousands of "?"
     # rows pass the sampling gate.
@@ -1871,7 +1882,9 @@ def verify_source_latency():
         if any(a <= t < b for a, b in inj):
             continue
         evaluated += 1
-        later = next((tc for tc, _src, ck in pairs if tc >= t and gtid_covers(ck, smax)), None)
+        # A checkpoint read at t still proves coverage at t when the source
+        # read failed: using only paired rows reported a 120s catch-up as 130s.
+        later = next((tc for tc, ck in ck_readings if tc >= t and gtid_covers(ck, smax)), None)
         if later is not None:
             latencies.append(later - t)
         elif end - t >= LATENCY_MAX_SEC:

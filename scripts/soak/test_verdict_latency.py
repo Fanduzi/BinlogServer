@@ -115,6 +115,23 @@ class LatencyVerdictTest(unittest.TestCase):
         self.assertFalse(check["ok"])
         self.assertIn("not captured within 120s", check["detail"])
 
+    def test_checkpoint_read_at_the_bound_counts_without_a_source_reading(self):
+        # t=0 source has 101. The t=120 row's checkpoint already covers it but
+        # its source read failed, so timing from paired rows only reported
+        # 130s and failed a catch-up that met the bound exactly.
+        rows = []
+        for i in range(40):
+            t = i * 10
+            if t < 120:
+                rows.append(f"{t}\tsrc-a\t{UUID}:1-101\t{UUID}:1-100")
+            elif t == 120:
+                rows.append(f"{t}\tsrc-a\t?\t{UUID}:1-101")
+            else:
+                rows.append(f"{t}\tsrc-a\t{UUID}:1-101\t{UUID}:1-101")
+        check = self.verdict("\n".join(rows) + "\n", window="0\t400\n")["source_latency_bounded"]
+        self.assertTrue(check["ok"], check["detail"])
+        self.assertIn("max=120s", check["detail"])
+
     def test_malformed_rows_fail(self):
         bad = self.series() + f"xx\tsrc-a\t{UUID}:1-9\t{UUID}:1-9\n"
         self.assertFalse(self.verdict(bad)["source_latency_bounded"]["ok"])

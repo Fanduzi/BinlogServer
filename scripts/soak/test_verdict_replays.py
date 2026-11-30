@@ -671,6 +671,17 @@ class SourceEventCompareTest(unittest.TestCase):
         checks = self.module(arch, cap, explained={UUID_A: iv})
         self.assertTrue(checks["source_event_compare"]["ok"])
 
+    def test_gtid_only_in_one_archive_stream_is_still_required(self):
+        # src-b's archive holds txn 1 only, src-a's holds 1 and 2. Collecting
+        # archive maps by uuid kept the last stream's transactions, so capture
+        # with just txn 1 passed although txn 2 was never captured.
+        arch = {"src-a": {"a/bin.1": {UUID_A: {1: b"x" * 16, 2: b"y" * 16}}},
+                "src-b": {"b/bin.1": {UUID_A: {1: b"x" * 16}}}}
+        cap = {"c/bin.1": {UUID_A: {1: b"x" * 16}}}
+        checks = self.module(arch, cap)
+        self.assertFalse(checks["source_event_compare"]["ok"])
+        self.assertIn("missing=[", checks["source_event_compare"]["detail"])
+
     def test_divergent_copies_within_one_stream_fail(self):
         # One GTID, two different payloads inside ONE stream — evidence
         # inconsistency, never averageable to a pass.
