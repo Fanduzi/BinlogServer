@@ -86,7 +86,7 @@ func (s *Scheduler) RecoveryWindow(taskID string) (RecoveryWindow, error) {
 			segs = append(segs, seg)
 			continue
 		}
-		body, _, openErr := s.OpenTaskSegment(taskID, seg.Base)
+		body, _, openErr := s.openInventorySegment(taskID, files, seg.Base)
 		if openErr != nil {
 			if errors.Is(openErr, ErrSegmentNotOnProcess) {
 				segs = append(segs, seg)

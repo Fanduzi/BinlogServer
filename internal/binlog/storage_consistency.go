@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -280,15 +281,16 @@ func positionRegresses(path string) (uint32, uint32, bool) {
 		return 0, 0, false
 	}
 	size := info.Size()
+	r := newHeaderReader(f, size)
 	magic := make([]byte, 4)
-	if _, err := f.Read(magic); err != nil || string(magic) != string(durableMagic) {
+	if _, err := io.ReadFull(r, magic); err != nil || string(magic) != string(durableMagic) {
 		return 0, 0, false
 	}
 	offset := int64(4)
 	hdr := make([]byte, goreplication.EventHeaderSize)
 	var prev uint32
 	for offset+int64(goreplication.EventHeaderSize) <= size {
-		if _, err := f.Read(hdr); err != nil {
+		if _, err := io.ReadFull(r, hdr); err != nil {
 			return 0, 0, false
 		}
 		eventSize := int64(binary.LittleEndian.Uint32(hdr[9:13]))
@@ -297,7 +299,7 @@ func positionRegresses(path string) (uint32, uint32, bool) {
 		}
 		bodyLen := eventSize - int64(goreplication.EventHeaderSize)
 		if bodyLen > 0 {
-			if _, err := f.Seek(bodyLen, 1); err != nil {
+			if err := r.skip(bodyLen); err != nil {
 				return 0, 0, false
 			}
 		}
@@ -327,15 +329,16 @@ func strayRotate(path, segmentSource string) (string, bool) {
 		return "", false
 	}
 	size := info.Size()
+	r := newHeaderReader(f, size)
 	magic := make([]byte, 4)
-	if _, err := f.Read(magic); err != nil || string(magic) != string(durableMagic) {
+	if _, err := io.ReadFull(r, magic); err != nil || string(magic) != string(durableMagic) {
 		return "", false
 	}
 	offset := int64(4)
 	hdr := make([]byte, goreplication.EventHeaderSize)
 	crc32 := false
 	for offset+int64(goreplication.EventHeaderSize) <= size {
-		if _, err := f.Read(hdr); err != nil {
+		if _, err := io.ReadFull(r, hdr); err != nil {
 			return "", false
 		}
 		eventSize := int64(binary.LittleEndian.Uint32(hdr[9:13]))
@@ -348,11 +351,11 @@ func strayRotate(path, segmentSource string) (string, bool) {
 		keep := eventType == byte(goreplication.FORMAT_DESCRIPTION_EVENT) || eventType == byte(goreplication.ROTATE_EVENT)
 		if keep && bodyLen > 0 && bodyLen <= 1<<20 {
 			body = make([]byte, bodyLen)
-			if _, err := f.Read(body); err != nil {
+			if _, err := io.ReadFull(r, body); err != nil {
 				return "", false
 			}
 		} else if bodyLen > 0 {
-			if _, err := f.Seek(bodyLen, 1); err != nil {
+			if err := r.skip(bodyLen); err != nil {
 				return "", false
 			}
 		}
