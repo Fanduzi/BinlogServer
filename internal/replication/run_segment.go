@@ -40,6 +40,10 @@ type openSegment struct {
 	// does not rewind to that header position. A segment that already has
 	// events does not gain a second copy on the next start.
 	pendingFormat []byte
+	// In async mode, stage only the current transaction. Every commit still
+	// writes all of its bytes and fsyncs before publishing a checkpoint.
+	pendingBytes []byte
+	pendingEnd   binlog.Checkpoint
 	// unsaved is the flushed checkpoint not yet written to the store: the
 	// events after the last transaction boundary, or a commit held by the
 	// batch window. It is never ahead of the flushed bytes.
@@ -61,7 +65,8 @@ func (s *openSegment) openAt(name string, pos uint32) error {
 }
 
 // close is the run's deferred close of whatever file is still open.
-func (s *openSegment) close() {
+func (s *openSegment) close() error {
+	var flushErr error
 	// A commit the batch window held is written before the run lets go,
 	// on a context the run's cancel does not end. It is a flushed
 	// boundary, so it is never ahead of the file.
@@ -76,10 +81,52 @@ func (s *openSegment) close() {
 		cancel()
 	}
 	if s.file != nil {
+		flushErr = s.flushPendingBytes()
 		if err := s.file.Close(); err != nil {
 			logCloseFailed(s.path, err)
+			if flushErr == nil {
+				return err
+			}
 		}
 	}
+	return flushErr
+}
+
+// flushPendingBytes materializes the append cursor for a reconnect or close.
+// These bytes alone are never a committed checkpoint.
+func (s *openSegment) flushPendingBytes() error {
+	if len(s.pendingBytes) == 0 {
+		return nil
+	}
+	if err := s.r.fenceWrite(s.task, "append"); err != nil {
+		return err
+	}
+	raw := s.pendingBytes
+	s.pendingBytes = s.pendingBytes[:0] // A short/failed write must not be retried in place.
+	return s.writer.Append(raw, s.pendingEnd)
+}
+
+const txnWriteBufferSize = 64 << 10
+
+// appendAsync groups small events in a single transaction into one write.
+func (s *openSegment) appendAsync(raw []byte, next binlog.Checkpoint, commit bool) error {
+	if len(s.pendingBytes)+len(raw) > txnWriteBufferSize {
+		if err := s.flushPendingBytes(); err != nil {
+			return err
+		}
+	}
+	if len(raw) >= txnWriteBufferSize || (commit && len(s.pendingBytes) == 0) {
+		return s.writer.Append(raw, next)
+	}
+	if s.pendingBytes == nil {
+		s.pendingBytes = make([]byte, 0, txnWriteBufferSize)
+	}
+	s.pendingBytes = append(s.pendingBytes, raw...)
+	s.pendingEnd = next
+	if commit {
+		return s.flushPendingBytes()
+	}
+	return nil
 }
 
 // appendAndPersist appends and flushes raw. The checkpoint and the OPEN
@@ -96,7 +143,11 @@ func (s *openSegment) appendAndPersist(raw []byte, next binlog.Checkpoint, commi
 	if err := s.r.fenceWrite(s.task, "append"); err != nil {
 		return err
 	}
-	if err := s.writer.Append(raw, next); err != nil {
+	if s.task.Source.SemiSync {
+		if err := s.writer.Append(raw, next); err != nil {
+			return err
+		}
+	} else if err := s.appendAsync(raw, next, commit); err != nil {
 		return err
 	}
 	// 只有 writer flush 成功后才推进 checkpoint：
@@ -106,8 +157,8 @@ func (s *openSegment) appendAndPersist(raw []byte, next binlog.Checkpoint, commi
 			return err
 		}
 	}
-	// s.pos 是追加游标,不是持久化游标:进程内重连要在事务中途
-	// 续传,靠的就是文件里已写入的字节;落盘边界由 checkpoint 管。
+	// pos includes staged async events. The reconnect path materializes
+	// them before reusing this cursor; the checkpoint advances after sync.
 	s.pos = next.Pos
 	if !commit {
 		// Inside a transaction: keep the last saved checkpoint, which is
@@ -199,6 +250,9 @@ func (s *openSegment) seal(owner string) error {
 	if s.file == nil {
 		return nil
 	}
+	if err := s.flushPendingBytes(); err != nil {
+		return err
+	}
 	// The last commit held by the batch window was in the store before
 	// per-event writes stopped (#391); keep it there before sealing.
 	if err := s.flushCheckpoint(); err != nil {
@@ -226,6 +280,9 @@ func (s *openSegment) rotate(logPos uint32, raw []byte, nextFile string, nextPos
 	// 不属于源文件，留下后 DurableCursor 会丢掉整段的续传位点。
 	sealPos := s.pos
 	if artificial {
+		if err := s.flushPendingBytes(); err != nil {
+			return err
+		}
 		if err := s.flushCheckpoint(); err != nil {
 			return err
 		}

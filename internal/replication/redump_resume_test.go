@@ -1,6 +1,7 @@
 package replication
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"io"
@@ -207,12 +208,14 @@ func TestRun_StreamRegressionDoesNotRecordTheGTID(t *testing.T) {
 
 func TestRun_StoredGTIDIsSkipped(t *testing.T) {
 	dir := t.TempDir()
-	writes := 0
+	buf := &fakeSyncFile{}
+	stored, fresh := gtidAt(10, 50), gtidAt(11, 120)
+	stored.RawData, fresh.RawData = []byte("stored"), []byte("fresh")
 	syncer := &fakeSyncer{connID: 44, streamer: &fakeStreamer{results: []streamResult{
 		{event: artificialSourceRotate("mysql-bin.000001")},
-		{event: gtidAt(10, 50)},
+		{event: stored},
 		{event: xidAt(80)},
-		{event: gtidAt(11, 120)},
+		{event: fresh},
 		{event: xidAt(160)},
 		{err: context.Canceled},
 	}}}
@@ -221,9 +224,8 @@ func TestRun_StoredGTIDIsSkipped(t *testing.T) {
 		fetcher:   &fakeSourceMetaFetcher{serverUUID: "srv-uuid-1"},
 		newSyncer: func(goreplication.BinlogSyncerConfig) binlogSyncer { return syncer },
 		writerOpener: func(_ tasks.Task, fileName string, initialPos uint32) (io.Closer, *binlog.Writer, string, error) {
-			buf := &fakeSyncFile{}
 			w := binlog.NewWriter(buf, binlog.Checkpoint{File: fileName, Pos: initialPos})
-			return &countingCloser{writes: &writes, buf: buf}, w, filepath.Join(dir, "task-1", fileName), nil
+			return &fakeCloser{}, w, filepath.Join(dir, "task-1", fileName), nil
 		},
 		killDump: func(tasks.SourceConfig, uint32) error { return nil },
 	}
@@ -234,8 +236,8 @@ func TestRun_StoredGTIDIsSkipped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if writes != 2 {
-		t.Fatalf("writes %d, want only the new transaction", writes)
+	if got := string(bytes.Join(buf.writes, nil)); got != "freshxid" {
+		t.Fatalf("stored bytes %q, want only the new transaction", got)
 	}
 }
 
