@@ -20,7 +20,11 @@ func TestHeaderReaderResumesAfterLargeEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	t.Cleanup(func() {
+		if err := file.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	r := newHeaderReader(file, int64(10+len(body)))
 	if err := r.skip(6); err != nil {
 		t.Fatal(err)
