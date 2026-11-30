@@ -622,6 +622,12 @@ INDEX_ON_RE = re.compile(r"\bON\s+`?([A-Za-z0-9_$]+)", re.IGNORECASE)
 RENAME_TO_RE = re.compile(r"\bTO\s+`?([A-Za-z0-9_$]+)", re.IGNORECASE)
 MULTI_TABLE_RE = re.compile(r"\b(?:DROP|RENAME)\s+TABLE\s+(.*)$", re.IGNORECASE)
 IDENT_RE = re.compile(r"`?([A-Za-z0-9_$]+)")
+# DROP TABLE IF EXISTS a, b: the guard belongs to the statement, not to the
+# name, so it must come off before the first item is read as a table.
+IF_PREFIX_RE = re.compile(r"^(?:IF\s+(?:NOT\s+)?EXISTS\s+)+", re.IGNORECASE)
+# CREATE TABLE x LIKE template copies a table, so the template is a second
+# reference and an unqualified one resolves through the default schema.
+LIKE_RE = re.compile(r"\bLIKE\s+`?([A-Za-z0-9_$]+)", re.IGNORECASE)
 LITERAL_RE = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
 
 
@@ -650,11 +656,12 @@ def unqualified_table(line):
         # DROP TABLE a, b and RENAME TABLE a TO x, b TO y touch every item;
         # both pairs' effect depends on the default schema.
         for item in multi.group(1).split(","):
-            item = item.strip().rstrip(";")
+            item = IF_PREFIX_RE.sub("", item.strip().rstrip(";"))
             m = IDENT_RE.match(item)
             if m and _unqualified_at(item, m.end()):
                 return True
-    checks = [(TABLE_STMT_RE, True), (DML_STMT_RE, False), (INDEX_ON_RE, False)]
+    checks = [(TABLE_STMT_RE, True), (DML_STMT_RE, False), (INDEX_ON_RE, False),
+              (LIKE_RE, False)]
     for rx, is_rename in checks:
         for m in rx.finditer(line):
             if _unqualified_at(line, m.end()):

@@ -637,6 +637,22 @@ class CanonicalDigestTest(unittest.TestCase):
                     m.txn_digests(stmt("db1", sql))[UUID_A][9],
                     m.txn_digests(stmt("db2", sql))[UUID_A][9])
 
+    def test_if_exists_guard_and_like_template(self):
+        # DROP TABLE IF EXISTS a: the guard is not the table name, so a
+        # qualified drop must not depend on whether `use` was echoed. And
+        # CREATE TABLE x LIKE template copies a table, so an unqualified
+        # template resolves through the default schema.
+        m = self.module()
+        def dg(db, sql, use=True):
+            lines = [f"SET @@SESSION.GTID_NEXT= '{UUID_A}:9'/*!*/;", "BEGIN", "/*!*/;"]
+            if use:
+                lines.append(f"use `{db}`/*!*/;")
+            return m.txn_digests(lines + [sql, "COMMIT/*!*/;"])[UUID_A][9]
+        drop = "DROP TABLE IF EXISTS soak.ddl_0/*!*/;"
+        self.assertEqual(dg("soak", drop, use=True), dg("soak", drop, use=False))
+        like = "CREATE TABLE common_db.dst LIKE template/*!*/;"
+        self.assertNotEqual(dg("db1", like), dg("db2", like))
+
     def test_multi_table_ddl_and_string_literals(self):
         # DROP TABLE a, b and RENAME TABLE a TO x, b TO y touch every item, and
         # text inside COMMENT='...' is not a table reference. Scanning only the
