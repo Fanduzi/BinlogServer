@@ -600,6 +600,29 @@ class CanonicalDigestTest(unittest.TestCase):
                 b = m.txn_digests(payload(f"{prefix} B"))[UUID_A][9]
                 self.assertNotEqual(a, b)
 
+    def test_ddl_statement_is_payload_even_with_decoder_text(self):
+        # Two CREATE TABLE statements differing only in the column type, each
+        # carrying COMMENT='added by mysqlbinlog'. The unanchored decoder
+        # pattern dropped the whole statement, so they digested identically.
+        m = self.module()
+        def ddl(column):
+            return [f"SET @@SESSION.GTID_NEXT= '{UUID_A}:9'/*!*/;", "BEGIN", "/*!*/;",
+                    "use `soak`/*!*/;",
+                    f"CREATE TABLE `t` (id {column}) COMMENT='added by mysqlbinlog'/*!*/;",
+                    "COMMIT/*!*/;"]
+        self.assertNotEqual(m.txn_digests(ddl("INT"))[UUID_A][9],
+                            m.txn_digests(ddl("BIGINT"))[UUID_A][9])
+
+    def test_unqualified_ddl_carries_the_default_database(self):
+        # CREATE TABLE t means db1.t or db2.t depending on the session. With
+        # the `use` line dropped, both digested identically.
+        m = self.module()
+        def ddl(db):
+            return [f"SET @@SESSION.GTID_NEXT= '{UUID_A}:9'/*!*/;", "BEGIN", "/*!*/;",
+                    f"use `{db}`/*!*/;", "CREATE TABLE `t` (id INT)/*!*/;", "COMMIT/*!*/;"]
+        self.assertNotEqual(m.txn_digests(ddl("db1"))[UUID_A][9],
+                            m.txn_digests(ddl("db2"))[UUID_A][9])
+
     def test_payload_change_moves_digest(self):
         m = self.module()
         lines = self.stream(UUID_A, 9, "noise")

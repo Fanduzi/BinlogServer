@@ -596,8 +596,31 @@ CANON_RES = tuple(re.compile(p) for p in (
     # commit-ts and server-version markers
     r"^# End of log file",            # decoder trailer at physical EOF
     r"^DELIMITER",                    # client framing
-    r"added by mysqlbinlog",          # decoder-added framing (ROLLBACK etc.)
+    # Decoder-added framing only. Unanchored, this matched a DDL comment such
+    # as COMMENT='added by mysqlbinlog' and dropped the whole statement, so
+    # CREATE TABLE with id INT and with id BIGINT digested identically.
+    r"^(?:ROLLBACK|DELIMITER)[^;]*added by mysqlbinlog",
 ))
+
+USE_RE = re.compile(r"^use `([^`]+)`")
+# Unqualified table references need the session's default database to mean
+# anything: CREATE TABLE t under db1 and under db2 are different statements.
+TABLE_STMT_RE = re.compile(
+    r"\b(?:CREATE|ALTER|DROP|TRUNCATE)\s+TABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?`?([A-Za-z0-9_$]+)")
+DML_STMT_RE = re.compile(
+    r"\b(?:INSERT\s+INTO|REPLACE\s+INTO|UPDATE|DELETE\s+FROM)\s+`?([A-Za-z0-9_$]+)")
+
+
+def unqualified_table(line):
+    """True when the statement names a table without a schema qualifier."""
+    for rx in (TABLE_STMT_RE, DML_STMT_RE):
+        m = rx.search(line)
+        if m:
+            rest = line[m.end():]
+            if rest.startswith("`"):
+                rest = rest[1:]
+            return not rest.startswith(".")
+    return False
 
 
 def canonical_line(line):
@@ -617,6 +640,8 @@ def txn_digests(lines):
     out = defaultdict(dict)
     uuid = gno = None
     h = None
+    db = ""
+    db_marked = False
     for line in lines:
         m = GTID_NEXT_RE.search(line)
         if m:
@@ -624,10 +649,20 @@ def txn_digests(lines):
                 out[uuid][gno] = h.digest()[:16]
             uuid, gno = m.group(1).lower(), int(m.group(2))
             h = hashlib.sha256()
+            db_marked = False
+        use = USE_RE.match(line)
+        if use:
+            db = use.group(1)
         if h is None:
             continue
         keep = canonical_line(line)
         if keep is not None:
+            # Only statements that rely on the default schema carry it, so a
+            # mid-stream copy that echoes `use` where the origin does not
+            # still matches for fully qualified statements (a41).
+            if not db_marked and db and unqualified_table(keep):
+                h.update(f"DB:{db}".encode() + b"\x00")
+                db_marked = True
             h.update(keep.encode("utf-8", "replace") + b"\x00")
     if h is not None:
         out[uuid][gno] = h.digest()[:16]
