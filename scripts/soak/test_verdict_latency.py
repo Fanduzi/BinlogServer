@@ -101,6 +101,20 @@ class LatencyVerdictTest(unittest.TestCase):
         self.assertFalse(check["ok"])
         self.assertIn("incomplete lag samples", check["detail"])
 
+    def test_source_reading_survives_a_failed_checkpoint_read(self):
+        # t=10 records source 1-101 while the checkpoint read fails; every
+        # later read is 1-100, so 101 never arrives. Dropping the row with the
+        # failed read hid the transaction and this series passed.
+        rows = []
+        for i in range(40):
+            t = i * 10
+            src = f"{UUID}:1-101" if i == 1 else f"{UUID}:1-100"
+            ck = "?" if i == 1 else f"{UUID}:1-100"
+            rows.append(f"{t}\tsrc-a\t{src}\t{ck}")
+        check = self.verdict("\n".join(rows) + "\n", window="0\t400\n")["source_latency_bounded"]
+        self.assertFalse(check["ok"])
+        self.assertIn("not captured within 120s", check["detail"])
+
     def test_malformed_rows_fail(self):
         bad = self.series() + f"xx\tsrc-a\t{UUID}:1-9\t{UUID}:1-9\n"
         self.assertFalse(self.verdict(bad)["source_latency_bounded"]["ok"])

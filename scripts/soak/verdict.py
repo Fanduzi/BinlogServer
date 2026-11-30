@@ -1815,9 +1815,11 @@ def verify_disk_growth():
 def verify_source_latency():
     """Capture latency, measured independently of the product's delay_seconds:
     for every sampled source gtid_executed, the time until a later durable
-    checkpoint gtid_set covers it. Samples inside injection windows are
-    excluded; an uncovered tail sample only fails when its proven lower bound
-    already exceeds the limit."""
+    checkpoint gtid_set covers it. A source reading stands on its own even
+    when the checkpoint read at that instant failed, so a single failed read
+    cannot hide a transaction that waited past the bound. Samples inside
+    injection windows are excluded; an uncovered tail sample only fails when
+    its proven lower bound already exceeds the limit."""
     try:
         start, end = read_run_window()
     except (OSError, ValueError) as err:
@@ -1826,8 +1828,8 @@ def verify_source_latency():
     inj = [(int(r[3]), int(r[4]) + GRACE_SEC)
            for r in tsv(os.path.join(WORK, "injections.tsv"), 6)]
     fails = []
-    seen = set()
-    samples = []  # (ts, {uuid: max}, {uuid: max})
+    pairs = []    # both sides parsed: coverage evidence and checkpoint readings
+    sources = []  # every row with a source reading, even if the checkpoint read failed
     for row in tsv(os.path.join(WORK, "lag.tsv"), 4):
         try:
             t = int(row[0])
@@ -1836,20 +1838,28 @@ def verify_source_latency():
             continue
         if not start <= t < end:
             continue
-        if row[2] == "?" or row[3] == "?":
+        if row[2] == "?" and row[3] == "?":
             continue
-        src, ck = gtid_or_empty(row[2]), gtid_or_empty(row[3])
-        if not src or not ck:
+        src = gtid_or_empty(row[2]) if row[2] != "?" else {}
+        ck = gtid_or_empty(row[3]) if row[3] != "?" else {}
+        if (row[2] != "?" and not src) or (row[3] != "?" and not ck):
             fails.append("unparseable lag gtid sample")
             continue
-        samples.append((t, src, ck))
-    samples.sort()
+        # A failed checkpoint read must not erase a valid source reading: the
+        # source already proves a transaction was waiting, and any later
+        # checkpoint dates the moment it stopped waiting.
+        if src:
+            sources.append((t, src))
+        if src and ck:
+            pairs.append((t, src, ck))
+    pairs.sort()
+    sources.sort()
     # Coverage counts only rows where both sides parsed. Counting every
     # in-window timestamp first let one real reading plus thousands of "?"
     # rows pass the sampling gate.
     buckets = {(t - start) // RESOURCE_SAMPLE_INTERVAL_SEC
-               for t, _s, _c in samples}
-    times = [t for t, _s, _c in samples]
+               for t, _s, _c in pairs}
+    times = [t for t, _s, _c in pairs]
     minimum = max(RESOURCE_MIN_SAMPLES, math.ceil(
         (end - start) / RESOURCE_SAMPLE_INTERVAL_SEC * LAG_SAMPLE_COVERAGE))
     if (not times or len(buckets) < minimum
@@ -1857,15 +1867,13 @@ def verify_source_latency():
             or times[-1] < end - RESOURCE_EDGE_TOLERANCE_SEC):
         fails.append(f"incomplete lag samples ({len(buckets)}/{minimum})")
     latencies, censored, evaluated = [], 0, 0
-    for i, (t, smax, _ck) in enumerate(samples):
+    for t, smax in sources:
         if any(a <= t < b for a, b in inj):
             continue
         evaluated += 1
-        j = i
-        while j < len(samples) and not gtid_covers(samples[j][2], smax):
-            j += 1
-        if j < len(samples):
-            latencies.append(samples[j][0] - t)
+        later = next((tc for tc, _src, ck in pairs if tc >= t and gtid_covers(ck, smax)), None)
+        if later is not None:
+            latencies.append(later - t)
         elif end - t >= LATENCY_MAX_SEC:
             fails.append(f"t={t} not captured within {LATENCY_MAX_SEC}s")
         else:
