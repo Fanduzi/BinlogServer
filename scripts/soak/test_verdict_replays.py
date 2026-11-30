@@ -763,7 +763,7 @@ class SourceEventCompareTest(unittest.TestCase):
         m.archive_files = lambda: {n: sorted(fs) for n, fs in archive.items()}
         fake = {p: dm for fs in archive.values() for p, dm in fs.items()}
         fake.update(captured)
-        m.file_event_digests = lambda p: fake[p]
+        m.file_event_digests = lambda p, conflicts=None: fake[p]
         m.owner_stream = lambda p: (stream_of or {}).get(p, "src-a")
         ordered = [(p, None, None) for p in captured]
         m.verify_source_compare(ordered, explained or {})
@@ -784,6 +784,38 @@ class SourceEventCompareTest(unittest.TestCase):
         checks = {c["name"]: c for c in m.checks}
         self.assertFalse(checks["source_event_compare"]["ok"])
 
+    def test_intra_file_conflict_fails_the_formal_gate(self):
+        # The formal comparator must fail when one file carries the same GTID
+        # twice with different payloads, on either side, and must still pass
+        # when the repeated copies agree.
+        def stub(payload):
+            def read(path, conflicts=None):
+                if conflicts is not None and payload is not None:
+                    conflicts.append(payload)
+                return {UUID_A: {1: b"x" * 16}}
+            return read
+        for side in ("capture", "archive"):
+            with self.subTest(side=side), tempfile.TemporaryDirectory() as d:
+                m = load_verdict(d)
+                m.ARCHIVE_DIR = tempfile.mkdtemp()
+                m.archive_files = lambda: {"src-a": ["a/bin.1"]}
+                m.file_event_digests = stub(f"{UUID_A}:1") if side == "archive" else stub(None)
+                if side == "capture":
+                    m.file_event_digests = stub(f"{UUID_A}:1")
+                m.owner_stream = lambda path: "src-a"
+                m.verify_source_compare([("c/bin.1", None, None)], {})
+                checks = {c["name"]: c for c in m.checks}
+                self.assertFalse(checks["source_event_compare"]["ok"], checks["source_event_compare"]["detail"])
+                self.assertIn("divergent", checks["source_event_compare"]["detail"])
+        with tempfile.TemporaryDirectory() as d:
+            m = load_verdict(d)
+            m.ARCHIVE_DIR = tempfile.mkdtemp()
+            m.archive_files = lambda: {"src-a": ["a/bin.1"]}
+            m.file_event_digests = stub(None)
+            m.owner_stream = lambda path: "src-a"
+            m.verify_source_compare([("c/bin.1", None, None)], {})
+            self.assertTrue({c["name"]: c for c in m.checks}["source_event_compare"]["ok"])
+
     def test_row_value_text_matching_noise_is_a_mismatch(self):
         # End to end through the real digest and the real comparison: two
         # payloads that differ only inside a row value whose text matches a
@@ -799,7 +831,7 @@ class SourceEventCompareTest(unittest.TestCase):
                 m.archive_files = lambda: {"src-a": ["a/bin.1"]}
                 arch = m.txn_digests(payload(f"{prefix} A"))
                 cap = m.txn_digests(payload(f"{prefix} B"))
-                m.file_event_digests = lambda path: arch if path == "a/bin.1" else cap
+                m.file_event_digests = lambda path, conflicts=None: arch if path == "a/bin.1" else cap
                 m.owner_stream = lambda path: "src-a"
                 m.verify_source_compare([("c/bin.1", None, None)], {})
                 checks = {c["name"]: c for c in m.checks}
@@ -884,7 +916,7 @@ class SourceEventCompareTest(unittest.TestCase):
         m.ARCHIVE_DIR = tempfile.mkdtemp(); m.ARCHIVE_COVERAGE = 0.9
         m.archive_files = lambda: {"src-a": ["a/bin.1"]}
         fake = dict(arch["src-a"]) | dict(cap)
-        m.file_event_digests = lambda p: fake[p]
+        m.file_event_digests = lambda p, conflicts=None: fake[p]
         m.owner_stream = lambda p: "src-a"
         m.verify_source_compare([(p, None, None) for p in cap], {})
         checks = {c["name"]: c for c in m.checks}

@@ -749,13 +749,16 @@ def event_digest_args(path):
             "-v", "--base64-output=DECODE-ROWS", inner]
 
 
-def file_event_digests(path):
-    """txn_digests for one binlog file, decoded to row-image text."""
+def file_event_digests(path, conflicts=None):
+    """txn_digests for one binlog file, decoded to row-image text.
+
+    conflicts receives GTIDs this file carries more than once with different
+    payloads: the gate must not keep the last copy and call it consistent."""
     args = event_digest_args(path)
     try:
         with tempfile.TemporaryFile() as stderr:
             with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=stderr, text=True) as process:
-                out = txn_digests(process.stdout)
+                out = txn_digests(process.stdout, conflicts)
                 code = process.wait()
             if code:
                 stderr.seek(0)
@@ -772,12 +775,17 @@ def digest_file_set(paths):
     merged = defaultdict(dict)
     errors = []
     divergent = []
+    def digest_one(p):
+        found = []
+        out = file_event_digests(p, found)
+        return out, [f"{os.path.basename(p)}:{c}" for c in found]
     with concurrent.futures.ThreadPoolExecutor(max_workers=COMPARE_WORKERS) as pool:
-        futs = {pool.submit(file_event_digests, p): p for p in paths}
+        futs = {pool.submit(digest_one, p): p for p in paths}
         for fut in concurrent.futures.as_completed(futs):
             path = futs[fut]
             try:
-                per = fut.result()
+                per, intra = fut.result()
+                divergent += intra
             except ValueError as err:
                 errors.append(str(err))
                 continue
