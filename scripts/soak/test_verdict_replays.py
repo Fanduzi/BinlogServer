@@ -613,6 +613,26 @@ class CanonicalDigestTest(unittest.TestCase):
         self.assertNotEqual(m.txn_digests(ddl("INT"))[UUID_A][9],
                             m.txn_digests(ddl("BIGINT"))[UUID_A][9])
 
+    def test_decoder_automatic_tail_does_not_move_digest(self):
+        # mysqlbinlog ends a captured file with GTID_NEXT='AUTOMATIC' added by
+        # itself. The transaction is mid-file in the archive, so keeping the
+        # line made every file-tail transaction mismatch.
+        m = self.module()
+        clean = m.txn_digests(self.stream(UUID_A, 9, "n"))[UUID_A][9]
+        tail = "SET @@SESSION.GTID_NEXT= 'AUTOMATIC' /* added by mysqlbinlog */ /*!*/;"
+        self.assertEqual(clean, m.txn_digests(self.stream(UUID_A, 9, "n", tail))[UUID_A][9])
+
+    def test_lowercase_ddl_and_rename_carry_the_default_database(self):
+        m = self.module()
+        def stmt(db, sql):
+            return [f"SET @@SESSION.GTID_NEXT= '{UUID_A}:9'/*!*/;", "BEGIN", "/*!*/;",
+                    f"use `{db}`/*!*/;", sql, "COMMIT/*!*/;"]
+        for sql in ("create table t (id INT)/*!*/;", "RENAME TABLE t TO t2/*!*/;"):
+            with self.subTest(sql=sql):
+                self.assertNotEqual(
+                    m.txn_digests(stmt("db1", sql))[UUID_A][9],
+                    m.txn_digests(stmt("db2", sql))[UUID_A][9])
+
     def test_unqualified_ddl_carries_the_default_database(self):
         # CREATE TABLE t means db1.t or db2.t depending on the session. With
         # the `use` line dropped, both digested identically.

@@ -600,15 +600,22 @@ CANON_RES = tuple(re.compile(p) for p in (
     # as COMMENT='added by mysqlbinlog' and dropped the whole statement, so
     # CREATE TABLE with id INT and with id BIGINT digested identically.
     r"^(?:ROLLBACK|DELIMITER)[^;]*added by mysqlbinlog",
+    # mysqlbinlog closes a captured file with 'SET @@SESSION.GTID_NEXT=
+    # 'AUTOMATIC' /* added by mysqlbinlog */'. The same transaction sits
+    # mid-file in the source archive, so keeping this line made every
+    # file-tail transaction mismatch.
+    r"^SET @@SESSION\.GTID_NEXT= 'AUTOMATIC'",
 ))
 
 USE_RE = re.compile(r"^use `([^`]+)`")
 # Unqualified table references need the session's default database to mean
 # anything: CREATE TABLE t under db1 and under db2 are different statements.
 TABLE_STMT_RE = re.compile(
-    r"\b(?:CREATE|ALTER|DROP|TRUNCATE)\s+TABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?`?([A-Za-z0-9_$]+)")
+    r"\b(?:CREATE|ALTER|DROP|TRUNCATE|RENAME)\s+TABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?"
+    r"`?([A-Za-z0-9_$]+)", re.IGNORECASE)
 DML_STMT_RE = re.compile(
-    r"\b(?:INSERT\s+INTO|REPLACE\s+INTO|UPDATE|DELETE\s+FROM)\s+`?([A-Za-z0-9_$]+)")
+    r"\b(?:INSERT\s+INTO|REPLACE\s+INTO|UPDATE|DELETE\s+FROM)\s+`?([A-Za-z0-9_$]+)",
+    re.IGNORECASE)
 
 
 def unqualified_table(line):
