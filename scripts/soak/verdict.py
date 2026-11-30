@@ -581,7 +581,9 @@ GTID_NEXT_RE = re.compile(r"GTID_NEXT=\s*'([0-9a-fA-F-]+):(\d+)'")
 CANON_RES = tuple(re.compile(p) for p in (
     r"^# at \d+",                     # byte-offset comments
     r"^#[0-9]{6} \d",                 # '#YYMMDD h:m:s server id … end_log_pos'
-    r"^#.*\bserver id\b",             # residual server-id mentions
+    r"^#(?!##).*\bserver id\b",       # residual server-id HEADER comments only:
+    # row images print as '###   @2=...' and may contain that text as data,
+    # so excluding ### keeps payload bytes in the digest.
     r"^#.*commit_timestamp",          # original/immediate commit stamps
     r"^Xid\b",                        # per-server xid counter
     r"^use `",                        # db-context echo; mysqlbinlog emits it by
@@ -1961,6 +1963,11 @@ def verify_acceptance_scope():
             plan_points = len([line for line in fh.read().splitlines() if line.strip()])
     except OSError:
         pass
+    # H1 certifies fidelity against the pre-purge archive, so it must verify
+    # transaction content, not merely count transactions whose archive copy
+    # happened to be missing. The default floor is 0 (report only) for smoke.
+    if ARCHIVE_COVERAGE < 1.0:
+        gaps.append(f"archive coverage floor {ARCHIVE_COVERAGE:.2f} below 1.0")
     if REPLAY_POINTS and (not plan_points or REPLAY_POINTS < plan_points):
         gaps.append(f"replay samples {REPLAY_POINTS} of {plan_points or 'unknown'} planned points")
     check("h1_policy", not gaps, "; ".join(gaps) or

@@ -244,12 +244,37 @@ class InjectionVerdictTest(unittest.TestCase):
         # though 10 clears the configured floor.
         plan = "".join(f"s{i}\n" for i in range(1, 11)) + "latest\nfinal\n"
         cases = (({"SOAK_REPLAY_POINTS": "10"}, False),
-                 ({"SOAK_REPLAY_POINTS": "12"}, True),
-                 ({}, True))
+                 ({"SOAK_REPLAY_POINTS": "12", "SOAK_ARCHIVE_COVERAGE": "1"}, True),
+                 ({"SOAK_ARCHIVE_COVERAGE": "1"}, True))
         for env, want in cases:
             with self.subTest(env=env), tempfile.TemporaryDirectory() as directory:
                 Path(directory, "snapshot-plan.tsv").write_text(plan)
-                for key in ("SOAK_LATENCY_MAX_SEC", "SOAK_REPLAY_POINTS", "SOAK_MIN_SNAPSHOTS"):
+                for key in ("SOAK_LATENCY_MAX_SEC", "SOAK_REPLAY_POINTS",
+                            "SOAK_MIN_SNAPSHOTS", "SOAK_ARCHIVE_COVERAGE"):
+                    os.environ.pop(key, None)
+                spec = importlib.util.spec_from_file_location(
+                    "soak_verdict", Path(__file__).with_name("verdict.py"))
+                module = importlib.util.module_from_spec(spec)
+                with patch.object(sys, "argv", ["verdict.py", directory]), \
+                        patch.dict(os.environ, env):
+                    spec.loader.exec_module(module)
+                module.checks.clear()
+                module.verify_acceptance_scope()
+                checks = {c["name"]: c for c in module.checks}
+                self.assertEqual(checks["h1_policy"]["ok"], want, checks["h1_policy"]["detail"])
+
+    def test_h1_policy_requires_full_archive_coverage(self):
+        # Coverage 0 means "report only": an archive that verifies no
+        # transaction could green an H1 run. The frozen short run set
+        # SOAK_ARCHIVE_COVERAGE=1 explicitly, so the floor must be enforced.
+        plan = "".join(f"s{i}\n" for i in range(1, 11)) + "latest\nfinal\n"
+        cases = (({}, False), ({"SOAK_ARCHIVE_COVERAGE": "0.5"}, False),
+                 ({"SOAK_ARCHIVE_COVERAGE": "1"}, True))
+        for env, want in cases:
+            with self.subTest(env=env), tempfile.TemporaryDirectory() as directory:
+                Path(directory, "snapshot-plan.tsv").write_text(plan)
+                for key in ("SOAK_LATENCY_MAX_SEC", "SOAK_REPLAY_POINTS",
+                            "SOAK_MIN_SNAPSHOTS", "SOAK_ARCHIVE_COVERAGE"):
                     os.environ.pop(key, None)
                 spec = importlib.util.spec_from_file_location(
                     "soak_verdict", Path(__file__).with_name("verdict.py"))
@@ -265,12 +290,14 @@ class InjectionVerdictTest(unittest.TestCase):
     def test_h1_policy_rejects_relaxed_latency_and_sampled_replays(self):
         # The 120s SLO is the gate. A verdict that greens 300s or a 3-of-10
         # replay sample would certify a run the SLO fails.
-        cases = (({}, True), ({"SOAK_LATENCY_MAX_SEC": "121"}, False),
-                 ({"SOAK_LATENCY_MAX_SEC": "300"}, False),
-                 ({"SOAK_REPLAY_POINTS": "3"}, False))
+        cases = (({"SOAK_ARCHIVE_COVERAGE": "1"}, True),
+                 ({"SOAK_LATENCY_MAX_SEC": "121", "SOAK_ARCHIVE_COVERAGE": "1"}, False),
+                 ({"SOAK_LATENCY_MAX_SEC": "300", "SOAK_ARCHIVE_COVERAGE": "1"}, False),
+                 ({"SOAK_REPLAY_POINTS": "3", "SOAK_ARCHIVE_COVERAGE": "1"}, False))
         for env, want in cases:
             with self.subTest(env=env), tempfile.TemporaryDirectory() as directory:
-                for key in ("SOAK_LATENCY_MAX_SEC", "SOAK_REPLAY_POINTS", "SOAK_MIN_SNAPSHOTS"):
+                for key in ("SOAK_LATENCY_MAX_SEC", "SOAK_REPLAY_POINTS",
+                            "SOAK_MIN_SNAPSHOTS", "SOAK_ARCHIVE_COVERAGE"):
                     os.environ.pop(key, None)
                 spec = importlib.util.spec_from_file_location(
                     "soak_verdict", Path(__file__).with_name("verdict.py")

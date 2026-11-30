@@ -572,6 +572,19 @@ class CanonicalDigestTest(unittest.TestCase):
         dirty = m.txn_digests(self.stream(UUID_A, 9, "n", tail))[UUID_A][9]
         self.assertEqual(clean, dirty)
 
+    def test_row_image_value_containing_server_id_moves_digest(self):
+        # mysqlbinlog prints row images as '###   @2=...'. A payload whose
+        # text contains "server id" was matched by the header-comment filter
+        # and dropped, so two different values digested identically.
+        m = self.module()
+        def payload(value):
+            return [f"SET @@SESSION.GTID_NEXT= '{UUID_A}:9'/*!*/;", "BEGIN", "/*!*/;",
+                    "### UPDATE `soak`.`t`", "### WHERE", "###   @1=5",
+                    f"###   @2='{value}'", "COMMIT/*!*/;"]
+        a = m.txn_digests(payload("server id A"))[UUID_A][9]
+        b = m.txn_digests(payload("server id B"))[UUID_A][9]
+        self.assertNotEqual(a, b)
+
     def test_payload_change_moves_digest(self):
         m = self.module()
         lines = self.stream(UUID_A, 9, "noise")
