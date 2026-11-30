@@ -1,6 +1,7 @@
 package assurance
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -1604,8 +1605,11 @@ func readSegment(ctx context.Context, r io.Reader, size int64, parse bool, budge
 	var err error
 	if parse {
 		w := io.MultiWriter(h, rd.span)
-		rd.contents, rd.parseErr = binlog.ReadSealedSegmentContents(io.TeeReader(br, w))
-		_, err = io.Copy(w, br)
+		// Batch the parser's small event reads. The underlying reader still
+		// charges each byte, including read-ahead, against the shared budget.
+		stream := bufio.NewReaderSize(br, int(min(size, maxBurst)))
+		rd.contents, rd.parseErr = binlog.ReadSealedSegmentContents(io.TeeReader(stream, w))
+		_, err = io.Copy(w, stream)
 	} else {
 		_, err = io.Copy(h, br)
 	}

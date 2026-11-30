@@ -114,8 +114,9 @@ func DurableCursor(path string) (pos uint32, end int64, size int64, ok bool) {
 	if size < 4 {
 		return 0, 0, size, false
 	}
+	r := newHeaderReader(f, size)
 	magic := make([]byte, 4)
-	if _, err := io.ReadFull(f, magic); err != nil || string(magic) != string(durableMagic) {
+	if _, err := io.ReadFull(r, magic); err != nil || string(magic) != string(durableMagic) {
 		return 0, 0, size, false
 	}
 	offset := int64(4)
@@ -124,7 +125,7 @@ func DurableCursor(path string) (pos uint32, end int64, size int64, ok bool) {
 	var lastEnd int64
 	found := false
 	for offset+int64(goreplication.EventHeaderSize) <= size {
-		if _, err := io.ReadFull(f, hdr); err != nil {
+		if _, err := io.ReadFull(r, hdr); err != nil {
 			break
 		}
 		eventSize := int64(binary.LittleEndian.Uint32(hdr[9:13]))
@@ -132,7 +133,7 @@ func DurableCursor(path string) (pos uint32, end int64, size int64, ok bool) {
 		if eventSize < int64(goreplication.EventHeaderSize) || offset+eventSize > size {
 			break
 		}
-		if _, err := f.Seek(eventSize-int64(goreplication.EventHeaderSize), io.SeekCurrent); err != nil {
+		if err := r.skip(eventSize - int64(goreplication.EventHeaderSize)); err != nil {
 			break
 		}
 		offset += eventSize
@@ -170,8 +171,9 @@ func EventSpan(path string) (start, end uint32, ok bool) {
 	if size < 4 {
 		return 0, 0, false
 	}
+	r := newHeaderReader(f, size)
 	magic := make([]byte, 4)
-	if _, err := io.ReadFull(f, magic); err != nil || string(magic) != string(durableMagic) {
+	if _, err := io.ReadFull(r, magic); err != nil || string(magic) != string(durableMagic) {
 		return 0, 0, false
 	}
 	offset := int64(4)
@@ -179,7 +181,7 @@ func EventSpan(path string) (start, end uint32, ok bool) {
 	var chainStart, chainEnd uint32
 	found := false
 	for offset+int64(goreplication.EventHeaderSize) <= size {
-		if _, err := io.ReadFull(f, hdr); err != nil {
+		if _, err := io.ReadFull(r, hdr); err != nil {
 			break
 		}
 		eventSize := int64(binary.LittleEndian.Uint32(hdr[9:13]))
@@ -187,7 +189,7 @@ func EventSpan(path string) (start, end uint32, ok bool) {
 		if eventSize < int64(goreplication.EventHeaderSize) || offset+eventSize > size {
 			break
 		}
-		if _, err := f.Seek(eventSize-int64(goreplication.EventHeaderSize), io.SeekCurrent); err != nil {
+		if err := r.skip(eventSize - int64(goreplication.EventHeaderSize)); err != nil {
 			break
 		}
 		offset += eventSize
