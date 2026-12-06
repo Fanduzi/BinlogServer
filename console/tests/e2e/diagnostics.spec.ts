@@ -232,11 +232,47 @@ test('surfaces META_UNREACHABLE cluster banner even when /api/cluster/overview r
   await expect(banner).toContainText('node-a')
 })
 
-test('retries task drawer findings after auth restoration when only findings endpoint returned 401', async ({
+test('does not fetch _cluster findings when a fast overview 500 races ahead of a slower dashboard 401', async ({
+  page,
+}) => {
+  const clusterFindingCalls: string[] = []
+  page.on('request', (req) => {
+    const p = new URL(req.url()).pathname
+    if (p.endsWith('/findings')) clusterFindingCalls.push(p)
+  })
+  await registerMockRoutes(page, { scenario: 'anomaly' })
+  await page.route('**/api/cluster/overview*', async (route) => {
+    await route.fulfill({
+      status: 500,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'overview failed' }),
+    })
+  })
+  await page.route('**/api/dashboard*', async (route) => {
+    await new Promise((r) => setTimeout(r, 120))
+    await route.fulfill({
+      status: 401,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'unauthorized' }),
+    })
+  })
+
+  await page.goto('/#/overview')
+  await expect(page.getByTestId('settings-dialog')).toBeVisible()
+  await page.waitForTimeout(250)
+  expect(clusterFindingCalls).toEqual([])
+})
+
+test('retries task drawer findings after auth restoration even if token is saved while /runs is still pending', async ({
   page,
 }) => {
   const session = createMockSession({ scenario: 'anomaly' })
   let findingsAuthorized = false
+  let runsCount = 0
+  let releaseFirstRuns: (() => void) | null = null
+  const firstRunsGate = new Promise<void>((resolve) => {
+    releaseFirstRuns = resolve
+  })
   await registerMockRoutes(page, { scenario: 'anomaly' })
   await page.route('**/api/dashboard*', async (route) => {
     const url = new URL(route.request().url())
@@ -266,6 +302,11 @@ test('retries task drawer findings after auth restoration when only findings end
       body: JSON.stringify(body),
     })
   })
+  await page.route('**/api/tasks/202/runs*', async (route) => {
+    runsCount += 1
+    if (runsCount === 1) await firstRunsGate
+    await route.fulfill({ status: 200, contentType: 'application/json', body: '[]' })
+  })
   await page.route('**/api/tasks/202/findings*', async (route) => {
     if (!findingsAuthorized) {
       return route.fulfill({
@@ -292,13 +333,13 @@ test('retries task drawer findings after auth restoration when only findings end
   })
 
   await page.goto('/#/tasks/202')
-  // Auth dialog opens due to findings 401 while drawer still renders fallback.
+  // Save token immediately while the initial /runs request is STILL pending.
   await expect(page.getByTestId('settings-dialog')).toBeVisible()
-  await expect(page.getByTestId('task-findings')).toBeVisible()
-
   findingsAuthorized = true
   await page.getByTestId('settings-token-input').fill('fresh-token')
   await page.getByTestId('settings-dialog').getByRole('button', { name: '保存' }).click()
+  releaseFirstRuns?.()
+
   await expect(page.getByTestId('settings-dialog')).toHaveCount(0)
   await expect(page.getByTestId('task-findings')).toContainText('备份完整性校验失败')
   await expect(page.getByTestId('task-findings')).toContainText('mysql-bin.000014')

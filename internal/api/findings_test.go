@@ -129,9 +129,51 @@ func TestClusterFindingsEndpointSurvivesTaskFloodAndStoreOutage(t *testing.T) {
 		Severity: tasks.FindingCritical,
 		Detail:   "meta ping timed out",
 	})
+	outageSched.Report(tasks.Finding{
+		TaskID:   "task-a",
+		Kind:     tasks.FindingUploadUnverified,
+		Subject:  "mysql-bin.000001",
+		Severity: tasks.FindingWarning,
+	})
 	outageHandler := NewServer(outageSched)
 	outageGot := getFindings(t, outageHandler, "/api/tasks/_cluster/findings?limit=200")
 	if len(outageGot) != 1 || outageGot[0].Kind != tasks.FindingMetaUnreachable {
 		t.Fatalf("outage _cluster findings got %+v, want META_UNREACHABLE", outageGot)
 	}
+	// Ordinary task history (?all=1) must still fail with 500 on store outage even if local findings exist.
+	for _, path := range []string{"/api/tasks/task-a/findings?all=1", "/api/tasks/task-a/findings", "/api/tasks/_cluster/findings?all=1"} {
+		rec := httptest.NewRecorder()
+		outageHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("%s during store outage: got %d, want 500", path, rec.Code)
+		}
+	}
+
+	// A hung/blocking metadata store still serves in-memory _cluster findings within healthReadBudget.
+	block := make(chan struct{})
+	defer close(block)
+	hungSched := tasks.NewScheduler(tasks.WithFindingStore(blockingFindingStore{unblock: block}))
+	hungSched.Report(tasks.Finding{
+		TaskID:   tasks.ClusterFindingTask,
+		Kind:     tasks.FindingMetaUnreachable,
+		Subject:  "node-hung",
+		Severity: tasks.FindingCritical,
+	})
+	hungHandler := NewServer(hungSched)
+	hungGot := getFindings(t, hungHandler, "/api/tasks/_cluster/findings?limit=200")
+	if len(hungGot) != 1 || hungGot[0].Kind != tasks.FindingMetaUnreachable {
+		t.Fatalf("hung-store _cluster findings got %+v, want META_UNREACHABLE", hungGot)
+	}
+}
+
+type blockingFindingStore struct{ unblock <-chan struct{} }
+
+func (b blockingFindingStore) UpsertFinding(context.Context, tasks.Finding) error { return nil }
+func (b blockingFindingStore) ListFindings(context.Context, string, bool, int) ([]tasks.Finding, error) {
+	<-b.unblock
+	return nil, errors.New("unblocked")
+}
+func (b blockingFindingStore) ListOpenFindings(context.Context, int) ([]tasks.Finding, error) {
+	<-b.unblock
+	return nil, errors.New("unblocked")
 }

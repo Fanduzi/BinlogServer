@@ -578,7 +578,7 @@ func (s *Scheduler) ListFindings(ctx context.Context, taskID string, includeReso
 	var stored []Finding
 	var err error
 	if store != nil {
-		stored, err = store.ListFindings(ctx, taskID, includeResolved, limit)
+		stored, err = boundedStoreListFindings(ctx, store, taskID, includeResolved, limit)
 		if errors.Is(err, ErrFindingStoreAbsent) {
 			stored, err = nil, nil
 		}
@@ -785,31 +785,31 @@ func (s *Scheduler) OpenFindingCounts(ctx context.Context) (map[string]int, erro
 		openKeys[key] = struct{}{}
 	}
 	b.mu.Unlock()
+	if e := s.healthEval.Load(); e != nil && e.separateLegacyStore() {
+		return s.standaloneOpenFindingCounts(ctx, store, openKeys, e)
+	}
+	if store == nil {
+		return out, nil
+	}
+	var stored map[string]int
 	var err error
-	if store != nil {
-		var stored map[string]int
-		if counter, ok := store.(FindingCounter); ok {
-			stored, err = counter.CountOpenFindings(ctx)
-		} else {
-			var open []Finding
-			open, err = store.ListOpenFindings(ctx, 0)
-			stored = make(map[string]int, len(open))
-			for _, f := range open {
-				stored[f.TaskID]++
-			}
-		}
-		if errors.Is(err, ErrFindingStoreAbsent) {
-			err = nil
-		} else {
-			for task, n := range stored {
-				if n > out[task] {
-					out[task] = n
-				}
-			}
+	if counter, ok := store.(FindingCounter); ok {
+		stored, err = counter.CountOpenFindings(ctx)
+	} else {
+		var open []Finding
+		open, err = store.ListOpenFindings(ctx, 0)
+		stored = make(map[string]int, len(open))
+		for _, f := range open {
+			stored[f.TaskID]++
 		}
 	}
-	if merr := s.addManagedFindingCounts(ctx, openKeys, out); merr != nil && err == nil {
-		err = merr
+	if errors.Is(err, ErrFindingStoreAbsent) {
+		return out, nil
+	}
+	for task, n := range stored {
+		if n > out[task] {
+			out[task] = n
+		}
 	}
 	return out, err
 }

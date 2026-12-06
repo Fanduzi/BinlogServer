@@ -160,12 +160,31 @@ export function ObservationProvider({ children }: { children: ReactNode }) {
       const token = latest.begin()
       setLoading(true)
       try {
-        const [d, o, w] = await Promise.all([
+        // Settle all three so a fast 500 on one endpoint cannot outrun a slower 401 on another.
+        const [dRes, oRes, wRes] = await Promise.allSettled([
           getDashboard(composeDashboardParams(queryRef.current)),
           getClusterOverview(),
           listWorkers(),
         ])
         if (!latest.isLatest(token)) return false
+        const rejected = [dRes, oRes, wRes].filter(
+          (r): r is PromiseRejectedResult => r.status === 'rejected',
+        )
+        if (rejected.length > 0) {
+          const unauth = rejected.some((r) => isUnauthorized(r.reason)) || isAuthDialogPending()
+          const primaryErr =
+            rejected.find((r) => isUnauthorized(r.reason))?.reason ?? rejected[0].reason
+          setInitialized(true)
+          setAuthRequired(unauth)
+          if (!unauth) setSyncAttempt((n) => n + 1)
+          setLastSyncFailed(true)
+          setLastError(inlineErrorText(primaryErr))
+          if (!options?.silent) notifyError(primaryErr)
+          return false
+        }
+        const d = (dRes as PromiseFulfilledResult<Dashboard>).value
+        const o = (oRes as PromiseFulfilledResult<ClusterOverview>).value
+        const w = (wRes as PromiseFulfilledResult<Worker[]>).value
         setDashboard(applyDashboard(dashboardRef.current, d))
         if (o) setOverview((prev) => ({ ...prev, ...o }))
         setWorkers(Array.isArray(w) ? w : [])
@@ -177,17 +196,6 @@ export function ObservationProvider({ children }: { children: ReactNode }) {
         setLastSyncFailed(false)
         setLastError('')
         return true
-      } catch (err) {
-        if (latest.isLatest(token)) {
-          const unauth = isUnauthorized(err) || isAuthDialogPending()
-          setInitialized(true)
-          setAuthRequired(unauth)
-          if (!unauth) setSyncAttempt((n) => n + 1)
-          setLastSyncFailed(true)
-          setLastError(inlineErrorText(err))
-          if (!options?.silent) notifyError(err)
-        }
-        return false
       } finally {
         if (latest.isLatest(token)) setLoading(false)
       }

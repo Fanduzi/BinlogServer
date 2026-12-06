@@ -205,6 +205,23 @@ func (s *FileStore) ListOpenFindingsForTask(ctx context.Context, taskID string) 
 	return out, nil
 }
 
+// ListAllOpenFindings returns every open finding across all tasks with one file read.
+func (s *FileStore) ListAllOpenFindings(_ context.Context) ([]health.Finding, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, err := s.load()
+	if err != nil {
+		return nil, err
+	}
+	var out []health.Finding
+	for _, f := range st.Findings {
+		if f.ResolvedAt == nil {
+			out = append(out, f.Finding)
+		}
+	}
+	return out, nil
+}
+
 // ListHealth implements Store.
 func (s *FileStore) ListHealth(ctx context.Context) ([]health.TaskHealth, error) {
 	s.mu.Lock()

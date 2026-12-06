@@ -70,10 +70,19 @@ export function useTaskDetail(taskId: string) {
         getRecoveryWindow(id),
       ])
       const hasOpenFindings = Number(task?.open_findings || 0) > 0
+      const trackPartialUnauth = <T>(p: Promise<T>): Promise<T> =>
+        p.catch((err) => {
+          if (isUnauthorized(err) && latest.isLatest(token)) {
+            partialNeedsAuthRef.current = true
+          }
+          throw err
+        })
       const [leaseResult, runsResult, findingsResult] = await Promise.allSettled([
-        getTaskLease(id),
-        listTaskRuns(id, RUN_HISTORY_LIMIT),
-        hasOpenFindings ? listTaskFindings(id, 200) : Promise.resolve([] as Finding[]),
+        trackPartialUnauth(getTaskLease(id)),
+        trackPartialUnauth(listTaskRuns(id, RUN_HISTORY_LIMIT)),
+        hasOpenFindings
+          ? trackPartialUnauth(listTaskFindings(id, 200))
+          : Promise.resolve([] as Finding[]),
       ])
       const lease = leaseResult.status === 'fulfilled' ? leaseResult.value : null
       const runs = runsResult.status === 'fulfilled' ? runsResult.value : []
