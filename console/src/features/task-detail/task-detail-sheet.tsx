@@ -136,8 +136,14 @@ export function TaskDetailSheet({ taskId, onClose }: { taskId: string; onClose: 
   const [settling, setSettling] = useState(false)
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null)
   const task = detail?.task ?? null
-  const activeTaskIdRef = useRef(taskId)
+  const activeTaskIdRef = useRef<string | null>(taskId)
   activeTaskIdRef.current = taskId
+  useEffect(() => {
+    activeTaskIdRef.current = taskId
+    return () => {
+      activeTaskIdRef.current = null
+    }
+  }, [taskId])
   const reloadRef = useRef(reload)
   reloadRef.current = reload
   const currentTaskRef = useRef(task)
@@ -338,7 +344,7 @@ export function TaskDetailSheet({ taskId, onClose }: { taskId: string; onClose: 
     })
   }
 
-  const canStart = canStartTask(task?.state, task)
+  const canStart = canStartTask(task?.state)
   const canStop = canStopTask(task?.state)
   const busy = pendingAction !== null
 

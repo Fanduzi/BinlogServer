@@ -5,8 +5,10 @@ import type { AnyRecord } from '@/lib/api'
 import { tKnown, type TFunction } from '@/lib/i18n'
 
 // Matches internal/ownership/step.go (Start) and internal/tasks/scheduler_lifecycle.go (Stop).
+// STOPPING stays startable because ownerless control-plane nodes allow restarting a STOPPING task
+// (and the server cleanly returns 409 when single-process or pending_delete rejects it).
 // Unknown states remain enabled so forward-compatible server states never lock out operators.
-const NON_STARTABLE_STATES = new Set(['RUNNING', 'STARTING', 'STOPPING', 'REBUILDING_FILE'])
+const NON_STARTABLE_STATES = new Set(['RUNNING', 'STARTING', 'REBUILDING_FILE'])
 const NON_STOPPABLE_STATES = new Set([
   'CREATED',
   'STOPPED',
@@ -15,15 +17,8 @@ const NON_STOPPABLE_STATES = new Set([
   'REBUILDING_FILE',
 ])
 
-export function canStartTask(
-  state?: string,
-  task?: { owner_worker_id?: string; pending_delete?: boolean } | null,
-): boolean {
+export function canStartTask(state?: string): boolean {
   if (!state) return true
-  if (state === 'STOPPING') {
-    if (!task) return false
-    return !task.owner_worker_id && !task.pending_delete
-  }
   return !NON_STARTABLE_STATES.has(state)
 }
 

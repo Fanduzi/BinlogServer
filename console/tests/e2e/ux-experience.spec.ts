@@ -230,3 +230,40 @@ test('delayed Stop on one task does not overwrite another task drawer navigated 
   await expect(page.getByTestId('task-drawer')).toContainText('task-delayed')
   await expect(page.getByTestId('task-drawer')).not.toContainText('task-abnormal')
 })
+
+test('delayed Delete from alerts drawer does not close a tasks drawer navigated to while pending', async ({
+  page,
+}) => {
+  let releaseDelete!: () => void
+  const deleteGate = new Promise<void>((resolve) => {
+    releaseDelete = resolve
+  })
+
+  await registerMockRoutes(page, { scenario: 'anomaly' })
+  await page.route('**/api/tasks/201', async (route) => {
+    if (route.request().method() === 'DELETE') {
+      await deleteGate
+      await route.fulfill({ status: 204, body: '' })
+      return
+    }
+    await route.fallback()
+  })
+
+  await page.goto('/#/alerts/201')
+  await expect(page.getByTestId('task-drawer')).toContainText('task-abnormal')
+  await page.getByTestId('task-action-delete').click()
+  await page.getByTestId('task-delete-confirm').click()
+
+  // Navigate to a different route's drawer (/tasks/202), unmounting the /alerts/201 drawer.
+  await page.evaluate(() => {
+    window.location.hash = '#/tasks/202'
+  })
+  await expect(page).toHaveURL(/#\/tasks\/202$/)
+  await expect(page.getByTestId('task-drawer')).toContainText('task-delayed')
+
+  // Releasing the delayed DELETE must NOT invoke the unmounted /alerts drawer's onClose().
+  releaseDelete()
+  await page.waitForTimeout(300)
+  await expect(page).toHaveURL(/#\/tasks\/202$/)
+  await expect(page.getByTestId('task-drawer')).toContainText('task-delayed')
+})
