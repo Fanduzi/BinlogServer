@@ -906,7 +906,7 @@ function DetailBody({
         {showFailedDiagnosis && (
           <Alert
             variant='destructive'
-            className='motion-surface-in mt-3'
+            className='motion-surface-in border-destructive/40 bg-destructive/5 mt-3'
             data-testid='task-failed-reason'
           >
             <CircleAlert />
@@ -914,14 +914,17 @@ function DetailBody({
               <span>
                 {t('diagnostics.failedTitle', { reason: failedReasonLabel(t, failedReason) })}
               </span>
-              <code className='bg-destructive/15 rounded px-1.5 py-0.5 font-mono text-[11px] font-normal'>
+              <code className='bg-background text-foreground border-border/80 rounded border px-1.5 py-0.5 font-mono text-[11px] font-normal'>
                 {failedReason}
               </code>
             </AlertTitle>
-            <AlertDescription className='space-y-1.5'>
+            <AlertDescription className='text-foreground space-y-2'>
               {failedHint && <p>{failedHint}</p>}
               {task.last_error && (
-                <p className='font-mono text-xs break-all opacity-90' data-testid='task-last-error'>
+                <p
+                  className='bg-background/90 text-foreground border-border/70 rounded border px-2 py-1.5 font-mono text-xs break-all'
+                  data-testid='task-last-error'
+                >
                   {task.last_error}
                 </p>
               )}

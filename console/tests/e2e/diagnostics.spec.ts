@@ -171,7 +171,7 @@ test('surfaces cluster-level open findings on Overview and Workers and hides ban
     },
   ]
 
-  await page.route('**/api/findings*', async (route) => {
+  await page.route('**/api/tasks/_cluster/findings*', async (route) => {
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -193,4 +193,113 @@ test('surfaces cluster-level open findings on Overview and Workers and hides ban
   clusterFindings = []
   await page.getByRole('button', { name: '刷新' }).click()
   await expect(page.getByTestId('cluster-findings-banner')).toHaveCount(0)
+})
+
+test('surfaces META_UNREACHABLE cluster banner even when /api/cluster/overview returns 500 during metadata outage', async ({
+  page,
+}) => {
+  await registerMockRoutes(page, { scenario: 'anomaly' })
+  await page.route('**/api/cluster/overview*', async (route) => {
+    await route.fulfill({
+      status: 500,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'metadata database unreachable' }),
+    })
+  })
+  await page.route('**/api/tasks/_cluster/findings*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify([
+        {
+          task_id: '_cluster',
+          kind: 'META_UNREACHABLE',
+          subject: 'node-a',
+          severity: 'CRITICAL',
+          detail: 'meta ping timed out for 45s',
+          first_seen: '2026-12-06T09:00:00Z',
+          last_seen: '2026-12-06T09:01:00Z',
+          count: 2,
+        },
+      ]),
+    })
+  })
+
+  await page.goto('/#/overview')
+  const banner = page.getByTestId('cluster-findings-banner')
+  await expect(banner).toBeVisible()
+  await expect(banner).toContainText('元数据库不可达')
+  await expect(banner).toContainText('node-a')
+})
+
+test('retries task drawer findings after auth restoration when only findings endpoint returned 401', async ({
+  page,
+}) => {
+  const session = createMockSession({ scenario: 'anomaly' })
+  let findingsAuthorized = false
+  await registerMockRoutes(page, { scenario: 'anomaly' })
+  await page.route('**/api/dashboard*', async (route) => {
+    const url = new URL(route.request().url())
+    const res = session.request({ method: 'GET', path: '/api/dashboard', query: url.searchParams })
+    const body = structuredClone(res.body)
+    const row = body.tasks?.find(
+      (r: { task?: { id?: string | number } }) => String(r.task?.id) === '202',
+    )
+    if (row) {
+      row.open_findings = 1
+      row.task.open_findings = 1
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(body),
+    })
+  })
+  await page.route('**/api/tasks/202', async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback()
+    const res = session.request({ method: 'GET', path: '/api/tasks/202' })
+    const body = structuredClone(res.body)
+    body.open_findings = 1
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(body),
+    })
+  })
+  await page.route('**/api/tasks/202/findings*', async (route) => {
+    if (!findingsAuthorized) {
+      return route.fulfill({
+        status: 401,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'unauthorized' }),
+      })
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify([
+        {
+          task_id: '202',
+          kind: 'VERIFY_FAILED',
+          subject: 'mysql-bin.000014',
+          severity: 'CRITICAL',
+          detail: 'checksum mismatch after readback',
+          last_seen: '2026-12-06T09:15:00Z',
+          count: 1,
+        },
+      ]),
+    })
+  })
+
+  await page.goto('/#/tasks/202')
+  // Auth dialog opens due to findings 401 while drawer still renders fallback.
+  await expect(page.getByTestId('settings-dialog')).toBeVisible()
+  await expect(page.getByTestId('task-findings')).toBeVisible()
+
+  findingsAuthorized = true
+  await page.getByTestId('settings-token-input').fill('fresh-token')
+  await page.getByTestId('settings-dialog').getByRole('button', { name: '保存' }).click()
+  await expect(page.getByTestId('settings-dialog')).toHaveCount(0)
+  await expect(page.getByTestId('task-findings')).toContainText('备份完整性校验失败')
+  await expect(page.getByTestId('task-findings')).toContainText('mysql-bin.000014')
 })

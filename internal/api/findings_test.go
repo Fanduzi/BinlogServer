@@ -1,7 +1,10 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -76,5 +79,59 @@ func TestFindingsAPIAndMetrics(t *testing.T) {
 	handler.ServeHTTP(resp, req)
 	if resp.Code != http.StatusBadRequest {
 		t.Fatalf("limit=0 got %d", resp.Code)
+	}
+}
+
+type failingFindingStore struct{}
+
+func (failingFindingStore) UpsertFinding(context.Context, tasks.Finding) error {
+	return errors.New("meta db down")
+}
+func (failingFindingStore) ListFindings(context.Context, string, bool, int) ([]tasks.Finding, error) {
+	return nil, errors.New("meta db down")
+}
+func (failingFindingStore) ListOpenFindings(context.Context, int) ([]tasks.Finding, error) {
+	return nil, errors.New("meta db down")
+}
+
+func TestClusterFindingsEndpointSurvivesTaskFloodAndStoreOutage(t *testing.T) {
+	scheduler := tasks.NewScheduler()
+	handler := NewServer(scheduler)
+
+	// Report a cluster finding first, then 220 newer task findings that would crowd
+	// it out of a global GET /api/findings?limit=200 query.
+	scheduler.Report(tasks.Finding{
+		TaskID:   tasks.ClusterFindingTask,
+		Kind:     tasks.FindingMixedVersion,
+		Subject:  "worker-old",
+		Severity: tasks.FindingCritical,
+		Detail:   "protocol 10 < 11",
+	})
+	for i := 0; i < 220; i++ {
+		scheduler.Report(tasks.Finding{
+			TaskID:   fmt.Sprintf("task-%d", i),
+			Kind:     tasks.FindingUploadUnverified,
+			Subject:  "mysql-bin.000001",
+			Severity: tasks.FindingWarning,
+		})
+	}
+	got := getFindings(t, handler, "/api/tasks/_cluster/findings?limit=200")
+	if len(got) != 1 || got[0].Kind != tasks.FindingMixedVersion {
+		t.Fatalf("_cluster findings got %+v, want MIXED_VERSION not crowded out by task findings", got)
+	}
+
+	// During a store outage, GET /api/tasks/_cluster/findings still serves in-memory cluster findings.
+	outageSched := tasks.NewScheduler(tasks.WithFindingStore(failingFindingStore{}))
+	outageSched.Report(tasks.Finding{
+		TaskID:   tasks.ClusterFindingTask,
+		Kind:     tasks.FindingMetaUnreachable,
+		Subject:  "node-a",
+		Severity: tasks.FindingCritical,
+		Detail:   "meta ping timed out",
+	})
+	outageHandler := NewServer(outageSched)
+	outageGot := getFindings(t, outageHandler, "/api/tasks/_cluster/findings?limit=200")
+	if len(outageGot) != 1 || outageGot[0].Kind != tasks.FindingMetaUnreachable {
+		t.Fatalf("outage _cluster findings got %+v, want META_UNREACHABLE", outageGot)
 	}
 }

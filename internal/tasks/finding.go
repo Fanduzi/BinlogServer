@@ -576,21 +576,22 @@ func (s *Scheduler) ListFindings(ctx context.Context, taskID string, includeReso
 	}
 	b.mu.Unlock()
 	var stored []Finding
+	var err error
 	if store != nil {
-		var err error
 		stored, err = store.ListFindings(ctx, taskID, includeResolved, limit)
 		if errors.Is(err, ErrFindingStoreAbsent) {
 			stored, err = nil, nil
 		}
-		if err != nil {
-			return nil, err
+	}
+	var merr error
+	local, merr = s.appendManagedFindings(ctx, taskID, local)
+	if merr != nil {
+		if err == nil {
+			err = merr
+		} else {
+			err = fmt.Errorf("%w; %v", err, merr)
 		}
 	}
-	managed, err := s.healthEval.Load().openManagedFindings(ctx, taskID)
-	if err != nil {
-		return nil, fmt.Errorf("managed findings of task %s unreadable: %w", taskID, err)
-	}
-	local = append(local, managed...)
 	if taskID == ClusterFindingTask {
 		if f, ok := s.persistFailureFinding(); ok {
 			local = append(local, f)
@@ -602,7 +603,7 @@ func (s *Scheduler) ListFindings(ctx context.Context, taskID string, includeReso
 			local = append(local, f)
 		}
 	}
-	return mergeFindings(stored, local, limit), nil
+	return mergeFindings(stored, local, limit), err
 }
 
 // OpenFindings returns open findings for every task (store plus this process).
@@ -778,32 +779,37 @@ func (s *Scheduler) OpenFindingCounts(ctx context.Context) (map[string]int, erro
 	b.mu.Lock()
 	store := b.store
 	out := make(map[string]int)
+	openKeys := make(map[findingKey]struct{}, len(b.open))
 	for key := range b.open {
 		out[key.task]++
+		openKeys[key] = struct{}{}
 	}
 	b.mu.Unlock()
-	if store == nil {
-		return out, nil
-	}
-	var stored map[string]int
 	var err error
-	if counter, ok := store.(FindingCounter); ok {
-		stored, err = counter.CountOpenFindings(ctx)
-	} else {
-		var open []Finding
-		open, err = store.ListOpenFindings(ctx, 0)
-		stored = make(map[string]int, len(open))
-		for _, f := range open {
-			stored[f.TaskID]++
+	if store != nil {
+		var stored map[string]int
+		if counter, ok := store.(FindingCounter); ok {
+			stored, err = counter.CountOpenFindings(ctx)
+		} else {
+			var open []Finding
+			open, err = store.ListOpenFindings(ctx, 0)
+			stored = make(map[string]int, len(open))
+			for _, f := range open {
+				stored[f.TaskID]++
+			}
+		}
+		if errors.Is(err, ErrFindingStoreAbsent) {
+			err = nil
+		} else {
+			for task, n := range stored {
+				if n > out[task] {
+					out[task] = n
+				}
+			}
 		}
 	}
-	if errors.Is(err, ErrFindingStoreAbsent) {
-		return out, nil
-	}
-	for task, n := range stored {
-		if n > out[task] {
-			out[task] = n
-		}
+	if merr := s.addManagedFindingCounts(ctx, openKeys, out); merr != nil && err == nil {
+		err = merr
 	}
 	return out, err
 }
