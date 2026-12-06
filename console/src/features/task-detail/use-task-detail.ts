@@ -48,6 +48,9 @@ export function useTaskDetail(taskId: string) {
   const [loading, setLoading] = useState(true)
   // A 401 shows only the auth dialog; the drawer loads again once a token is saved.
   const [needsAuth, setNeedsAuth] = useState(false)
+  // Secondary requests (lease/runs/findings) are allowed to fail without blocking the drawer,
+  // but if one failed with 401 we still retry once auth is restored.
+  const partialNeedsAuthRef = useRef(false)
 
   // A reload for an older task (or an older reload) must not overwrite a newer one.
   const latest = useRef(createLatest()).current
@@ -78,7 +81,11 @@ export function useTaskDetail(taskId: string) {
         findingsResult.status === 'fulfilled' && Array.isArray(findingsResult.value)
           ? findingsResult.value.filter((f) => !f.resolved_at)
           : []
+      const partialUnauth = [leaseResult, runsResult, findingsResult].some(
+        (r) => r.status === 'rejected' && isUnauthorized(r.reason),
+      )
       if (!latest.isLatest(token)) return
+      partialNeedsAuthRef.current = partialUnauth
       setDetail({
         task,
         replication,
@@ -96,6 +103,7 @@ export function useTaskDetail(taskId: string) {
     } catch (err) {
       if (!latest.isLatest(token)) return
       const fallback = tRef.current('msg.unknownError')
+      partialNeedsAuthRef.current = false
       setNeedsAuth(isUnauthorized(err))
       setError(inlineErrorText(err, fallback))
       notifyError(err, fallback)
@@ -107,12 +115,13 @@ export function useTaskDetail(taskId: string) {
   useEffect(() => {
     setDetail(null)
     setError('')
+    partialNeedsAuthRef.current = false
     void load()
     return () => latest.cancel()
   }, [load, latest])
 
   useOnAuthRestored(() => {
-    if (needsAuth) void load()
+    if (needsAuth || partialNeedsAuthRef.current) void load()
   })
 
   const setFiles = useCallback((files: AnyRecord[]) => {

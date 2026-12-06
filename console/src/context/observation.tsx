@@ -19,13 +19,14 @@ import {
 import {
   getClusterOverview,
   getDashboard,
+  isAuthDialogPending,
   listWorkers,
   type ClusterOverview,
   type Dashboard,
   type DashboardParams,
   type Worker,
 } from '@/lib/api'
-import { inlineErrorText } from '@/lib/errors'
+import { inlineErrorText, isUnauthorized } from '@/lib/errors'
 import { createLatest } from '@/lib/latest'
 import { toTimeMs } from '@/lib/time'
 import { notifyError } from '@/lib/notify'
@@ -106,6 +107,8 @@ interface ObservationValue {
   loading: boolean
   initialized: boolean
   hasLoadedOnce: boolean
+  authRequired: boolean
+  syncAttempt: number
   lastUpdatedAt: number
   lastSyncFailed: boolean
   lastError: string
@@ -133,6 +136,8 @@ export function ObservationProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(false)
   const [initialized, setInitialized] = useState(false)
   const [hasLoadedOnce, setHasLoadedOnce] = useState(false)
+  const [authRequired, setAuthRequired] = useState(false)
+  const [syncAttempt, setSyncAttempt] = useState(0)
   const [lastUpdatedAt, setLastUpdatedAt] = useState(0)
   const [lastSyncFailed, setLastSyncFailed] = useState(false)
   const [lastError, setLastError] = useState('')
@@ -166,13 +171,18 @@ export function ObservationProvider({ children }: { children: ReactNode }) {
         setWorkers(Array.isArray(w) ? w : [])
         setInitialized(true)
         setHasLoadedOnce(true)
+        setAuthRequired(false)
+        setSyncAttempt((n) => n + 1)
         setLastUpdatedAt(Date.now())
         setLastSyncFailed(false)
         setLastError('')
         return true
       } catch (err) {
         if (latest.isLatest(token)) {
+          const unauth = isUnauthorized(err) || isAuthDialogPending()
           setInitialized(true)
+          setAuthRequired(unauth)
+          if (!unauth) setSyncAttempt((n) => n + 1)
           setLastSyncFailed(true)
           setLastError(inlineErrorText(err))
           if (!options?.silent) notifyError(err)
@@ -215,6 +225,8 @@ export function ObservationProvider({ children }: { children: ReactNode }) {
         loading,
         initialized,
         hasLoadedOnce,
+        authRequired,
+        syncAttempt,
         lastUpdatedAt,
         lastSyncFailed,
         lastError,

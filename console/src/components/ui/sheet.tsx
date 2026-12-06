@@ -187,11 +187,27 @@ function SheetContent({
         {canResize && isDesktop && (
           <div
             role="separator"
+            tabIndex={0}
             aria-orientation="vertical"
             aria-label={resizeLabel}
+            aria-valuemin={MIN_SHEET_WIDTH}
+            aria-valuemax={clampSheetWidth(9999)}
+            aria-valuenow={sheetWidth}
             data-testid="sheet-resize-handle"
             title={resizeLabel}
-            className="group/resize absolute inset-y-0 left-0 z-30 flex w-2 cursor-col-resize touch-none items-center justify-center transition-colors duration-micro ease-out-apple hover:bg-primary/15 active:bg-primary/25"
+            className="group/resize absolute inset-y-0 left-0 z-30 flex w-2 cursor-col-resize touch-none items-center justify-center transition-colors duration-micro ease-out-apple hover:bg-primary/15 focus-visible:bg-primary/20 active:bg-primary/25"
+            onKeyDown={(e) => {
+              const step = e.shiftKey ? 80 : 32
+              let next: number | null = null
+              if (e.key === "ArrowLeft") next = clampSheetWidth(sheetWidth + step)
+              else if (e.key === "ArrowRight") next = clampSheetWidth(sheetWidth - step)
+              else if (e.key === "Home") next = clampSheetWidth(DEFAULT_SHEET_WIDTH)
+              if (next != null) {
+                e.preventDefault()
+                setSheetWidth(next)
+                persistSheetWidth(storageKey, next)
+              }
+            }}
             onPointerDown={(e) => {
               if (!contentRef.current) return
               dragging.current = true

@@ -154,3 +154,47 @@ func (s *Scheduler) replayRefusedEvents() {
 		}
 	}
 }
+
+// appendManagedFindings merges standalone evaluator findings for taskID into
+// local, skipping the missing-schema case already reported on _cluster.
+func (s *Scheduler) appendManagedFindings(ctx context.Context, taskID string, local []Finding) ([]Finding, error) {
+	e := s.healthEval.Load()
+	if e == nil {
+		return local, nil
+	}
+	managed, err := e.openManagedFindings(ctx, taskID)
+	if err != nil {
+		if taskID == ClusterFindingTask && e.cfg.Cluster && errors.Is(err, healthstore.ErrSchemaAbsent) {
+			return local, nil
+		}
+		return local, fmt.Errorf("managed findings of task %s unreadable: %w", taskID, err)
+	}
+	return append(local, managed...), nil
+}
+
+// addManagedFindingCounts adds open findings from a separate standalone health
+// store so task.open_findings counts match ListFindings.
+func (s *Scheduler) addManagedFindingCounts(ctx context.Context, openKeys map[findingKey]struct{}, out map[string]int) error {
+	e := s.healthEval.Load()
+	if e == nil || !e.separateLegacyStore() {
+		return nil
+	}
+	var firstErr error
+	for _, t := range s.ListTasks() {
+		managed, err := e.openManagedFindings(ctx, t.ID)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		for _, f := range managed {
+			key := findingKey{f.TaskID, f.Kind, f.Subject}
+			if _, dup := openKeys[key]; !dup {
+				openKeys[key] = struct{}{}
+				out[f.TaskID]++
+			}
+		}
+	}
+	return firstErr
+}

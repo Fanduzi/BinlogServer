@@ -56,7 +56,11 @@ test('interrupting drawer mid-entry reverses smoothly without snapping to fully-
   // to its fully-open resting edge (~520px).
   const sample = await page.evaluate(
     () =>
-      new Promise<{ atEsc: number; restingX: number; frames: number[] }>((resolve) => {
+      new Promise<{
+        atEsc: number
+        restingX: number
+        frames: Array<{ state: string | null; x: number }>
+      }>((resolve) => {
         const row = document.querySelector<HTMLElement>('[data-testid="task-row-201"]')
         row?.click()
         let tries = 0
@@ -65,14 +69,17 @@ test('interrupting drawer mid-entry reverses smoothly without snapping to fully-
           if (el) {
             const rect = el.getBoundingClientRect()
             const restingX = window.innerWidth - rect.width
-            if ((rect.x > restingX + 180 && rect.x < window.innerWidth - 120) || ++tries > 40) {
+            if ((rect.x > restingX + 180 && rect.x < window.innerWidth - 300) || ++tries > 40) {
               const atEsc = rect.x
               document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-              const frames: number[] = []
+              const frames: Array<{ state: string | null; x: number }> = []
               const capture = () => {
                 const cur = document.querySelector('[data-testid="task-drawer"]')
-                frames.push(cur ? cur.getBoundingClientRect().x : window.innerWidth)
-                if (frames.length < 8) {
+                frames.push({
+                  state: cur ? cur.getAttribute('data-state') : null,
+                  x: cur ? cur.getBoundingClientRect().x : window.innerWidth,
+                })
+                if (frames.length < 10) {
                   requestAnimationFrame(capture)
                 } else {
                   resolve({ atEsc, restingX, frames })
@@ -90,12 +97,18 @@ test('interrupting drawer mid-entry reverses smoothly without snapping to fully-
         requestAnimationFrame(waitMidSlide)
       }),
   )
-  // Drawer was genuinely mid-slide and reversed back toward the right edge without snapping to restingX.
+  // Drawer was genuinely mid-slide, neither snapped to restingX nor snapped shut at 0s,
+  // and reversed back toward the right edge.
   expect(sample.atEsc).toBeGreaterThan(sample.restingX + 140)
   expect(sample.atEsc).toBeLessThan(1360)
-  const deepestX = Math.min(...sample.frames)
+  const xs = sample.frames.map((f) => f.x)
+  const deepestX = Math.min(...xs)
   expect(deepestX).toBeGreaterThan(sample.restingX + 80)
-  expect(sample.frames[sample.frames.length - 1]).toBeGreaterThan(sample.atEsc)
+  const closedMidFrames = sample.frames.filter(
+    (f) => f.state === 'closed' && f.x > sample.restingX + 80 && f.x < 1420,
+  )
+  expect(closedMidFrames.length).toBeGreaterThan(0)
+  expect(xs[xs.length - 1]).toBeGreaterThan(sample.atEsc)
   await expect(page).toHaveURL(/#\/tasks$/)
   await expect(drawer).toHaveCount(0)
 })
@@ -172,41 +185,51 @@ test('rapid interruptible Command Palette toggles never snap backdrop or leave s
   await page.goto('/#/tasks')
   await expect(page.getByTestId('task-row-201')).toBeVisible()
 
-  // Interrupting Command Palette mid-entry must reverse overlay opacity rather than flashing to 1.
+  // Interrupting Command Palette mid-entry must reverse overlay opacity without flashing to 1 or snapping shut at 0s.
   const overlaySample = await page.evaluate(
     () =>
-      new Promise<{ atEsc: number; frames: number[] }>((resolve) => {
-        window.dispatchEvent(
-          new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }),
-        )
-        let tries = 0
-        const waitMidEntry = () => {
-          const ov = document.querySelector('[data-slot="dialog-overlay"]')
-          const op = ov ? parseFloat(getComputedStyle(ov).opacity) : 0
-          if ((op > 0.05 && op < 0.92) || ++tries > 30) {
-            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-            const frames: number[] = []
-            const capture = () => {
-              const ov2 = document.querySelector('[data-slot="dialog-overlay"]')
-              frames.push(ov2 ? parseFloat(getComputedStyle(ov2).opacity) : 0)
-              if (frames.length < 6) {
-                requestAnimationFrame(capture)
-              } else {
-                resolve({ atEsc: op, frames })
+      new Promise<{ atEsc: number; frames: Array<{ state: string | null; op: number }> }>(
+        (resolve) => {
+          window.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }),
+          )
+          let tries = 0
+          const waitMidEntry = () => {
+            const ov = document.querySelector('[data-slot="dialog-overlay"]')
+            const op = ov ? parseFloat(getComputedStyle(ov).opacity) : 0
+            if ((op > 0.05 && op < 0.92) || ++tries > 30) {
+              document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+              const frames: Array<{ state: string | null; op: number }> = []
+              const capture = () => {
+                const ov2 = document.querySelector('[data-slot="dialog-overlay"]')
+                frames.push({
+                  state: ov2 ? ov2.getAttribute('data-state') : null,
+                  op: ov2 ? parseFloat(getComputedStyle(ov2).opacity) : 0,
+                })
+                if (frames.length < 8) {
+                  requestAnimationFrame(capture)
+                } else {
+                  resolve({ atEsc: op, frames })
+                }
               }
+              requestAnimationFrame(capture)
+              return
             }
-            requestAnimationFrame(capture)
-            return
+            requestAnimationFrame(waitMidEntry)
           }
           requestAnimationFrame(waitMidEntry)
-        }
-        requestAnimationFrame(waitMidEntry)
-      }),
+        },
+      ),
   )
   expect(overlaySample.atEsc).toBeGreaterThan(0.05)
   expect(overlaySample.atEsc).toBeLessThan(0.95)
-  expect(Math.max(...overlaySample.frames)).toBeLessThan(0.99)
-  expect(overlaySample.frames[overlaySample.frames.length - 1]).toBeLessThan(overlaySample.atEsc)
+  const ops = overlaySample.frames.map((f) => f.op)
+  expect(Math.max(...ops)).toBeLessThan(0.99)
+  const closedMidOverlays = overlaySample.frames.filter(
+    (f) => f.state === 'closed' && f.op > 0.02 && f.op < 0.98,
+  )
+  expect(closedMidOverlays.length).toBeGreaterThan(0)
+  expect(ops[ops.length - 1]).toBeLessThan(overlaySample.atEsc)
   await expect(page.getByTestId('command-palette')).toHaveCount(0)
 
   // Triggering a real light->dark theme change from Command Palette must keep its exit fade

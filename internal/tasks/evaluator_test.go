@@ -87,6 +87,13 @@ func TestEvaluator_MovedCopyClosesWithinOneSweep(t *testing.T) {
 	if len(api) != 1 || api[0].Kind != FindingSegmentOverlap {
 		t.Fatalf("/findings shows %+v, want the evaluator's one SEGMENT_OVERLAP", api)
 	}
+	counts, err := s.OpenFindingCounts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts[task.ID] != 1 {
+		t.Fatalf("OpenFindingCounts[%s]=%d, want 1 matching ListFindings", task.ID, counts[task.ID])
+	}
 	if err := os.Remove(filepath.Join(dir, "mysql-bin.000002.sealed.e3")); err != nil {
 		t.Fatal(err)
 	}
@@ -105,6 +112,9 @@ func TestEvaluator_MovedCopyClosesWithinOneSweep(t *testing.T) {
 	}
 	if api, _ := s.ListFindings(ctx, task.ID, false, 50); len(api) != 0 {
 		t.Fatalf("/findings still shows %+v", api)
+	}
+	if counts, err := s.OpenFindingCounts(ctx); err != nil || counts[task.ID] != 0 {
+		t.Fatalf("OpenFindingCounts[%s]=%d err=%v, want 0 after close", task.ID, counts[task.ID], err)
 	}
 	hs, _ := store.ListHealth(ctx)
 	if len(hs) != 1 || hs[0].Status != health.StatusHealthy {

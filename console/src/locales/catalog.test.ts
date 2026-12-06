@@ -36,10 +36,51 @@ const sources = {
   ),
 }
 
+function goMatches(relPath: string, re: RegExp) {
+  const src = readFileSync(join(__dirname, '../../..', relPath), 'utf8')
+  return [...src.matchAll(re)].map((m) => m[1])
+}
+
+const backendFindingKinds = [
+  ...new Set([
+    ...goMatches('internal/tasks/finding.go', /\bFinding\w+\s+FindingKind\s*=\s*"([A-Z0-9_]+)"/g),
+    ...goMatches('internal/health/types.go', /\b\w+\s+Kind\s*=\s*"([A-Z0-9_]+)"/g),
+    ...goMatches('internal/ownership/state.go', /\bFinding\w+\s*=\s*"([A-Z0-9_]+)"/g),
+  ]),
+].sort()
+
+const backendFailedReasons = [
+  ...new Set(goMatches('internal/ownership/state.go', /\bReason\w+\s*=\s*"([A-Z0-9_]+)"/g)),
+].sort()
+
+const backendSeverities = [
+  ...new Set([
+    ...goMatches('internal/tasks/finding.go', /\bFinding\w+\s+FindingSeverity\s*=\s*"([A-Z]+)"/g),
+    ...goMatches('internal/health/types.go', /\b\w+\s+Severity\s*=\s*"([A-Z]+)"/g),
+  ]),
+].sort()
+
 describe.each(['en', 'zh-CN'] as const)('%s catalog', (locale) => {
   const t = makeT(locale)
   it.each(Object.entries(sources))('has every key the %s console uses', (_, used) => {
     expect(used.length).toBeGreaterThan(20)
     expect(used.filter((k) => t(k) === k)).toEqual([])
+  })
+  it('covers every backend FindingKind, FailedReason, and FindingSeverity', () => {
+    expect(backendFindingKinds.length).toBeGreaterThanOrEqual(40)
+    expect(backendFailedReasons.length).toBeGreaterThanOrEqual(7)
+    expect(backendSeverities).toEqual(['CRITICAL', 'INFO', 'WARNING'])
+    expect(backendFindingKinds.filter((k) => t(`findingKind.${k}`) === `findingKind.${k}`)).toEqual(
+      [],
+    )
+    expect(
+      backendFailedReasons.filter((k) => t(`failedReason.${k}`) === `failedReason.${k}`),
+    ).toEqual([])
+    expect(
+      backendFailedReasons.filter((k) => t(`failedReasonHint.${k}`) === `failedReasonHint.${k}`),
+    ).toEqual([])
+    expect(
+      backendSeverities.filter((k) => t(`findingSeverity.${k}`) === `findingSeverity.${k}`),
+    ).toEqual([])
   })
 })
