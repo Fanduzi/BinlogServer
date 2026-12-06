@@ -93,5 +93,8 @@ describe('detail-format', () => {
     expect(canStopTask('LEASE_DEGRADED')).toBe(true)
     expect(canStartTask('REBUILDING_FILE')).toBe(false)
     expect(canStopTask('REBUILDING_FILE')).toBe(false)
+    expect(canStartTask('STOPPING', { owner_worker_id: 'w1' })).toBe(false)
+    expect(canStartTask('STOPPING', { owner_worker_id: '' })).toBe(true)
+    expect(canStartTask('STOPPING', { owner_worker_id: '', pending_delete: true })).toBe(false)
   })
 })

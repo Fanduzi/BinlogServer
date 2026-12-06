@@ -74,7 +74,7 @@ describe('time and byte formatters', () => {
   })
 
   it('formatFreshness transitions cleanly from just now to seconds to minutes', () => {
-    const now = 1_000_000
+    const now = Date.UTC(2026, 9, 13, 12, 0, 0)
     expect(formatFreshness(t, 0, now)).toBe('--')
     expect(formatFreshness(t, now - 2_000, now)).toBe(t('freshness.justNow'))
     expect(formatFreshness(t, now - 18_000, now)).toBe(t('freshness.secondsAgo', { n: 18 }))

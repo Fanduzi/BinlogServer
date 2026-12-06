@@ -15,8 +15,15 @@ const NON_STOPPABLE_STATES = new Set([
   'REBUILDING_FILE',
 ])
 
-export function canStartTask(state?: string): boolean {
+export function canStartTask(
+  state?: string,
+  task?: { owner_worker_id?: string; pending_delete?: boolean } | null,
+): boolean {
   if (!state) return true
+  if (state === 'STOPPING') {
+    if (!task) return false
+    return !task.owner_worker_id && !task.pending_delete
+  }
   return !NON_STARTABLE_STATES.has(state)
 }
 

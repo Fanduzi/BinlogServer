@@ -136,6 +136,10 @@ export function TaskDetailSheet({ taskId, onClose }: { taskId: string; onClose: 
   const [settling, setSettling] = useState(false)
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null)
   const task = detail?.task ?? null
+  const activeTaskIdRef = useRef(taskId)
+  activeTaskIdRef.current = taskId
+  const reloadRef = useRef(reload)
+  reloadRef.current = reload
   const currentTaskRef = useRef(task)
   currentTaskRef.current = task
 
@@ -155,14 +159,17 @@ export function TaskDetailSheet({ taskId, onClose }: { taskId: string; onClose: 
     return () => settleGate.cancel()
   }, [taskId, settleGate])
 
-  async function settle() {
+  async function settle(targetId: string | number) {
+    const idStr = String(targetId)
+    if (activeTaskIdRef.current !== idStr) return
     const run = settleGate.begin()
-    const current = () => settleGate.isLatest(run)
+    const current = () => settleGate.isLatest(run) && activeTaskIdRef.current === idStr
     setSettling(true)
     try {
-      await reload()
+      await reloadRef.current()
+      if (!current()) return
       const outcome = await pollUntil({
-        fetch: () => getTask(taskId),
+        fetch: () => getTask(idStr),
         done: (tData: AnyRecord) => !TRANSITIONAL_STATES.has(String(tData?.state || '')),
         intervalMs: SETTLE_POLL_MS,
         maxPolls: SETTLE_MAX_POLLS,
@@ -172,9 +179,10 @@ export function TaskDetailSheet({ taskId, onClose }: { taskId: string; onClose: 
       // settled, exhausted or failed: one final refresh so the drawer never stays on STARTING/STOPPING.
       if (outcome === 'cancelled' || !current()) return
       await refresh()
-      await reload()
+      if (!current()) return
+      await reloadRef.current()
     } finally {
-      if (current()) setSettling(false)
+      if (settleGate.isLatest(run)) setSettling(false)
     }
   }
 
@@ -192,7 +200,7 @@ export function TaskDetailSheet({ taskId, onClose }: { taskId: string; onClose: 
       return
     }
     setAction(null)
-    if (String(id) === String(taskId)) await settle()
+    if (activeTaskIdRef.current === String(id)) await settle(id)
   }
 
   function onStartClick() {
@@ -240,19 +248,20 @@ export function TaskDetailSheet({ taskId, onClose }: { taskId: string; onClose: 
       return
     }
     setAction(null)
-    await settle()
+    if (activeTaskIdRef.current === String(id)) await settle(id)
   }
 
   async function onDelete() {
     if (!task || pendingActionRef.current) return
+    const id = task.id
     setAction('delete')
     settleGate.cancel()
     try {
-      await deleteTask(task.id)
+      await deleteTask(id)
       setConfirmDelete(false)
-      toast.success(t('msg.taskDeleted', { id: task.id }))
+      toast.success(t('msg.taskDeleted', { id }))
       await refresh()
-      onClose()
+      if (activeTaskIdRef.current === String(id)) onClose()
     } catch (err) {
       notifyError(err)
     } finally {
@@ -262,10 +271,12 @@ export function TaskDetailSheet({ taskId, onClose }: { taskId: string; onClose: 
 
   async function onRetryUpload() {
     if (!task || pendingActionRef.current) return
+    const id = task.id
     setAction('retry-upload')
     try {
-      await retryUpload(task.id, 100)
-      setFiles(await listFiles(task.id, TASK_DETAIL_INVENTORY_LIMIT))
+      await retryUpload(id, 100)
+      const updated = await listFiles(id, TASK_DETAIL_INVENTORY_LIMIT)
+      if (activeTaskIdRef.current === String(id)) setFiles(updated)
       toast.success(t('msg.retryUploadTriggered'))
     } catch (err) {
       notifyError(err)
@@ -327,7 +338,7 @@ export function TaskDetailSheet({ taskId, onClose }: { taskId: string; onClose: 
     })
   }
 
-  const canStart = canStartTask(task?.state)
+  const canStart = canStartTask(task?.state, task)
   const canStop = canStopTask(task?.state)
   const busy = pendingAction !== null
 
