@@ -269,11 +269,6 @@ export async function listTaskFindings(id: string | number, limit = 200): Promis
   return Array.isArray(data) ? data : []
 }
 
-export async function listOpenFindings(limit = 200): Promise<Finding[]> {
-  const { data } = await http.get('/api/findings', { params: { limit } })
-  return Array.isArray(data) ? data : []
-}
-
 export async function listEvents(id: string | number, limit = 120) {
   const { data } = await http.get(`/api/tasks/${enc(id)}/events`, { params: { limit } })
   return data

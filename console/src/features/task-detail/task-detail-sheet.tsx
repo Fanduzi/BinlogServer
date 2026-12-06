@@ -905,12 +905,11 @@ function DetailBody({
 
         {showFailedDiagnosis && (
           <Alert
-            variant='destructive'
-            className='motion-surface-in border-destructive/40 bg-destructive/5 mt-3'
+            className='motion-surface-in border-destructive/40 bg-destructive/5 mt-3 [&>svg]:text-red-700 dark:[&>svg]:text-red-300'
             data-testid='task-failed-reason'
           >
             <CircleAlert />
-            <AlertTitle className='line-clamp-none flex flex-wrap items-center gap-2'>
+            <AlertTitle className='line-clamp-none flex flex-wrap items-center gap-2 text-red-700 dark:text-red-300'>
               <span>
                 {t('diagnostics.failedTitle', { reason: failedReasonLabel(t, failedReason) })}
               </span>
@@ -919,7 +918,7 @@ function DetailBody({
               </code>
             </AlertTitle>
             <AlertDescription className='text-foreground space-y-2'>
-              {failedHint && <p>{failedHint}</p>}
+              {failedHint && <p className='text-foreground'>{failedHint}</p>}
               {task.last_error && (
                 <p
                   className='bg-background/90 text-foreground border-border/70 rounded border px-2 py-1.5 font-mono text-xs break-all'

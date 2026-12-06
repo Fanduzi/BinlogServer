@@ -509,6 +509,10 @@ function lookup(catalog: unknown, key: string): string | undefined {
   return typeof node === 'string' ? node : undefined
 }
 
+export function hasCatalogKey(locale: Locale, key: string): boolean {
+  return lookup(catalogs[locale], key) !== undefined
+}
+
 export type TFunction = (key: string, params?: Record<string, unknown>) => string
 
 export function makeT(locale: Locale): TFunction {

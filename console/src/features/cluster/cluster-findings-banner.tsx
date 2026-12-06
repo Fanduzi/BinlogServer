@@ -56,20 +56,21 @@ export function ClusterFindingsBanner() {
 
   return (
     <Alert
-      variant={hasCritical ? 'destructive' : 'default'}
       data-testid='cluster-findings-banner'
       className={
         hasCritical
-          ? 'motion-surface-in border-destructive/40 bg-destructive/5'
+          ? 'motion-surface-in border-destructive/40 bg-destructive/5 [&>svg]:text-red-700 dark:[&>svg]:text-red-300'
           : hasWarning
             ? `motion-surface-in ${WARNING_CLASS}`
             : 'motion-surface-in border-border bg-muted/40'
       }
     >
       {hasCritical ? <CircleAlert /> : hasWarning ? <TriangleAlert /> : <Info />}
-      <AlertTitle>{t('diagnostics.clusterFindingsTitle', { count: findings.length })}</AlertTitle>
+      <AlertTitle className={hasCritical ? 'text-red-700 dark:text-red-300' : undefined}>
+        {t('diagnostics.clusterFindingsTitle', { count: findings.length })}
+      </AlertTitle>
       <AlertDescription className='text-foreground space-y-2'>
-        <p className='text-muted-foreground text-xs'>{t('diagnostics.clusterFindingsHint')}</p>
+        <p className='text-foreground/80 text-xs'>{t('diagnostics.clusterFindingsHint')}</p>
         <ul className='space-y-1.5'>
           {findings.map((f, idx) => (
             <li

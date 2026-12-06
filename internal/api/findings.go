@@ -48,7 +48,7 @@ func (s *Server) handleTaskFindings(w http.ResponseWriter, r *http.Request, task
 	}
 	all := r.URL.Query().Get("all") == "1" || r.URL.Query().Get("all") == "true"
 	items, err := reader.ListFindings(r.Context(), taskID, all, limit)
-	if err != nil && len(items) == 0 {
+	if err != nil && (taskID != tasks.ClusterFindingTask || all || len(items) == 0) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}

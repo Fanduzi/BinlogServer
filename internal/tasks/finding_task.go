@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"binlog_server/internal/health"
 	"binlog_server/internal/healthstore"
 )
 
@@ -155,6 +156,37 @@ func (s *Scheduler) replayRefusedEvents() {
 	}
 }
 
+// boundedStoreListFindings bounds open _cluster store reads to healthReadBudget
+// so a hung metadata store cannot block in-memory META_UNREACHABLE findings.
+func boundedStoreListFindings(ctx context.Context, store FindingStore, taskID string, includeResolved bool, limit int) ([]Finding, error) {
+	if taskID != ClusterFindingTask || includeResolved {
+		return store.ListFindings(ctx, taskID, includeResolved, limit)
+	}
+	rctx, cancel := context.WithTimeout(ctx, healthReadBudget)
+	defer cancel()
+	type res struct {
+		items []Finding
+		err   error
+	}
+	ch := make(chan res, 1)
+	go func() {
+		items, err := store.ListFindings(rctx, taskID, includeResolved, limit)
+		ch <- res{items, err}
+	}()
+	select {
+	case r := <-ch:
+		if errors.Is(r.err, context.DeadlineExceeded) && ctx.Err() == nil {
+			return nil, errHealthReadTimeout
+		}
+		return r.items, r.err
+	case <-rctx.Done():
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errHealthReadTimeout
+	}
+}
+
 // appendManagedFindings merges standalone evaluator findings for taskID into
 // local, skipping the missing-schema case already reported on _cluster.
 func (s *Scheduler) appendManagedFindings(ctx context.Context, taskID string, local []Finding) ([]Finding, error) {
@@ -172,15 +204,56 @@ func (s *Scheduler) appendManagedFindings(ctx context.Context, taskID string, lo
 	return append(local, managed...), nil
 }
 
-// addManagedFindingCounts adds open findings from a separate standalone health
-// store so task.open_findings counts match ListFindings.
-func (s *Scheduler) addManagedFindingCounts(ctx context.Context, openKeys map[findingKey]struct{}, out map[string]int) error {
-	e := s.healthEval.Load()
-	if e == nil || !e.separateLegacyStore() {
-		return nil
+// allOpenManagedFindings returns every open managed finding from a standalone
+// separate health store in one bulk read (plus unsaved in-memory overrides).
+func (e *Evaluator) allOpenManagedFindings(ctx context.Context) ([]Finding, error) {
+	e.mu.Lock()
+	unsaved := make(map[string][]health.Finding, len(e.unsaved))
+	for id, u := range e.unsaved {
+		unsaved[id] = append([]health.Finding(nil), u.open...)
+	}
+	e.mu.Unlock()
+
+	type bulkOpenLister interface {
+		ListAllOpenFindings(context.Context) ([]health.Finding, error)
+	}
+	var lister bulkOpenLister
+	if bl, ok := e.cfg.Store.(bulkOpenLister); ok {
+		lister = bl
+	} else if w, ok := e.cfg.Store.(interface{ Unwrap() healthstore.Store }); ok {
+		if bl, ok := w.Unwrap().(bulkOpenLister); ok {
+			lister = bl
+		}
+	}
+
+	var out []Finding
+	appendHealth := func(items []health.Finding) {
+		for _, f := range items {
+			out = append(out, Finding{TaskID: f.TaskID, Kind: FindingKind(f.Kind), Subject: f.Subject, Severity: FindingSeverity(f.Severity),
+				Detail: f.Detail, FirstSeen: f.FirstSeen, LastSeen: f.LastSeen, Count: 1})
+		}
+	}
+	if lister != nil {
+		all, err := lister.ListAllOpenFindings(ctx)
+		if err != nil {
+			for _, list := range unsaved {
+				appendHealth(list)
+			}
+			return out, err
+		}
+		for _, f := range all {
+			if _, overridden := unsaved[f.TaskID]; overridden {
+				continue
+			}
+			appendHealth([]health.Finding{f})
+		}
+		for _, list := range unsaved {
+			appendHealth(list)
+		}
+		return out, nil
 	}
 	var firstErr error
-	for _, t := range s.ListTasks() {
+	for _, t := range e.s.ListTasks() {
 		managed, err := e.openManagedFindings(ctx, t.ID)
 		if err != nil {
 			if firstErr == nil {
@@ -188,13 +261,34 @@ func (s *Scheduler) addManagedFindingCounts(ctx context.Context, openKeys map[fi
 			}
 			continue
 		}
-		for _, f := range managed {
-			key := findingKey{f.TaskID, f.Kind, f.Subject}
-			if _, dup := openKeys[key]; !dup {
-				openKeys[key] = struct{}{}
-				out[f.TaskID]++
-			}
+		out = append(out, managed...)
+	}
+	return out, firstErr
+}
+
+// standaloneOpenFindingCounts counts the deduplicated union of in-memory,
+// legacy-file, and standalone health-store open findings in O(1) file reads.
+func (s *Scheduler) standaloneOpenFindingCounts(ctx context.Context, store FindingStore, openKeys map[findingKey]struct{}, e *Evaluator) (map[string]int, error) {
+	var firstErr error
+	if store != nil {
+		open, err := store.ListOpenFindings(ctx, 0)
+		if err != nil && !errors.Is(err, ErrFindingStoreAbsent) {
+			firstErr = err
+		}
+		for _, f := range open {
+			openKeys[findingKey{f.TaskID, f.Kind, f.Subject}] = struct{}{}
 		}
 	}
-	return firstErr
+	managed, err := e.allOpenManagedFindings(ctx)
+	if err != nil && firstErr == nil {
+		firstErr = err
+	}
+	for _, f := range managed {
+		openKeys[findingKey{f.TaskID, f.Kind, f.Subject}] = struct{}{}
+	}
+	out := make(map[string]int)
+	for key := range openKeys {
+		out[key.task]++
+	}
+	return out, firstErr
 }

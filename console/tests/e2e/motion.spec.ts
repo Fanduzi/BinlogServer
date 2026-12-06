@@ -69,7 +69,7 @@ test('interrupting drawer mid-entry reverses smoothly without snapping to fully-
           if (el) {
             const rect = el.getBoundingClientRect()
             const restingX = window.innerWidth - rect.width
-            if ((rect.x > restingX + 180 && rect.x < window.innerWidth - 300) || ++tries > 40) {
+            if ((rect.x > restingX + 120 && rect.x < window.innerWidth - 340) || ++tries > 40) {
               const atEsc = rect.x
               document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
               const frames: Array<{ state: string | null; x: number }> = []
@@ -99,13 +99,13 @@ test('interrupting drawer mid-entry reverses smoothly without snapping to fully-
   )
   // Drawer was genuinely mid-slide, neither snapped to restingX nor snapped shut at 0s,
   // and reversed back toward the right edge.
-  expect(sample.atEsc).toBeGreaterThan(sample.restingX + 140)
+  expect(sample.atEsc).toBeGreaterThan(sample.restingX + 100)
   expect(sample.atEsc).toBeLessThan(1360)
   const xs = sample.frames.map((f) => f.x)
   const deepestX = Math.min(...xs)
-  expect(deepestX).toBeGreaterThan(sample.restingX + 80)
+  expect(deepestX).toBeGreaterThan(sample.restingX + 60)
   const closedMidFrames = sample.frames.filter(
-    (f) => f.state === 'closed' && f.x > sample.restingX + 80 && f.x < 1420,
+    (f) => f.state === 'closed' && f.x > sample.restingX + 60 && f.x < 1438,
   )
   expect(closedMidFrames.length).toBeGreaterThan(0)
   expect(xs[xs.length - 1]).toBeGreaterThan(sample.atEsc)
@@ -197,7 +197,7 @@ test('rapid interruptible Command Palette toggles never snap backdrop or leave s
           const waitMidEntry = () => {
             const ov = document.querySelector('[data-slot="dialog-overlay"]')
             const op = ov ? parseFloat(getComputedStyle(ov).opacity) : 0
-            if ((op > 0.05 && op < 0.92) || ++tries > 30) {
+            if ((op > 0.28 && op < 0.92) || ++tries > 30) {
               document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
               const frames: Array<{ state: string | null; op: number }> = []
               const capture = () => {

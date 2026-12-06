@@ -3,7 +3,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { makeT } from '@/lib/i18n'
+import { hasCatalogKey, makeT } from '@/lib/i18n'
 
 function files(dir: string, ext: RegExp, out: string[] = []) {
   for (const name of readdirSync(dir)) {
@@ -64,23 +64,23 @@ describe.each(['en', 'zh-CN'] as const)('%s catalog', (locale) => {
   const t = makeT(locale)
   it.each(Object.entries(sources))('has every key the %s console uses', (_, used) => {
     expect(used.length).toBeGreaterThan(20)
-    expect(used.filter((k) => t(k) === k)).toEqual([])
+    expect(used.filter((k) => !hasCatalogKey(locale, k) || t(k) === k)).toEqual([])
   })
-  it('covers every backend FindingKind, FailedReason, and FindingSeverity', () => {
+  it('covers every backend FindingKind, FailedReason, and FindingSeverity without fallback', () => {
     expect(backendFindingKinds.length).toBeGreaterThanOrEqual(40)
     expect(backendFailedReasons.length).toBeGreaterThanOrEqual(7)
     expect(backendSeverities).toEqual(['CRITICAL', 'INFO', 'WARNING'])
-    expect(backendFindingKinds.filter((k) => t(`findingKind.${k}`) === `findingKind.${k}`)).toEqual(
+    expect(backendFindingKinds.filter((k) => !hasCatalogKey(locale, `findingKind.${k}`))).toEqual(
+      [],
+    )
+    expect(backendFailedReasons.filter((k) => !hasCatalogKey(locale, `failedReason.${k}`))).toEqual(
       [],
     )
     expect(
-      backendFailedReasons.filter((k) => t(`failedReason.${k}`) === `failedReason.${k}`),
+      backendFailedReasons.filter((k) => !hasCatalogKey(locale, `failedReasonHint.${k}`)),
     ).toEqual([])
-    expect(
-      backendFailedReasons.filter((k) => t(`failedReasonHint.${k}`) === `failedReasonHint.${k}`),
-    ).toEqual([])
-    expect(
-      backendSeverities.filter((k) => t(`findingSeverity.${k}`) === `findingSeverity.${k}`),
-    ).toEqual([])
+    expect(backendSeverities.filter((k) => !hasCatalogKey(locale, `findingSeverity.${k}`))).toEqual(
+      [],
+    )
   })
 })
