@@ -428,10 +428,10 @@ export function TasksPage({ view, children }: { view: 'tasks' | 'alerts'; childr
           }
           className={cn('self-start', !mobileFiltersOpen && 'gap-0 lg:gap-3')}
           contentClassName={cn(
-            'duration-normal ease-out-apple grid transition-[grid-template-rows,opacity,visibility] lg:visible lg:grid-rows-[1fr] lg:opacity-100',
+            'duration-normal ease-out-apple grid lg:visible lg:grid-rows-[1fr] lg:opacity-100',
             mobileFiltersOpen
-              ? 'visible grid-rows-[1fr] opacity-100'
-              : 'invisible grid-rows-[0fr] opacity-0',
+              ? 'visible grid-rows-[1fr] opacity-100 transition-[grid-template-rows,opacity]'
+              : 'invisible grid-rows-[0fr] opacity-0 transition-[grid-template-rows,opacity,visibility]',
           )}
         >
           <div className='min-h-0 overflow-hidden'>

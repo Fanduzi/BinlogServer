@@ -38,10 +38,7 @@ function DialogOverlay({
   return (
     <DialogPrimitive.Overlay
       data-slot="dialog-overlay"
-      className={cn(
-        "fixed inset-0 z-50 bg-black/45 dark:bg-black/60 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:duration-exit data-[state=closed]:ease-in-apple data-[state=closed]:fill-mode-forwards data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:duration-normal data-[state=open]:ease-out-apple data-[state=open]:fill-mode-backwards",
-        className
-      )}
+      className={cn("motion-overlay fixed inset-0 z-50 bg-black/45 dark:bg-black/60", className)}
       {...props}
     />
   )
@@ -59,14 +56,14 @@ function DialogContent({
 }) {
   return (
     <DialogPortal data-slot="dialog-portal">
-      <DialogOverlay />
+      <DialogOverlay className={motionPreset === "palette" ? "motion-overlay-palette" : undefined} />
       <DialogPrimitive.Content
         data-slot="dialog-content"
         className={cn(
-          "fixed left-[50%] z-50 grid w-full max-w-[calc(100%-2rem)] translate-x-[-50%] gap-4 rounded-lg border bg-background p-6 shadow-lg outline-none data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:ease-in-apple data-[state=closed]:fill-mode-forwards data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:ease-out-apple data-[state=open]:fill-mode-backwards sm:max-w-lg",
+          "motion-dialog fixed left-[50%] z-50 grid w-full max-w-[calc(100%-2rem)] translate-x-[-50%] gap-4 rounded-lg border bg-background p-6 shadow-lg outline-none sm:max-w-lg",
           motionPreset === "palette"
-            ? "top-[16vh] translate-y-0 data-[state=closed]:zoom-out-98 data-[state=closed]:slide-out-to-top-1 data-[state=closed]:duration-micro data-[state=open]:zoom-in-98 data-[state=open]:slide-in-from-top-2 data-[state=open]:duration-fast sm:top-[20vh]"
-            : "top-[50%] translate-y-[-50%] data-[state=closed]:zoom-out-97 data-[state=closed]:slide-out-to-bottom-1 data-[state=closed]:duration-exit data-[state=open]:zoom-in-97 data-[state=open]:slide-in-from-bottom-2 data-[state=open]:duration-normal",
+            ? "motion-dialog-palette top-[16vh] translate-y-0 sm:top-[20vh]"
+            : "top-[50%] translate-y-[-50%]",
           className
         )}
         {...props}

@@ -1,20 +1,31 @@
 import { expect, test } from '@playwright/test'
 import { registerMockRoutes } from './fixtures/mock-routes'
 
-test('task drawer plays slide-out on close and cancels close cleanly if another task is opened mid-close', async ({
+test('task drawer plays slide-out on close, ignores actions while exiting, and cancels close if switched mid-exit', async ({
   page,
 }) => {
+  let stopCalls = 0
   await registerMockRoutes(page, { scenario: 'anomaly' })
+  await page.route('**/api/tasks/201/stop', async (route) => {
+    stopCalls += 1
+    await route.fallback()
+  })
+
   await page.goto('/#/tasks/201')
   const drawer = page.getByTestId('task-drawer')
   await expect(drawer).toBeVisible()
   await expect(drawer).toContainText('task-abnormal')
 
-  // Closing via Escape transitions the sheet to closed and returns to /tasks cleanly.
+  // Focus Stop, press Escape to dismiss, then immediately press Enter before exit finishes:
+  // the exiting drawer must be inert and MUST NOT send POST /stop.
+  const stopBtn = page.getByTestId('task-action-stop')
+  await stopBtn.focus()
   await page.keyboard.press('Escape')
+  await page.keyboard.press('Enter')
   await expect(page).toHaveURL(/#\/tasks$/)
   await expect(drawer).toHaveCount(0)
   await expect(page.locator('[data-slot="sheet-overlay"]')).toHaveCount(0)
+  expect(stopCalls).toBe(0)
 
   // Re-open task 201, begin closing, then immediately switch to task 202 before close finishes.
   await page.getByTestId('task-row-201').click()
@@ -31,7 +42,49 @@ test('task drawer plays slide-out on close and cancels close cleanly if another 
   await expect(drawer).toContainText('task-delayed')
 })
 
-test('task drawer drag-resize tracks pointer directly, cleans up resizing state, and persists width', async ({
+test('interrupting drawer mid-entry reverses smoothly without snapping to fully-open position', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await registerMockRoutes(page, { scenario: 'anomaly' })
+  await page.goto('/#/tasks')
+  await expect(page.getByTestId('task-row-201')).toBeVisible()
+
+  await page.getByTestId('task-row-201').click()
+  const drawer = page.getByTestId('task-drawer')
+  await drawer.waitFor({ state: 'attached' })
+  await page.waitForTimeout(45)
+
+  // Dispatch Escape synchronously inside the page and sample consecutive frames:
+  // the sheet must reverse from its current x rather than snapping to its fully-open resting edge (~520px).
+  const sample = await page.evaluate(
+    () =>
+      new Promise<{ atEsc: number; frames: number[] }>((resolve) => {
+        const el = document.querySelector('[data-testid="task-drawer"]')
+        const atEsc = el ? el.getBoundingClientRect().x : 0
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+        const frames: number[] = []
+        const capture = () => {
+          const cur = document.querySelector('[data-testid="task-drawer"]')
+          frames.push(cur ? cur.getBoundingClientRect().x : 1440)
+          if (frames.length < 4) {
+            requestAnimationFrame(capture)
+          } else {
+            resolve({ atEsc, frames })
+          }
+        }
+        requestAnimationFrame(capture)
+      }),
+  )
+  // Drawer was still mid-slide (>580px) and must reverse rightward without snapping back to 520px.
+  expect(sample.atEsc).toBeGreaterThan(560)
+  expect(Math.min(...sample.frames)).toBeGreaterThanOrEqual(sample.atEsc - 12)
+  expect(sample.frames[sample.frames.length - 1]).toBeGreaterThan(sample.atEsc)
+  await expect(page).toHaveURL(/#\/tasks$/)
+  await expect(drawer).toHaveCount(0)
+})
+
+test('task drawer drag-resize tracks pointer 1:1 without lag, cleans up across breakpoint, and persists width', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
@@ -41,7 +94,6 @@ test('task drawer drag-resize tracks pointer directly, cleans up resizing state,
   const handle = page.getByTestId('sheet-resize-handle')
   await expect(drawer).toBeVisible()
   await expect(handle).toBeVisible()
-  // Wait for the 280ms sheet entrance slide to land before reading the resize handle's coordinates.
   await handle.hover()
 
   const beforeBox = await drawer.boundingBox()
@@ -51,22 +103,43 @@ test('task drawer drag-resize tracks pointer directly, cleans up resizing state,
 
   const startX = handleBox!.x + handleBox!.width / 2
   const startY = handleBox!.y + handleBox!.height / 2
+  const delta = 120
 
   await page.mouse.move(startX, startY)
   await page.mouse.down()
   await expect(drawer).toHaveAttribute('data-resizing', 'true')
-  await page.mouse.move(startX - 120, startY, { steps: 10 })
+  await page.mouse.move(startX - delta, startY, { steps: 10 })
   await page.mouse.up()
 
+  // Width must match target immediately on release (zero 280ms transition trail).
+  const immediateBox = await drawer.boundingBox()
+  expect(Math.abs(immediateBox!.width - (beforeBox!.width + delta))).toBeLessThanOrEqual(4)
   await expect(drawer).not.toHaveAttribute('data-resizing', 'true')
-  const afterBox = await drawer.boundingBox()
-  expect(afterBox!.width).toBeGreaterThan(beforeBox!.width + 80)
+  expect(await page.evaluate(() => document.documentElement.style.cursor)).toBe('')
 
-  const docCursor = await page.evaluate(() => document.documentElement.style.cursor)
-  expect(docCursor).toBe('')
+  // Persisted width survives reload.
+  await page.reload()
+  await expect(drawer).toBeVisible()
+  await page.waitForTimeout(320)
+  const reloadedBox = await drawer.boundingBox()
+  expect(Math.abs(reloadedBox!.width - (beforeBox!.width + delta))).toBeLessThanOrEqual(4)
+
+  // Crossing below desktop breakpoint (<1024px) mid-drag cleans up drag lock immediately.
+  const h2 = await handle.boundingBox()
+  await page.mouse.move(h2!.x + h2!.width / 2, h2!.y + h2!.height / 2)
+  await page.mouse.down()
+  await expect(drawer).toHaveAttribute('data-resizing', 'true')
+  await page.setViewportSize({ width: 800, height: 800 })
+  await expect(drawer).not.toHaveAttribute('data-resizing', 'true')
+  const docStyles = await page.evaluate(() => ({
+    cursor: document.documentElement.style.cursor,
+    userSelect: document.documentElement.style.userSelect,
+  }))
+  expect(docStyles).toEqual({ cursor: '', userSelect: '' })
+  await page.mouse.up()
 })
 
-test('rapid interruptible Command Palette toggles never leave stuck overlays or errors', async ({
+test('rapid interruptible Command Palette toggles never snap backdrop or leave stuck overlays', async ({
   page,
 }) => {
   const errors: string[] = []
@@ -75,11 +148,35 @@ test('rapid interruptible Command Palette toggles never leave stuck overlays or 
   await page.goto('/#/tasks')
   await expect(page.getByTestId('task-row-201')).toBeVisible()
 
+  // Interrupting Command Palette mid-entry must reverse overlay opacity rather than flashing to 1.
+  const overlaySample = await page.evaluate(
+    () =>
+      new Promise<{ atEsc: number; nextFrame: number }>((resolve) => {
+        window.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }),
+        )
+        window.setTimeout(() => {
+          const ov = document.querySelector('[data-slot="dialog-overlay"]')
+          const atEsc = ov ? parseFloat(getComputedStyle(ov).opacity) : 0
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+          requestAnimationFrame(() => {
+            const ov2 = document.querySelector('[data-slot="dialog-overlay"]')
+            const nextFrame = ov2 ? parseFloat(getComputedStyle(ov2).opacity) : 0
+            resolve({ atEsc, nextFrame })
+          })
+        }, 40)
+      }),
+  )
+  expect(overlaySample.atEsc).toBeGreaterThan(0)
+  expect(overlaySample.atEsc).toBeLessThan(0.95)
+  expect(overlaySample.nextFrame).toBeLessThanOrEqual(overlaySample.atEsc + 0.08)
+  await expect(page.getByTestId('command-palette')).toHaveCount(0)
+
   for (let i = 0; i < 6; i++) {
     await page.evaluate(() => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }))
     })
-    await page.waitForTimeout(55)
+    await page.waitForTimeout(45)
     await page.keyboard.press('Escape')
     await page.waitForTimeout(45)
   }
@@ -93,6 +190,28 @@ test('rapid interruptible Command Palette toggles never leave stuck overlays or 
   await expect(page.getByTestId('command-palette')).toHaveCount(0)
   await expect(page.locator('[data-slot="dialog-overlay"]')).toHaveCount(0)
   expect(errors).toEqual([])
+})
+
+test('closed selects inside open dialog keep unrotated chevron until opened', async ({ page }) => {
+  await registerMockRoutes(page, { scenario: 'healthy' })
+  await page.goto('/#/tasks')
+  await page.getByTestId('create-task').click()
+  await expect(page.getByTestId('task-form')).toBeVisible()
+
+  const getChevronRotate = (testid: string) =>
+    page.getByTestId(testid).evaluate((el) => {
+      const svg = el.querySelector('svg')
+      return svg ? getComputedStyle(svg).rotate : ''
+    })
+
+  expect(await getChevronRotate('task-form-flavor')).toBe('none')
+  expect(await getChevronRotate('task-form-start-mode')).toBe('none')
+
+  await page.getByTestId('task-form-flavor').click()
+  await expect(page.getByTestId('task-form-flavor')).toHaveAttribute('data-state', 'open')
+  await page.waitForTimeout(200)
+  expect(await getChevronRotate('task-form-flavor')).toBe('180deg')
+  expect(await getChevronRotate('task-form-start-mode')).toBe('none')
 })
 
 test('atomic theme toggle cleans up theme-switching lock and updates class cleanly', async ({
@@ -113,7 +232,7 @@ test('atomic theme toggle cleans up theme-switching lock and updates class clean
   expect(state.switching).toBe(false)
 })
 
-test('prefers-reduced-motion removes spatial motion and keeps drawer/form/counter flows intact', async ({
+test('prefers-reduced-motion zeroes spatial transitions, preserves toast offsets, and keeps flows intact', async ({
   page,
 }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
@@ -121,29 +240,58 @@ test('prefers-reduced-motion removes spatial motion and keeps drawer/form/counte
   await page.goto('/#/tasks/201')
   await expect(page.getByTestId('task-drawer')).toBeVisible()
 
-  // Motion tokens resolve to 0px travel and scale 1 under reduced motion.
+  // Motion tokens zero all spatial durations while preserving calm opacity crossfades.
   const tokens = await page.evaluate(() => {
     const cs = getComputedStyle(document.documentElement)
     return {
       travelXs: cs.getPropertyValue('--motion-travel-xs').trim(),
       scalePress: cs.getPropertyValue('--motion-scale-press').trim(),
       easeOut: cs.getPropertyValue('--motion-ease-out').trim(),
+      fastDur: cs.getPropertyValue('--motion-duration-fast').trim(),
+      normalDur: cs.getPropertyValue('--motion-duration-normal').trim(),
     }
   })
   expect(tokens.travelXs).toBe('0px')
   expect(tokens.scalePress).toBe('1')
   expect(tokens.easeOut).toBe('linear')
+  expect(parseFloat(tokens.fastDur)).toBeLessThanOrEqual(0.01)
+  expect(parseFloat(tokens.normalDur)).toBeLessThanOrEqual(0.01)
 
   // Closing drawer under reduced motion returns immediately without stalling.
   await page.keyboard.press('Escape')
   await expect(page).toHaveURL(/#\/tasks$/)
   await expect(page.getByTestId('task-drawer')).toHaveCount(0)
 
+  // Rendered spatial transition durations on mobile filter chevron & panel are <= 1ms.
+  const chevronDur = await page
+    .locator('button[aria-expanded] svg')
+    .first()
+    .evaluate((el) => {
+      return parseFloat(getComputedStyle(el).transitionDuration)
+    })
+  expect(chevronDur).toBeLessThanOrEqual(0.001)
+
   // KPI exact value remains canonical on frame 0.
   await expect(page.getByTestId('kpi-abnormal-value')).toHaveText('1')
+
+  // Invalid form submit under reduced motion shows inline error without shaking,
+  // and triggering two error toasts preserves Sonner's stack offsets when hovered/expanded.
+  await page.getByTestId('create-task').click()
+  await expect(page.getByTestId('task-form')).toBeVisible()
+  await page.getByTestId('task-form-submit').click()
+  await page.getByTestId('task-form-submit').click()
+  await expect(page.getByTestId('task-form').locator('[role="alert"]').first()).toBeVisible()
+  const toasts = page.locator('[data-sonner-toast]')
+  await expect(toasts).toHaveCount(2)
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('task-form')).toHaveCount(0)
+  await toasts.first().hover()
+  await page.waitForTimeout(80)
+  const boxes = await toasts.evaluateAll((els) => els.map((e) => e.getBoundingClientRect().top))
+  expect(Math.abs(boxes[0] - boxes[1])).toBeGreaterThan(20)
 })
 
-test('mobile filter accordion toggles cleanly without horizontal overflow in dark mode', async ({
+test('mobile filter accordion opens and focuses search on / shortcut without overflow in dark mode', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 })
@@ -154,9 +302,12 @@ test('mobile filter accordion toggles cleanly without horizontal overflow in dar
 
   const toggle = page.locator('button[aria-expanded]').first()
   await expect(toggle).toHaveAttribute('aria-expanded', 'false')
-  await toggle.click()
+
+  // Pressing '/' on mobile must expand the filter panel AND focus the search input.
+  await page.keyboard.press('/')
   await expect(toggle).toHaveAttribute('aria-expanded', 'true')
-  await page.waitForTimeout(240)
+  await expect(page.locator('input[placeholder="按当前页任务 ID/名称搜索"]')).toBeFocused()
+
   await toggle.click()
   await expect(toggle).toHaveAttribute('aria-expanded', 'false')
 

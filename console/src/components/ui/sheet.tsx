@@ -66,7 +66,7 @@ function SheetOverlay({
     <SheetPrimitive.Overlay
       data-slot="sheet-overlay"
       className={cn(
-        "fixed inset-0 z-50 bg-black/40 dark:bg-black/60 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:duration-exit-sheet data-[state=closed]:ease-in-apple data-[state=closed]:fill-mode-forwards data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:duration-sheet data-[state=open]:ease-out-apple data-[state=open]:fill-mode-backwards",
+        "motion-overlay motion-overlay-sheet fixed inset-0 z-50 bg-black/40 dark:bg-black/60",
         className
       )}
       {...props}
@@ -129,12 +129,19 @@ function SheetContent({
     const onResize = () => {
       const desktop = window.innerWidth >= RESIZE_BREAKPOINT
       setIsDesktop(desktop)
-      if (desktop) setSheetWidth((w) => clampSheetWidth(w))
+      if (!desktop) {
+        if (dragging.current) {
+          restoreDragState()
+          if (contentRef.current) contentRef.current.style.width = ""
+        }
+        return
+      }
+      setSheetWidth((w) => clampSheetWidth(w))
     }
     onResize()
     window.addEventListener("resize", onResize)
     return () => window.removeEventListener("resize", onResize)
-  }, [canResize])
+  }, [canResize, restoreDragState])
 
   const appliedStyle: React.CSSProperties | undefined =
     canResize && isDesktop
@@ -151,16 +158,13 @@ function SheetContent({
       <SheetPrimitive.Content
         ref={contentRef}
         data-slot="sheet-content"
+        data-side={side}
         className={cn(
-          "fixed z-50 flex flex-col gap-4 bg-background shadow-xl data-[state=closed]:animate-out data-[state=closed]:duration-exit-sheet data-[state=closed]:ease-in-apple data-[state=closed]:fill-mode-forwards data-[state=open]:animate-in data-[state=open]:duration-sheet data-[state=open]:ease-sheet data-[state=open]:fill-mode-backwards",
-          side === "right" &&
-            "inset-y-0 right-0 h-full w-3/4 border-l data-[state=closed]:slide-out-to-right data-[state=open]:slide-in-from-right sm:max-w-sm",
-          side === "left" &&
-            "inset-y-0 left-0 h-full w-3/4 border-r data-[state=closed]:slide-out-to-left data-[state=open]:slide-in-from-left sm:max-w-sm",
-          side === "top" &&
-            "inset-x-0 top-0 h-auto border-b data-[state=closed]:slide-out-to-top data-[state=open]:slide-in-from-top",
-          side === "bottom" &&
-            "inset-x-0 bottom-0 h-auto border-t data-[state=closed]:slide-out-to-bottom data-[state=open]:slide-in-from-bottom",
+          "motion-sheet fixed z-50 flex flex-col gap-4 bg-background shadow-xl",
+          side === "right" && "inset-y-0 right-0 h-full w-3/4 border-l sm:max-w-sm",
+          side === "left" && "inset-y-0 left-0 h-full w-3/4 border-r sm:max-w-sm",
+          side === "top" && "inset-x-0 top-0 h-auto border-b",
+          side === "bottom" && "inset-x-0 bottom-0 h-auto border-t",
           className
         )}
         style={appliedStyle}
@@ -229,6 +233,17 @@ function SheetContent({
               if (!dragging.current || !contentRef.current) return
               restoreDragState()
               contentRef.current.style.width = `${sheetWidth}px`
+            }}
+            onLostPointerCapture={() => {
+              if (!dragging.current || !contentRef.current) return
+              const raw = pendingWidthRef.current ?? parseInt(contentRef.current.style.width, 10)
+              restoreDragState()
+              if (!Number.isNaN(raw)) {
+                const final = clampSheetWidth(raw)
+                contentRef.current.style.width = `${final}px`
+                setSheetWidth(final)
+                persistSheetWidth(storageKey, final)
+              }
             }}
           >
             <span className="bg-border group-hover/resize:bg-primary/70 group-active/resize:bg-primary h-10 w-0.5 rounded-full transition-[background-color,scale] duration-micro ease-out-apple group-hover/resize:scale-y-115 group-active/resize:scale-y-125" />
