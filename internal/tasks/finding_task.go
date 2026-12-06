@@ -177,8 +177,8 @@ func (s *Scheduler) clearClusterRead(rd *healthRead) {
 }
 
 // boundedStoreListFindings bounds open _cluster store reads to healthReadBudget
-// with at most one store read in flight so repeated requests during a hung
-// metadata store never accumulate leaked goroutines.
+// with at most one store read in flight (at max API limit 1000 so callers with
+// larger limits never get truncated by a smaller concurrent caller's limit).
 func (s *Scheduler) boundedStoreListFindings(ctx context.Context, store FindingStore, taskID string, includeResolved bool, limit int) ([]Finding, error) {
 	if taskID != ClusterFindingTask || includeResolved {
 		return store.ListFindings(ctx, taskID, includeResolved, limit)
@@ -187,7 +187,7 @@ func (s *Scheduler) boundedStoreListFindings(ctx context.Context, store FindingS
 	if owner {
 		go func() {
 			rctx, cancel := context.WithTimeout(context.Background(), healthReadBudget)
-			rd.open, rd.err = store.ListFindings(rctx, taskID, false, limit)
+			rd.open, rd.err = store.ListFindings(rctx, taskID, false, 1000)
 			cancel()
 			s.clearClusterRead(rd)
 			close(rd.done)
