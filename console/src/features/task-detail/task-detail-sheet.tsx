@@ -161,6 +161,9 @@ export function TaskDetailSheet({ taskId, onClose }: { taskId: string; onClose: 
 
   const requestClose = useCallback(() => {
     if (closingRef.current) return
+    if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur()
+    }
     if (prefersReducedMotion()) {
       onCloseRef.current()
       return
@@ -248,7 +251,7 @@ export function TaskDetailSheet({ taskId, onClose }: { taskId: string; onClose: 
   }
 
   function onStartClick() {
-    if (!task || pendingActionRef.current) return
+    if (!task || pendingActionRef.current || closingRef.current) return
     if (task.storage_alert) {
       setConfirmStorageStart(true)
       return
@@ -257,7 +260,7 @@ export function TaskDetailSheet({ taskId, onClose }: { taskId: string; onClose: 
   }
 
   async function onStop() {
-    if (!task || pendingActionRef.current) return
+    if (!task || pendingActionRef.current || closingRef.current) return
     const id = task.id
     const hasStorageAlert = Boolean(task.storage_alert)
     setAction('stop')
@@ -296,7 +299,7 @@ export function TaskDetailSheet({ taskId, onClose }: { taskId: string; onClose: 
   }
 
   async function onDelete() {
-    if (!task || pendingActionRef.current) return
+    if (!task || pendingActionRef.current || closingRef.current) return
     const id = task.id
     setAction('delete')
     settleGate.cancel()
@@ -314,7 +317,7 @@ export function TaskDetailSheet({ taskId, onClose }: { taskId: string; onClose: 
   }
 
   async function onRetryUpload() {
-    if (!task || pendingActionRef.current) return
+    if (!task || pendingActionRef.current || closingRef.current) return
     const id = task.id
     setAction('retry-upload')
     try {
@@ -392,12 +395,22 @@ export function TaskDetailSheet({ taskId, onClose }: { taskId: string; onClose: 
       <SheetContent
         data-testid='task-drawer'
         resizable
+        inert={closing}
         storageKey='binlog_console_detail_width'
         resizeLabel={t('drawerUx.resizeHandle')}
         onAnimationEnd={(e) => {
-          if (e.target === e.currentTarget && closingRef.current) finishClose()
+          if (
+            e.target === e.currentTarget &&
+            closingRef.current &&
+            e.animationName === 'motion-presence-out'
+          ) {
+            finishClose()
+          }
         }}
-        className='w-full gap-0 overflow-y-auto p-0 sm:max-w-[min(72vw,1200px)]'
+        className={cn(
+          'w-full gap-0 overflow-y-auto p-0 sm:max-w-[min(72vw,1200px)]',
+          closing && 'pointer-events-none',
+        )}
       >
         <SheetHeader className='bg-background/95 sticky top-0 z-10 gap-2.5 border-b px-4 py-3 pr-12 backdrop-blur-sm'>
           <div className='flex flex-wrap items-center gap-2'>

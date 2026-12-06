@@ -49,6 +49,14 @@
   --motion-duration-spin: 750ms;
   --motion-duration-shimmer: 1600ms;
 
+  /* Dedicated opacity crossfade tokens (stay calm under reduced-motion while spatial durations zero out) */
+  --motion-duration-fade: var(--motion-duration-normal);
+  --motion-duration-fade-exit: var(--motion-duration-exit);
+  --motion-duration-palette-fade: var(--motion-duration-fast);
+  --motion-duration-palette-fade-exit: var(--motion-duration-micro);
+  --motion-duration-sheet-fade: var(--motion-duration-sheet);
+  --motion-duration-sheet-fade-exit: var(--motion-duration-exit-sheet);
+
   --motion-travel-xs: 4px;
   --motion-travel-sm: 6px;
   --motion-travel-md: 8px;
@@ -163,7 +171,169 @@
   }
 }
 
-/* Compositor-only keyframes (opacity + transform only; never fill-mode: forwards on enter transforms) */
+/* Pure-timing sentinel keyframes so Radix Presence tracks unmount lifecycle while CSS transitions stay 100% interruptible */
+@keyframes motion-presence-in {
+  from {
+    border-spacing: 0;
+  }
+  to {
+    border-spacing: 0;
+  }
+}
+
+@keyframes motion-presence-out {
+  from {
+    border-spacing: 0;
+  }
+  to {
+    border-spacing: 0;
+  }
+}
+
+/* Interruptible backdrop scrim (reverses smoothly from exact current opacity on rapid open/close) */
+.motion-overlay {
+  --overlay-in-dur: var(--motion-duration-fade);
+  --overlay-out-dur: var(--motion-duration-fade-exit);
+  opacity: 0;
+  transition-property: opacity;
+  transition-duration: var(--overlay-out-dur);
+  transition-timing-function: var(--motion-ease-in);
+}
+
+.motion-overlay-sheet {
+  --overlay-in-dur: var(--motion-duration-sheet-fade);
+  --overlay-out-dur: var(--motion-duration-sheet-fade-exit);
+}
+
+.motion-overlay-palette {
+  --overlay-in-dur: var(--motion-duration-palette-fade);
+  --overlay-out-dur: var(--motion-duration-palette-fade-exit);
+}
+
+.motion-overlay[data-state="open"] {
+  opacity: 1;
+  transition-duration: var(--overlay-in-dur);
+  transition-timing-function: var(--motion-ease-out);
+  animation: motion-presence-in var(--overlay-in-dur) linear 1;
+  @starting-style {
+    opacity: 0;
+  }
+}
+
+.motion-overlay[data-state="closed"] {
+  opacity: 0;
+  transition-duration: var(--overlay-out-dur);
+  transition-timing-function: var(--motion-ease-in);
+  animation: motion-presence-out var(--overlay-out-dur) linear 1 forwards;
+}
+
+/* Interruptible slide-over Sheet (transitions ONLY translate+opacity so drag-resize width stays 0ms 1:1) */
+.motion-sheet {
+  transition-property: translate, opacity;
+  transition-duration: var(--motion-duration-exit-sheet);
+  transition-timing-function: var(--motion-ease-in);
+}
+
+.motion-sheet[data-side="right"] {
+  translate: 100% 0;
+}
+
+.motion-sheet[data-side="left"] {
+  translate: -100% 0;
+}
+
+.motion-sheet[data-side="top"] {
+  translate: 0 -100%;
+}
+
+.motion-sheet[data-side="bottom"] {
+  translate: 0 100%;
+}
+
+.motion-sheet[data-state="open"] {
+  translate: 0 0;
+  opacity: 1;
+  transition-duration: var(--motion-duration-sheet);
+  transition-timing-function: var(--motion-ease-sheet);
+  animation: motion-presence-in var(--motion-duration-sheet) linear 1;
+}
+
+.motion-sheet[data-side="right"][data-state="open"] {
+  @starting-style {
+    translate: 100% 0;
+  }
+}
+
+.motion-sheet[data-side="left"][data-state="open"] {
+  @starting-style {
+    translate: -100% 0;
+  }
+}
+
+.motion-sheet[data-side="top"][data-state="open"] {
+  @starting-style {
+    translate: 0 -100%;
+  }
+}
+
+.motion-sheet[data-side="bottom"][data-state="open"] {
+  @starting-style {
+    translate: 0 100%;
+  }
+}
+
+.motion-sheet[data-state="closed"] {
+  transition-duration: var(--motion-duration-exit-sheet);
+  transition-timing-function: var(--motion-ease-in);
+  animation: motion-presence-out var(--motion-duration-exit-sheet) linear 1 forwards;
+}
+
+/* Interruptible Dialog / CommandPalette / AlertDialog (transform composes cleanly atop Tailwind translate -50%) */
+.motion-dialog {
+  --dlg-in-dur: var(--motion-duration-fade);
+  --dlg-out-dur: var(--motion-duration-fade-exit);
+  --dlg-in-transform: translate3d(0, var(--motion-travel-md), 0) scale(0.97);
+  --dlg-out-transform: translate3d(0, var(--motion-travel-xs), 0) scale(0.97);
+  opacity: 0;
+  transform: var(--dlg-out-transform);
+  transition-property: opacity, transform;
+  transition-duration: var(--dlg-out-dur);
+  transition-timing-function: var(--motion-ease-in);
+}
+
+.motion-dialog-palette {
+  --dlg-in-dur: var(--motion-duration-palette-fade);
+  --dlg-out-dur: var(--motion-duration-palette-fade-exit);
+  --dlg-in-transform: translate3d(0, calc(var(--motion-travel-sm) * -1), 0) scale(0.98);
+  --dlg-out-transform: translate3d(0, calc(var(--motion-travel-xs) * -1), 0) scale(0.98);
+}
+
+.motion-dialog-alert {
+  --dlg-in-transform: translate3d(0, var(--motion-travel-xs), 0) scale(0.96);
+  --dlg-out-transform: translate3d(0, var(--motion-travel-xs), 0) scale(0.96);
+}
+
+.motion-dialog[data-state="open"] {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition-duration: var(--dlg-in-dur);
+  transition-timing-function: var(--motion-ease-out);
+  animation: motion-presence-in var(--dlg-in-dur) linear 1;
+  @starting-style {
+    opacity: 0;
+    transform: var(--dlg-in-transform);
+  }
+}
+
+.motion-dialog[data-state="closed"] {
+  opacity: 0;
+  transform: var(--dlg-out-transform);
+  transition-duration: var(--dlg-out-dur);
+  transition-timing-function: var(--motion-ease-in);
+  animation: motion-presence-out var(--dlg-out-dur) linear 1 forwards;
+}
+
+/* Compositor-only mount keyframes (opacity + transform only; never fill-mode: forwards on enter transforms) */
 @keyframes motion-surface-in {
   from {
     opacity: 0;
@@ -222,7 +392,7 @@
 }
 
 .motion-fade-in {
-  animation: motion-fade-in var(--motion-duration-fast) var(--motion-ease-out) backwards;
+  animation: motion-fade-in var(--motion-duration-fade) var(--motion-ease-out) backwards;
 }
 
 .motion-view-in {
@@ -281,7 +451,7 @@
   }
 }
 
-/* Surgical reduced-motion fallback: kill spatial travel, scale, shake & shimmer; preserve crisp opacity cues & Radix animationend */
+/* Surgical reduced-motion fallback: zero all spatial motion (travel, scale, rotate, height, shimmer); keep calm opacity cues & toast positioning */
 @media (prefers-reduced-motion: reduce) {
   :root {
     --motion-ease-out: linear;
@@ -290,18 +460,60 @@
     --motion-ease-spring: linear;
     --motion-duration-instant: 0.01ms;
     --motion-duration-micro: 0.01ms;
-    --motion-duration-exit: 60ms;
-    --motion-duration-fast: 80ms;
-    --motion-duration-exit-sheet: 60ms;
-    --motion-duration-normal: 80ms;
+    --motion-duration-exit: 0.01ms;
+    --motion-duration-fast: 0.01ms;
+    --motion-duration-exit-sheet: 0.01ms;
+    --motion-duration-normal: 0.01ms;
     --motion-duration-panel: 0.01ms;
-    --motion-duration-sheet: 80ms;
+    --motion-duration-sheet: 0.01ms;
+    --motion-duration-fade: 80ms;
+    --motion-duration-fade-exit: 60ms;
+    --motion-duration-palette-fade: 80ms;
+    --motion-duration-palette-fade-exit: 60ms;
+    --motion-duration-sheet-fade: 80ms;
+    --motion-duration-sheet-fade-exit: 60ms;
     --motion-travel-xs: 0px;
     --motion-travel-sm: 0px;
     --motion-travel-md: 0px;
     --motion-scale-press: 1;
     --motion-scale-press-icon: 1;
     --motion-scale-press-card: 1;
+  }
+
+  .motion-sheet,
+  .motion-sheet[data-side="right"],
+  .motion-sheet[data-side="left"],
+  .motion-sheet[data-side="top"],
+  .motion-sheet[data-side="bottom"] {
+    translate: 0 0 !important;
+    transition-property: opacity;
+  }
+
+  .motion-sheet[data-state="open"] {
+    opacity: 1;
+    transition-duration: var(--motion-duration-sheet-fade);
+    animation: motion-presence-in var(--motion-duration-sheet-fade) linear 1;
+    @starting-style {
+      opacity: 0;
+    }
+  }
+
+  .motion-sheet[data-state="closed"] {
+    opacity: 0;
+    transition-duration: var(--motion-duration-sheet-fade-exit);
+    animation: motion-presence-out var(--motion-duration-sheet-fade-exit) linear 1 forwards;
+  }
+
+  .motion-dialog {
+    transform: none !important;
+    transition-property: opacity;
+  }
+
+  .motion-dialog[data-state="open"] {
+    @starting-style {
+      opacity: 0;
+      transform: none;
+    }
   }
 
   [data-state="open"],
@@ -316,6 +528,7 @@
     --tw-exit-rotate: 0 !important;
   }
 
+  .motion-surface-in,
   .motion-icon-in,
   .motion-icon-pop,
   .motion-theme-icon-in {
@@ -334,9 +547,10 @@
     animation: motion-live-breathe 1.6s ease-in-out infinite !important;
   }
 
+  /* Preserve Sonner's --y translateY stack offsets so expanded toasts never overlap; disable only transition motion */
+  [data-sonner-toaster],
   [data-sonner-toast] {
-    transform: none !important;
-    transition: opacity 80ms linear !important;
+    transition-duration: 0.01ms !important;
   }
 
   html,
