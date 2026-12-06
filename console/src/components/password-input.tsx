@@ -26,9 +26,15 @@ export function PasswordInput({
         aria-label={visible ? t('formSections.hidePassword') : t('formSections.showPassword')}
         aria-pressed={visible}
         onClick={() => setVisible((v) => !v)}
-        className='text-muted-foreground hover:text-foreground absolute top-1/2 right-1.5 flex size-6 -translate-y-1/2 items-center justify-center rounded-sm transition-colors disabled:pointer-events-none disabled:opacity-50'
+        className='text-muted-foreground hover:text-foreground duration-instant ease-out-apple absolute top-1/2 right-1.5 flex size-6 -translate-y-1/2 items-center justify-center rounded-sm transition-[color,background-color,scale] active:scale-(--motion-scale-press-icon) disabled:pointer-events-none disabled:opacity-50'
       >
-        {visible ? <EyeOff className='size-3.5' /> : <Eye className='size-3.5' />}
+        <span className='inline-grid size-3.5 place-items-center'>
+          {visible ? (
+            <EyeOff key='hide' className='motion-icon-in size-3.5' />
+          ) : (
+            <Eye key='show' className='motion-icon-in size-3.5' />
+          )}
+        </span>
       </button>
     </div>
   )

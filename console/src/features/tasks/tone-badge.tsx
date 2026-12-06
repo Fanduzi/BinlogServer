@@ -35,11 +35,21 @@ export function ToneBadge({
   return (
     <Badge
       variant='outline'
-      className={cn('gap-1.5 font-medium', toneClass[tone], className)}
+      className={cn(
+        'duration-fast ease-out-apple gap-1.5 font-medium transition-[color,background-color,border-color]',
+        toneClass[tone],
+        className,
+      )}
       {...rest}
     >
       {showDot && (
-        <span aria-hidden='true' className={cn('size-1.5 shrink-0 rounded-full', dotClass[tone])} />
+        <span
+          aria-hidden='true'
+          className={cn(
+            'duration-fast ease-out-apple size-1.5 shrink-0 rounded-full transition-colors',
+            dotClass[tone],
+          )}
+        />
       )}
       {children}
     </Badge>

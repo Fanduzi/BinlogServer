@@ -1,4 +1,5 @@
 // Console navigation, same five views as frontend/src/components/NavPane.vue.
+import type { Ref } from 'react'
 import { Link, useRouterState } from '@tanstack/react-router'
 import { Bell, Database, LayoutGrid, Network, RefreshCw, Search, Table2, Waves } from 'lucide-react'
 import {
@@ -20,11 +21,22 @@ import { workerCount } from '@/features/cluster/format'
 import { defaultUiFilter } from '@/features/tasks/filter'
 import { useTaskFilter } from '@/features/tasks/filter-context'
 import { useI18n } from '@/lib/i18n'
+import { useValuePulse } from '@/lib/motion'
 import { cn } from '@/lib/utils'
+
+function NavBadgeCount({ value, initialized }: { value: number; initialized: boolean }) {
+  const ref = useValuePulse(value, initialized)
+  return (
+    <span ref={ref as Ref<HTMLSpanElement>} className='inline-block tabular-nums'>
+      {value}
+    </span>
+  )
+}
 
 export function AppSidebar({ onCommandOpen }: { onCommandOpen: () => void }) {
   const { t } = useI18n()
-  const { dashboard, overview, workers, autoRefresh, setAutoRefresh } = useObservation()
+  const { dashboard, overview, workers, initialized, autoRefresh, setAutoRefresh } =
+    useObservation()
   const { activeQuick, setActiveQuick, setFilter } = useTaskFilter()
   const { isMobile, setOpenMobile } = useSidebar()
   const pathname = useRouterState({ select: (s) => s.location.pathname })
@@ -102,12 +114,13 @@ export function AppSidebar({ onCommandOpen }: { onCommandOpen: () => void }) {
                 <SidebarMenuBadge
                   data-testid={`view-nav-badge-${item.key}`}
                   className={cn(
+                    'duration-fast ease-out-apple transition-[background-color,color]',
                     item.alert
                       ? 'bg-red-500/15 text-red-700 dark:bg-red-500/20 dark:text-red-300'
                       : 'text-sidebar-foreground/70',
                   )}
                 >
-                  {item.badge}
+                  <NavBadgeCount value={item.badge} initialized={initialized} />
                 </SidebarMenuBadge>
               </SidebarMenuItem>
             ))}

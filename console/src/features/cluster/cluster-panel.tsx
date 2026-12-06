@@ -9,7 +9,7 @@ import { clusterSummary } from './format'
 
 export function ClusterPanel({ children }: { children?: ReactNode }) {
   const { t } = useI18n()
-  const { overview, workers } = useObservation()
+  const { overview, workers, initialized } = useObservation()
   return (
     <Panel
       icon={Network}
@@ -24,16 +24,19 @@ export function ClusterPanel({ children }: { children?: ReactNode }) {
           label={t('cluster.taskCount')}
           value={overview.task_count}
           testid='cluster-task-count'
+          pulseEnabled={initialized}
         />
         <StatCell
           label={t('cluster.runningTaskCount')}
           value={overview.running_task_count}
           testid='cluster-running-count'
+          pulseEnabled={initialized}
         />
         <StatCell
           label={t('cluster.leasedTaskCount')}
           value={overview.leased_task_count}
           testid='cluster-leased-count'
+          pulseEnabled={initialized}
         />
       </div>
       {children && <div className='mt-3'>{children}</div>}

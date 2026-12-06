@@ -87,7 +87,7 @@ export function SettingsDialog({
                     data-testid={`settings-theme-${value}`}
                     onClick={() => setTheme(value)}
                     className={cn(
-                      'flex items-center justify-center gap-1.5 rounded-md border px-3 py-2 text-xs font-medium transition-colors',
+                      'duration-micro ease-out-apple flex items-center justify-center gap-1.5 rounded-md border px-3 py-2 text-xs font-medium transition-[background-color,border-color,color,scale] active:scale-(--motion-scale-press)',
                       active
                         ? 'border-primary bg-primary/10 text-primary'
                         : 'border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground',
@@ -144,7 +144,7 @@ export function SettingsDialog({
                   type='button'
                   variant='ghost'
                   size='icon'
-                  className='text-muted-foreground hover:text-destructive size-9 shrink-0'
+                  className='motion-icon-in text-muted-foreground hover:text-destructive size-9 shrink-0'
                   aria-label={t('formSections.clearToken')}
                   title={t('formSections.clearToken')}
                   onClick={() => setToken('')}

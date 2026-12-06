@@ -66,7 +66,7 @@ function SheetOverlay({
     <SheetPrimitive.Overlay
       data-slot="sheet-overlay"
       className={cn(
-        "fixed inset-0 z-50 bg-black/40 backdrop-blur-[1px] data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0",
+        "fixed inset-0 z-50 bg-black/40 dark:bg-black/60 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:duration-exit-sheet data-[state=closed]:ease-in-apple data-[state=closed]:fill-mode-forwards data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:duration-sheet data-[state=open]:ease-out-apple data-[state=open]:fill-mode-backwards",
         className
       )}
       {...props}
@@ -95,12 +95,34 @@ function SheetContent({
   const contentRef = React.useRef<HTMLDivElement>(null)
   const dragging = React.useRef(false)
   const dragOrigin = React.useRef({ x: 0, width: DEFAULT_SHEET_WIDTH })
+  const rafRef = React.useRef<number | null>(null)
+  const pendingWidthRef = React.useRef<number | null>(null)
+  const prevDocStylesRef = React.useRef<{ cursor: string; userSelect: string } | null>(null)
   const [isDesktop, setIsDesktop] = React.useState(
     () => typeof window !== "undefined" && window.innerWidth >= RESIZE_BREAKPOINT
   )
   const [sheetWidth, setSheetWidth] = React.useState(() =>
     canResize ? readSheetWidth(storageKey) : DEFAULT_SHEET_WIDTH
   )
+
+  const restoreDragState = React.useCallback(() => {
+    dragging.current = false
+    if (rafRef.current != null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(rafRef.current)
+      rafRef.current = null
+    }
+    pendingWidthRef.current = null
+    if (contentRef.current) {
+      delete contentRef.current.dataset.resizing
+    }
+    if (prevDocStylesRef.current && typeof document !== "undefined") {
+      document.documentElement.style.cursor = prevDocStylesRef.current.cursor
+      document.documentElement.style.userSelect = prevDocStylesRef.current.userSelect
+      prevDocStylesRef.current = null
+    }
+  }, [])
+
+  React.useEffect(() => () => restoreDragState(), [restoreDragState])
 
   React.useEffect(() => {
     if (!canResize) return
@@ -130,7 +152,7 @@ function SheetContent({
         ref={contentRef}
         data-slot="sheet-content"
         className={cn(
-          "fixed z-50 flex flex-col gap-4 bg-background shadow-xl transition ease-in-out data-[state=closed]:animate-out data-[state=closed]:duration-200 data-[state=open]:animate-in data-[state=open]:duration-300",
+          "fixed z-50 flex flex-col gap-4 bg-background shadow-xl data-[state=closed]:animate-out data-[state=closed]:duration-exit-sheet data-[state=closed]:ease-in-apple data-[state=closed]:fill-mode-forwards data-[state=open]:animate-in data-[state=open]:duration-sheet data-[state=open]:ease-sheet data-[state=open]:fill-mode-backwards",
           side === "right" &&
             "inset-y-0 right-0 h-full w-3/4 border-l data-[state=closed]:slide-out-to-right data-[state=open]:slide-in-from-right sm:max-w-sm",
           side === "left" &&
@@ -151,7 +173,7 @@ function SheetContent({
             aria-label={resizeLabel}
             data-testid="sheet-resize-handle"
             title={resizeLabel}
-            className="group/resize absolute inset-y-0 left-0 z-30 flex w-2 cursor-col-resize touch-none items-center justify-center transition-colors hover:bg-primary/15 active:bg-primary/25"
+            className="group/resize absolute inset-y-0 left-0 z-30 flex w-2 cursor-col-resize touch-none items-center justify-center transition-colors duration-micro ease-out-apple hover:bg-primary/15 active:bg-primary/25"
             onPointerDown={(e) => {
               if (!contentRef.current) return
               dragging.current = true
@@ -159,26 +181,44 @@ function SheetContent({
                 x: e.clientX,
                 width: contentRef.current.getBoundingClientRect().width,
               }
-              contentRef.current.style.transition = "none"
+              contentRef.current.dataset.resizing = "true"
+              if (typeof document !== "undefined") {
+                prevDocStylesRef.current = {
+                  cursor: document.documentElement.style.cursor,
+                  userSelect: document.documentElement.style.userSelect,
+                }
+                document.documentElement.style.cursor = "col-resize"
+                document.documentElement.style.userSelect = "none"
+              }
               ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
               e.preventDefault()
             }}
             onPointerMove={(e) => {
               if (!dragging.current || !contentRef.current) return
               const delta = dragOrigin.current.x - e.clientX
-              const next = clampSheetWidth(dragOrigin.current.width + delta)
-              contentRef.current.style.width = `${next}px`
+              pendingWidthRef.current = clampSheetWidth(dragOrigin.current.width + delta)
+              if (rafRef.current == null) {
+                rafRef.current = requestAnimationFrame(() => {
+                  rafRef.current = null
+                  if (contentRef.current && pendingWidthRef.current != null) {
+                    contentRef.current.style.width = `${pendingWidthRef.current}px`
+                  }
+                })
+              }
             }}
             onPointerUp={(e) => {
               if (!dragging.current || !contentRef.current) return
-              dragging.current = false
-              contentRef.current.style.transition = ""
+              const finalPending = pendingWidthRef.current
+              if (finalPending != null) {
+                contentRef.current.style.width = `${finalPending}px`
+              }
+              restoreDragState()
               try {
                 ;(e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId)
               } catch {
                 // ignore if already released
               }
-              const raw = parseInt(contentRef.current.style.width, 10)
+              const raw = finalPending ?? parseInt(contentRef.current.style.width, 10)
               if (!Number.isNaN(raw)) {
                 const final = clampSheetWidth(raw)
                 setSheetWidth(final)
@@ -187,17 +227,16 @@ function SheetContent({
             }}
             onPointerCancel={() => {
               if (!dragging.current || !contentRef.current) return
-              dragging.current = false
-              contentRef.current.style.transition = ""
+              restoreDragState()
               contentRef.current.style.width = `${sheetWidth}px`
             }}
           >
-            <span className="bg-border group-hover/resize:bg-primary/70 h-10 w-0.5 rounded-full transition-colors" />
+            <span className="bg-border group-hover/resize:bg-primary/70 group-active/resize:bg-primary h-10 w-0.5 rounded-full transition-[background-color,scale] duration-micro ease-out-apple group-hover/resize:scale-y-115 group-active/resize:scale-y-125" />
           </div>
         )}
         {children}
         {showCloseButton && (
-          <SheetPrimitive.Close className="absolute top-3.5 right-3.5 z-20 flex size-7 items-center justify-center rounded-md opacity-70 ring-offset-background transition-all hover:bg-accent hover:opacity-100 focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none data-[state=open]:bg-secondary">
+          <SheetPrimitive.Close className="absolute top-3.5 right-3.5 z-20 flex size-7 items-center justify-center rounded-md opacity-70 ring-offset-background transition-[opacity,background-color,color,scale] duration-instant ease-out-apple hover:bg-accent hover:opacity-100 focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:outline-hidden active:scale-(--motion-scale-press-icon) disabled:pointer-events-none">
             <XIcon className="size-4" />
             <span className="sr-only">Close</span>
           </SheetPrimitive.Close>

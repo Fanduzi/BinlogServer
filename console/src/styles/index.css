@@ -31,6 +31,32 @@
   --sidebar-accent-foreground: oklch(0.18 0.016 262.17);
   --sidebar-border: oklch(0.895 0.007 255.34);
   --sidebar-ring: oklch(0.51 0.13 245);
+
+  /* Unified motion language — single source of truth for curves, cadence, and travel */
+  --motion-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --motion-ease-in: cubic-bezier(0.32, 0, 0.67, 0);
+  --motion-ease-sheet: cubic-bezier(0.32, 0.72, 0, 1);
+  --motion-ease-spring: cubic-bezier(0.22, 1.24, 0.36, 1);
+
+  --motion-duration-instant: 90ms;
+  --motion-duration-micro: 120ms;
+  --motion-duration-exit: 140ms;
+  --motion-duration-fast: 160ms;
+  --motion-duration-exit-sheet: 180ms;
+  --motion-duration-normal: 200ms;
+  --motion-duration-panel: 240ms;
+  --motion-duration-sheet: 280ms;
+  --motion-duration-spin: 750ms;
+  --motion-duration-shimmer: 1600ms;
+
+  --motion-travel-xs: 4px;
+  --motion-travel-sm: 6px;
+  --motion-travel-md: 8px;
+  --motion-scale-press: 0.98;
+  --motion-scale-press-icon: 0.95;
+  --motion-scale-press-card: 0.985;
+
+  --skeleton-sheen: oklch(1 0 0 / 55%);
 }
 
 .dark {
@@ -60,6 +86,8 @@
   --sidebar-accent-foreground: oklch(0.952 0.004 247.86);
   --sidebar-border: oklch(1 0 0 / 11%);
   --sidebar-ring: oklch(0.67 0.125 245);
+
+  --skeleton-sheen: oklch(1 0 0 / 8%);
 }
 
 @theme inline {
@@ -93,6 +121,27 @@
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
+
+  /* Global Tailwind transition & spinner defaults */
+  --default-transition-duration: var(--motion-duration-micro);
+  --default-transition-timing-function: var(--motion-ease-out);
+  --animate-spin: spin var(--motion-duration-spin) linear infinite;
+
+  /* Named easing utilities: ease-out-apple, ease-in-apple, ease-sheet, ease-spring-snappy */
+  --ease-out-apple: var(--motion-ease-out);
+  --ease-in-apple: var(--motion-ease-in);
+  --ease-sheet: var(--motion-ease-sheet);
+  --ease-spring-snappy: var(--motion-ease-spring);
+
+  /* Named duration utilities: duration-instant ... duration-sheet */
+  --transition-duration-instant: var(--motion-duration-instant);
+  --transition-duration-micro: var(--motion-duration-micro);
+  --transition-duration-exit: var(--motion-duration-exit);
+  --transition-duration-fast: var(--motion-duration-fast);
+  --transition-duration-exit-sheet: var(--motion-duration-exit-sheet);
+  --transition-duration-normal: var(--motion-duration-normal);
+  --transition-duration-panel: var(--motion-duration-panel);
+  --transition-duration-sheet: var(--motion-duration-sheet);
 }
 
 @layer base {
@@ -114,6 +163,117 @@
   }
 }
 
+/* Compositor-only keyframes (opacity + transform only; never fill-mode: forwards on enter transforms) */
+@keyframes motion-surface-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, calc(var(--motion-travel-xs) * -1), 0);
+  }
+}
+
+@keyframes motion-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes motion-icon-in {
+  from {
+    opacity: 0;
+    transform: scale(0.74);
+  }
+}
+
+@keyframes motion-icon-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+
+@keyframes motion-theme-icon-in {
+  from {
+    opacity: 0;
+    transform: scale(0.74) rotate(-18deg);
+  }
+}
+
+@keyframes motion-shimmer {
+  from {
+    transform: translate3d(-100%, 0, 0);
+  }
+  to {
+    transform: translate3d(100%, 0, 0);
+  }
+}
+
+@keyframes motion-live-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.42;
+  }
+}
+
+.motion-surface-in {
+  animation: motion-surface-in var(--motion-duration-fast) var(--motion-ease-out) backwards;
+}
+
+.motion-fade-in {
+  animation: motion-fade-in var(--motion-duration-fast) var(--motion-ease-out) backwards;
+}
+
+.motion-view-in {
+  animation: motion-fade-in var(--motion-duration-micro) var(--motion-ease-out) backwards;
+}
+
+.motion-icon-in {
+  animation: motion-icon-in var(--motion-duration-micro) var(--motion-ease-out) backwards;
+}
+
+.motion-icon-pop {
+  animation: motion-icon-pop var(--motion-duration-fast) var(--motion-ease-spring) backwards;
+}
+
+.motion-theme-icon-in {
+  animation: motion-theme-icon-in var(--motion-duration-fast) var(--motion-ease-out) backwards;
+}
+
+.motion-live-dot {
+  animation: motion-live-breathe 1.2s ease-in-out infinite;
+}
+
+/* Atomic 1-frame theme switch lock applied by ThemeProvider */
+.theme-switching *,
+.theme-switching *::before,
+.theme-switching *::after {
+  transition: none !important;
+}
+
+/* Unify Sonner's 400ms/500ms default transitions with our console motion language */
+[data-sonner-toaster] {
+  transition: transform var(--motion-duration-normal) var(--motion-ease-out) !important;
+}
+
+[data-sonner-toast] {
+  transition:
+    transform var(--motion-duration-normal) var(--motion-ease-out),
+    opacity var(--motion-duration-normal) var(--motion-ease-out),
+    box-shadow var(--motion-duration-micro) var(--motion-ease-out) !important;
+}
+
+[data-sonner-toast][data-removed="true"] {
+  transition:
+    transform var(--motion-duration-exit) var(--motion-ease-in),
+    opacity var(--motion-duration-exit) var(--motion-ease-in) !important;
+}
+
+[data-sonner-toast][data-swiping="true"] {
+  transition: none !important;
+}
+
 @media (forced-colors: active) {
   :focus-visible {
     outline: 2px solid Highlight;
@@ -121,13 +281,67 @@
   }
 }
 
+/* Surgical reduced-motion fallback: kill spatial travel, scale, shake & shimmer; preserve crisp opacity cues & Radix animationend */
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+  :root {
+    --motion-ease-out: linear;
+    --motion-ease-in: linear;
+    --motion-ease-sheet: linear;
+    --motion-ease-spring: linear;
+    --motion-duration-instant: 0.01ms;
+    --motion-duration-micro: 0.01ms;
+    --motion-duration-exit: 60ms;
+    --motion-duration-fast: 80ms;
+    --motion-duration-exit-sheet: 60ms;
+    --motion-duration-normal: 80ms;
+    --motion-duration-panel: 0.01ms;
+    --motion-duration-sheet: 80ms;
+    --motion-travel-xs: 0px;
+    --motion-travel-sm: 0px;
+    --motion-travel-md: 0px;
+    --motion-scale-press: 1;
+    --motion-scale-press-icon: 1;
+    --motion-scale-press-card: 1;
+  }
+
+  [data-state="open"],
+  [data-state="closed"] {
+    --tw-enter-translate-x: 0 !important;
+    --tw-enter-translate-y: 0 !important;
+    --tw-exit-translate-x: 0 !important;
+    --tw-exit-translate-y: 0 !important;
+    --tw-enter-scale: 1 !important;
+    --tw-exit-scale: 1 !important;
+    --tw-enter-rotate: 0 !important;
+    --tw-exit-rotate: 0 !important;
+  }
+
+  .motion-icon-in,
+  .motion-icon-pop,
+  .motion-theme-icon-in {
+    animation-name: motion-fade-in;
+    animation-duration: 60ms;
+    animation-timing-function: linear;
+  }
+
+  [data-slot="skeleton"]::after {
+    animation: none !important;
+    display: none !important;
+  }
+
+  /* Replace rotary spin with calm opacity breathing so in-progress work remains legible */
+  .animate-spin {
+    animation: motion-live-breathe 1.6s ease-in-out infinite !important;
+  }
+
+  [data-sonner-toast] {
+    transform: none !important;
+    transition: opacity 80ms linear !important;
+  }
+
+  html,
+  body,
+  * {
     scroll-behavior: auto !important;
   }
 }

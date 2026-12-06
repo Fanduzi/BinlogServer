@@ -315,7 +315,7 @@ export function BatchCreateProvider({ children }: { children: ReactNode }) {
             {preview.rows.length > 0 && (
               <DataTable
                 testid='batch-preview-table'
-                className='max-h-72 overflow-auto'
+                className='motion-fade-in max-h-72 overflow-auto'
                 rows={preview.rows}
                 rowKey={(row) => String(row.lineNo)}
                 rowProps={(row) => ({ 'data-valid': row.valid ? 'true' : 'false' })}

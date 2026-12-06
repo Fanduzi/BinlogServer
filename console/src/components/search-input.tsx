@@ -35,7 +35,7 @@ export function SearchInput({
           type='button'
           aria-label={t('filter.clearInput')}
           onClick={() => onValueChange('')}
-          className='text-muted-foreground hover:text-foreground absolute top-1/2 right-1.5 flex size-6 -translate-y-1/2 items-center justify-center rounded-sm transition-colors'
+          className='motion-icon-in text-muted-foreground hover:text-foreground duration-instant ease-out-apple absolute top-1/2 right-1.5 flex size-6 -translate-y-1/2 items-center justify-center rounded-sm transition-[color,background-color,scale] active:scale-(--motion-scale-press-icon)'
         >
           <X className='size-3.5' />
         </button>

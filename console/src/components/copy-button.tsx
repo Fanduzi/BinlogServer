@@ -35,6 +35,7 @@ export function CopyButton({
 }) {
   const { t } = useI18n()
   const [copied, setCopied] = useState(false)
+  const [copyCount, setCopyCount] = useState(0)
   const timerRef = useRef<number | null>(null)
 
   useEffect(
@@ -50,6 +51,7 @@ export function CopyButton({
     const ok = await copyToClipboard(text)
     if (ok) {
       setCopied(true)
+      setCopyCount((n) => n + 1)
       if (timerRef.current != null) window.clearTimeout(timerRef.current)
       timerRef.current = window.setTimeout(() => setCopied(false), 1800)
       if (successToast) toast.success(successToast)
@@ -76,11 +78,16 @@ export function CopyButton({
       )}
       onClick={(e) => void onCopy(e)}
     >
-      {copied ? (
-        <Check className='size-3.5 text-emerald-600 dark:text-emerald-400' />
-      ) : (
-        <Copy className='size-3.5' />
-      )}
+      <span className='inline-grid size-3.5 shrink-0 place-items-center'>
+        {copied ? (
+          <Check
+            key={`copied-${copyCount}`}
+            className='motion-icon-pop size-3.5 text-emerald-600 dark:text-emerald-400'
+          />
+        ) : (
+          <Copy key='idle' className='motion-icon-in size-3.5' />
+        )}
+      </span>
       {!iconOnly && <span>{copied ? doneText : idleText}</span>}
     </Button>
   )

@@ -1,7 +1,8 @@
 // The card every Console page is built from (the Vue panel-card): an icon and
 // title, an optional hint or actions on the right, then the body.
-import type { ComponentType, ReactNode } from 'react'
+import type { ComponentType, ReactNode, Ref } from 'react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { useValuePulse } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 
 export function Panel({
@@ -48,15 +49,23 @@ export function StatCell({
   label,
   value,
   testid,
+  pulseEnabled = false,
 }: {
   label: ReactNode
   value: ReactNode
   testid?: string
+  pulseEnabled?: boolean
 }) {
+  const pulseKey = typeof value === 'number' || typeof value === 'string' ? value : ''
+  const pulseRef = useValuePulse(
+    pulseKey,
+    pulseEnabled && (typeof value === 'number' || typeof value === 'string'),
+  )
   return (
     <div className='bg-muted/45 min-w-0 rounded-lg border px-3.5 py-2.5'>
       <p className='text-muted-foreground text-xs'>{label}</p>
       <strong
+        ref={pulseRef as Ref<HTMLElement>}
         className='mt-0.5 block text-2xl font-semibold tracking-tight tabular-nums'
         data-testid={testid}
       >

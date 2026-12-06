@@ -1,12 +1,14 @@
 // KPI posture strip: semantic colors stay calm when zero, activate when non-zero,
 // and clicking an active filter card on Tasks/Alerts toggles it back off.
+import type { Ref } from 'react'
 import { Bug, CircleCheck, Hourglass, Layers, Loader, Play, TriangleAlert } from 'lucide-react'
 import { useObservation } from '@/context/observation'
 import type { DashboardSummary } from '@/lib/api'
-import { useApplyQuickFilter, useTaskFilter } from './filter-context'
 import { useI18n } from '@/lib/i18n'
+import { useValuePulse } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 import type { QuickFilter } from './filter'
+import { useApplyQuickFilter, useTaskFilter } from './filter-context'
 
 const cards = [
   {
@@ -50,14 +52,78 @@ const cards = [
 
 const labelKey: Record<string, string> = { all: 'metrics.total' }
 
+function KpiCard({
+  card,
+  val,
+  isActive,
+  initialized,
+  onFilter,
+}: {
+  card: (typeof cards)[number]
+  val: number
+  isActive: boolean
+  initialized: boolean
+  onFilter: (f: QuickFilter) => void
+}) {
+  const { t } = useI18n()
+  const valueRef = useValuePulse(val, initialized)
+  const lit = val > 0
+  return (
+    <button
+      type='button'
+      data-testid={`kpi-${card.filter}`}
+      data-active={isActive}
+      aria-pressed={isActive}
+      onClick={() => onFilter(card.filter)}
+      className={cn(
+        'bg-card hover:bg-accent/60 duration-micro ease-out-apple rounded-lg border px-3 py-2.5 text-left shadow-xs transition-[background-color,border-color,box-shadow,scale] active:scale-(--motion-scale-press-card)',
+        'data-[active=true]:border-primary/60 data-[active=true]:ring-ring/50 data-[active=true]:ring-2',
+        card.filter === 'all' && 'col-span-2 sm:col-span-2 xl:col-span-1',
+        card.variant === 'danger' &&
+          (lit ? 'border-l-3 border-l-red-500' : 'border-l-3 border-l-border'),
+        card.variant === 'warning' &&
+          (lit ? 'border-l-3 border-l-amber-500' : 'border-l-3 border-l-border'),
+        card.variant === 'success' &&
+          (lit ? 'border-l-3 border-l-emerald-500' : 'border-l-3 border-l-border'),
+      )}
+    >
+      <p className='text-muted-foreground flex items-center gap-1.5 text-xs'>
+        <card.icon
+          className={cn(
+            'duration-fast ease-out-apple size-3.5 shrink-0 transition-colors',
+            lit && card.variant === 'danger' && 'text-red-600 dark:text-red-400',
+            lit && card.variant === 'warning' && 'text-amber-600 dark:text-amber-400',
+            lit && card.variant === 'success' && 'text-emerald-600 dark:text-emerald-400',
+          )}
+        />
+        <span className='truncate'>{t(labelKey[card.filter] || `metrics.${card.filter}`)}</span>
+      </p>
+      <strong
+        ref={valueRef as Ref<HTMLElement>}
+        className={cn(
+          'duration-fast ease-out-apple mt-0.5 block text-xl font-semibold tracking-tight tabular-nums transition-colors sm:text-2xl',
+          lit && card.variant === 'danger' && 'text-red-600 dark:text-red-400',
+          lit && card.variant === 'warning' && 'text-amber-700 dark:text-amber-300',
+          lit && card.variant === 'success' && 'text-emerald-700 dark:text-emerald-400',
+        )}
+        data-testid={card.valueTestid}
+      >
+        {val}
+      </strong>
+    </button>
+  )
+}
+
 export function MetricGrid({
   summary,
   active,
   onFilter,
+  initialized = false,
 }: {
   summary: DashboardSummary
   active: QuickFilter
   onFilter: (f: QuickFilter) => void
+  initialized?: boolean
 }) {
   const { t } = useI18n()
   const total = summary.total
@@ -66,85 +132,43 @@ export function MetricGrid({
   const delayedCount = Math.min(Math.max(0, total - dangerCount), summary.delayed)
   const normalCount = Math.min(Math.max(0, total - dangerCount - delayedCount), summary.normal)
 
+  // Cumulative GPU scaleX ratios: red overlays amber, amber overlays emerald — zero layout reflow.
+  const dangerRatio = total > 0 ? dangerCount / total : 0
+  const delayedCumulativeRatio = total > 0 ? (dangerCount + delayedCount) / total : 0
+  const normalCumulativeRatio = total > 0 ? (dangerCount + delayedCount + normalCount) / total : 0
+
   return (
     <section className='flex flex-col gap-2' aria-label={t('drawerUx.healthPosture')}>
       <div className='grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-7'>
-        {cards.map((card) => {
-          const val = summary[card.field]
-          const isActive = active === card.filter
-          const lit = val > 0
-          return (
-            <button
-              key={card.filter}
-              type='button'
-              data-testid={`kpi-${card.filter}`}
-              data-active={isActive}
-              aria-pressed={isActive}
-              onClick={() => onFilter(card.filter)}
-              className={cn(
-                'bg-card hover:bg-accent/60 rounded-lg border px-3 py-2.5 text-left shadow-xs transition-colors',
-                'data-[active=true]:border-primary/60 data-[active=true]:ring-ring/50 data-[active=true]:ring-2',
-                card.filter === 'all' && 'col-span-2 sm:col-span-2 xl:col-span-1',
-                card.variant === 'danger' &&
-                  (lit ? 'border-l-3 border-l-red-500' : 'border-l-3 border-l-border'),
-                card.variant === 'warning' &&
-                  (lit ? 'border-l-3 border-l-amber-500' : 'border-l-3 border-l-border'),
-                card.variant === 'success' &&
-                  (lit ? 'border-l-3 border-l-emerald-500' : 'border-l-3 border-l-border'),
-              )}
-            >
-              <p className='text-muted-foreground flex items-center gap-1.5 text-xs'>
-                <card.icon
-                  className={cn(
-                    'size-3.5 shrink-0',
-                    lit && card.variant === 'danger' && 'text-red-600 dark:text-red-400',
-                    lit && card.variant === 'warning' && 'text-amber-600 dark:text-amber-400',
-                    lit && card.variant === 'success' && 'text-emerald-600 dark:text-emerald-400',
-                  )}
-                />
-                <span className='truncate'>
-                  {t(labelKey[card.filter] || `metrics.${card.filter}`)}
-                </span>
-              </p>
-              <strong
-                className={cn(
-                  'mt-0.5 block text-xl font-semibold tracking-tight tabular-nums sm:text-2xl',
-                  lit && card.variant === 'danger' && 'text-red-600 dark:text-red-400',
-                  lit && card.variant === 'warning' && 'text-amber-700 dark:text-amber-300',
-                  lit && card.variant === 'success' && 'text-emerald-700 dark:text-emerald-400',
-                )}
-                data-testid={card.valueTestid}
-              >
-                {val}
-              </strong>
-            </button>
-          )
-        })}
+        {cards.map((card) => (
+          <KpiCard
+            key={card.filter}
+            card={card}
+            val={summary[card.field]}
+            isActive={active === card.filter}
+            initialized={initialized}
+            onFilter={onFilter}
+          />
+        ))}
       </div>
       {total > 0 && (
         <div
-          className='bg-muted flex h-1 w-full overflow-hidden rounded-full'
+          className='bg-muted relative h-1 w-full overflow-hidden rounded-full'
           role='presentation'
           aria-hidden='true'
         >
-          {dangerCount > 0 && (
-            <div
-              className='bg-red-500 transition-[width] duration-200'
-              style={{ width: `${(dangerCount / total) * 100}%` }}
-            />
-          )}
-          {delayedCount > 0 && (
-            <div
-              className='bg-amber-500 transition-[width] duration-200'
-              style={{ width: `${(delayedCount / total) * 100}%` }}
-            />
-          )}
-          {normalCount > 0 && (
-            <div
-              className='bg-emerald-500 transition-[width] duration-200'
-              style={{ width: `${(normalCount / total) * 100}%` }}
-            />
-          )}
+          <div
+            className='duration-normal ease-out-apple absolute inset-0 origin-left bg-emerald-500 transition-transform'
+            style={{ transform: `scaleX(${normalCumulativeRatio})` }}
+          />
+          <div
+            className='duration-normal ease-out-apple absolute inset-0 origin-left bg-amber-500 transition-transform'
+            style={{ transform: `scaleX(${delayedCumulativeRatio})` }}
+          />
+          <div
+            className='duration-normal ease-out-apple absolute inset-0 origin-left bg-red-500 transition-transform'
+            style={{ transform: `scaleX(${dangerRatio})` }}
+          />
         </div>
       )}
     </section>
@@ -153,8 +177,15 @@ export function MetricGrid({
 
 /** The KPI strip the shell shows above every page, as App.vue does. */
 export function ShellMetricGrid() {
-  const { dashboard } = useObservation()
+  const { dashboard, initialized } = useObservation()
   const { activeQuick } = useTaskFilter()
   const applyQuick = useApplyQuickFilter()
-  return <MetricGrid summary={dashboard.summary} active={activeQuick} onFilter={applyQuick} />
+  return (
+    <MetricGrid
+      summary={dashboard.summary}
+      active={activeQuick}
+      onFilter={applyQuick}
+      initialized={initialized}
+    />
+  )
 }
