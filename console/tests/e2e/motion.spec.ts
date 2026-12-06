@@ -155,21 +155,59 @@ test('rapid interruptible Command Palette toggles never snap backdrop or leave s
         window.dispatchEvent(
           new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }),
         )
-        window.setTimeout(() => {
+        let tries = 0
+        const waitMidEntry = () => {
           const ov = document.querySelector('[data-slot="dialog-overlay"]')
-          const atEsc = ov ? parseFloat(getComputedStyle(ov).opacity) : 0
-          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-          requestAnimationFrame(() => {
-            const ov2 = document.querySelector('[data-slot="dialog-overlay"]')
-            const nextFrame = ov2 ? parseFloat(getComputedStyle(ov2).opacity) : 0
-            resolve({ atEsc, nextFrame })
-          })
-        }, 40)
+          const op = ov ? parseFloat(getComputedStyle(ov).opacity) : 0
+          if ((op > 0.05 && op < 0.92) || ++tries > 30) {
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+            requestAnimationFrame(() => {
+              const ov2 = document.querySelector('[data-slot="dialog-overlay"]')
+              const nextFrame = ov2 ? parseFloat(getComputedStyle(ov2).opacity) : 0
+              resolve({ atEsc: op, nextFrame })
+            })
+            return
+          }
+          requestAnimationFrame(waitMidEntry)
+        }
+        requestAnimationFrame(waitMidEntry)
       }),
   )
-  expect(overlaySample.atEsc).toBeGreaterThan(0)
+  expect(overlaySample.atEsc).toBeGreaterThan(0.05)
   expect(overlaySample.atEsc).toBeLessThan(0.95)
   expect(overlaySample.nextFrame).toBeLessThanOrEqual(overlaySample.atEsc + 0.08)
+  await expect(page.getByTestId('command-palette')).toHaveCount(0)
+
+  // Triggering a real light->dark theme change from Command Palette must keep its exit fade
+  // (not snap opacity to 0 on frame 1 when .theme-switching locks surface colors).
+  await page.getByTestId('theme-toggle').click() // system -> light
+  await page.evaluate(() => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }))
+  })
+  await expect(page.getByTestId('command-palette')).toBeVisible()
+  await page.waitForTimeout(200)
+  await page.getByTestId('command-palette-input').fill('theme')
+  await expect(page.locator('#cmd-opt-act-theme')).toBeVisible()
+  const themeExit = await page.evaluate(
+    () =>
+      new Promise<{ samples: number[]; dark: boolean }>((resolve) => {
+        const opt = document.querySelector<HTMLButtonElement>('#cmd-opt-act-theme')
+        opt?.click()
+        const samples: number[] = []
+        const tick = () => {
+          const dlg = document.querySelector('[data-testid="command-palette"]')
+          samples.push(dlg ? parseFloat(getComputedStyle(dlg).opacity) : 0)
+          if (samples.length < 5) {
+            requestAnimationFrame(tick)
+          } else {
+            resolve({ samples, dark: document.documentElement.classList.contains('dark') })
+          }
+        }
+        requestAnimationFrame(tick)
+      }),
+  )
+  expect(themeExit.dark).toBe(true)
+  expect(themeExit.samples.some((op) => op > 0.05 && op < 0.99)).toBe(true)
   await expect(page.getByTestId('command-palette')).toHaveCount(0)
 
   for (let i = 0; i < 6; i++) {

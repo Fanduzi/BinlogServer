@@ -415,8 +415,8 @@
   animation: motion-live-breathe 1.2s ease-in-out infinite;
 }
 
-/* Atomic 1-frame theme switch lock applied by ThemeProvider */
-.theme-switching *,
+/* Atomic 1-frame theme switch lock applied by ThemeProvider (preserves opacity/transform transitions on active modals/sheets) */
+.theme-switching *:not(.motion-overlay):not(.motion-dialog):not(.motion-sheet),
 .theme-switching *::before,
 .theme-switching *::after {
   transition: none !important;
