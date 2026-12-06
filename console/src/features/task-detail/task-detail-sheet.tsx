@@ -1,7 +1,7 @@
 // Task detail drawer, ported from frontend/src/components/TaskDetailDrawer.vue
 // plus its handlers in App.vue. Rendered by the /tasks/$taskId and
 // /alerts/$taskId routes, so a detail link opens directly.
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   CircleAlert,
   Clock,
@@ -73,6 +73,7 @@ import { inlineErrorText } from '@/lib/errors'
 import { createLatest } from '@/lib/latest'
 import { pollUntil } from '@/lib/poll'
 import { useI18n } from '@/lib/i18n'
+import { prefersReducedMotion } from '@/lib/motion'
 import { notifyError, notifyErrorAsync } from '@/lib/notify'
 import { formatBytes } from '@/lib/time'
 import { cn } from '@/lib/utils'
@@ -138,12 +139,49 @@ export function TaskDetailSheet({ taskId, onClose }: { taskId: string; onClose: 
   const task = detail?.task ?? null
   const activeTaskIdRef = useRef<string | null>(taskId)
   activeTaskIdRef.current = taskId
+  const [closing, setClosing] = useState(false)
+  const closingRef = useRef(false)
+  const closeTimerRef = useRef<number | null>(null)
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
+
+  const clearCloseTimer = useCallback(() => {
+    if (closeTimerRef.current != null) {
+      window.clearTimeout(closeTimerRef.current)
+      closeTimerRef.current = null
+    }
+  }, [])
+
+  const finishClose = useCallback(() => {
+    clearCloseTimer()
+    if (!closingRef.current) return
+    closingRef.current = false
+    onCloseRef.current()
+  }, [clearCloseTimer])
+
+  const requestClose = useCallback(() => {
+    if (closingRef.current) return
+    if (prefersReducedMotion()) {
+      onCloseRef.current()
+      return
+    }
+    closingRef.current = true
+    setClosing(true)
+    clearCloseTimer()
+    closeTimerRef.current = window.setTimeout(finishClose, 220)
+  }, [clearCloseTimer, finishClose])
+
   useEffect(() => {
     activeTaskIdRef.current = taskId
+    clearCloseTimer()
+    closingRef.current = false
+    setClosing(false)
     return () => {
       activeTaskIdRef.current = null
+      clearCloseTimer()
+      closingRef.current = false
     }
-  }, [taskId])
+  }, [taskId, clearCloseTimer])
   const reloadRef = useRef(reload)
   reloadRef.current = reload
   const currentTaskRef = useRef(task)
@@ -267,7 +305,7 @@ export function TaskDetailSheet({ taskId, onClose }: { taskId: string; onClose: 
       setConfirmDelete(false)
       toast.success(t('msg.taskDeleted', { id }))
       await refresh()
-      if (activeTaskIdRef.current === String(id)) onClose()
+      if (activeTaskIdRef.current === String(id)) requestClose()
     } catch (err) {
       notifyError(err)
     } finally {
@@ -350,12 +388,15 @@ export function TaskDetailSheet({ taskId, onClose }: { taskId: string; onClose: 
 
   // Without a valid token only the auth dialog shows; the drawer opens once the token is saved.
   return (
-    <Sheet open={!needsAuth} onOpenChange={(open) => !open && onClose()}>
+    <Sheet open={!needsAuth && !closing} onOpenChange={(open) => !open && requestClose()}>
       <SheetContent
         data-testid='task-drawer'
         resizable
         storageKey='binlog_console_detail_width'
         resizeLabel={t('drawerUx.resizeHandle')}
+        onAnimationEnd={(e) => {
+          if (e.target === e.currentTarget && closingRef.current) finishClose()
+        }}
         className='w-full gap-0 overflow-y-auto p-0 sm:max-w-[min(72vw,1200px)]'
       >
         <SheetHeader className='bg-background/95 sticky top-0 z-10 gap-2.5 border-b px-4 py-3 pr-12 backdrop-blur-sm'>
@@ -381,7 +422,7 @@ export function TaskDetailSheet({ taskId, onClose }: { taskId: string; onClose: 
               </ToneBadge>
             )}
             {settling && (
-              <span className='text-muted-foreground inline-flex items-center gap-1 text-xs'>
+              <span className='motion-surface-in text-muted-foreground inline-flex items-center gap-1 text-xs'>
                 <Loader2 className='size-3 animate-spin' />
                 {t('drawerUx.settling')}
               </span>
@@ -499,6 +540,7 @@ export function TaskDetailSheet({ taskId, onClose }: { taskId: string; onClose: 
 
         {detail && task && (
           <DetailBody
+            key={task.id}
             detail={detail}
             now={nowRefMs()}
             pendingAction={pendingAction}
@@ -795,7 +837,7 @@ function DetailBody({
   }
 
   return (
-    <div className='flex min-w-0 flex-col gap-4 p-4'>
+    <div className='motion-fade-in flex min-w-0 flex-col gap-4 p-4'>
       <section className='bg-card min-w-0 rounded-lg border p-4 shadow-xs'>
         <div className='text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-1 text-xs'>
           <span className='font-mono' data-testid='task-drawer-source'>
@@ -1267,19 +1309,28 @@ function DetailBody({
               </p>
             )}
             {pitrError ? (
-              <p className='text-destructive mt-2 text-sm break-all' data-testid='task-pitr-error'>
+              <p
+                className='motion-surface-in text-destructive mt-2 text-sm break-all'
+                data-testid='task-pitr-error'
+              >
                 {pitrError}
               </p>
             ) : pitrCommand ? (
-              <pre className={pre} data-testid='task-pitr-command'>
+              <pre className={cn('motion-fade-in', pre)} data-testid='task-pitr-command'>
                 {pitrCommand}
               </pre>
             ) : pitrNote ? (
-              <p className='text-muted-foreground mt-2 text-sm' data-testid='task-pitr-command'>
+              <p
+                className='motion-fade-in text-muted-foreground mt-2 text-sm'
+                data-testid='task-pitr-command'
+              >
                 {pitrNote}
               </p>
             ) : pitrResult ? (
-              <p className='text-muted-foreground mt-2 text-sm' data-testid='task-pitr-command'>
+              <p
+                className='motion-fade-in text-muted-foreground mt-2 text-sm'
+                data-testid='task-pitr-command'
+              >
                 {t('detail.pitrEmpty')}
               </p>
             ) : null}

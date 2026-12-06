@@ -54,7 +54,12 @@ export function DataTable<T>({
 }) {
   const showSkeleton = loading && rows.length === 0
   return (
-    <div className={cn('bg-card min-w-0 overflow-hidden rounded-lg border', className)}>
+    <div
+      className={cn(
+        'bg-card min-w-0 overflow-hidden rounded-lg border [contain:layout_style]',
+        className,
+      )}
+    >
       <Table
         data-testid={testid}
         className='border-separate border-spacing-0 [&_tbody_tr:last-child_td]:border-b-0 [&_td]:border-b [&_th]:border-b'

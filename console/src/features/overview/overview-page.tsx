@@ -21,10 +21,10 @@ export function OverviewPage() {
               : t('drawerUx.overviewClusterNote')}
           </p>
           {!overview.single_process && (
-            <Button asChild variant='ghost' size='xs' className='text-primary'>
+            <Button asChild variant='ghost' size='xs' className='group text-primary'>
               <Link to='/workers'>
                 <span>{t('drawerUx.viewWorkers')}</span>
-                <ArrowRight className='size-3.5' />
+                <ArrowRight className='duration-instant ease-out-apple size-3.5 transition-transform group-hover:translate-x-0.5' />
               </Link>
             </Button>
           )}

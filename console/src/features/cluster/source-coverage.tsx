@@ -81,7 +81,7 @@ export function SourceCoveragePanel() {
                   }
                 }}
                 className={cn(
-                  'group bg-muted/35 hover:bg-accent/60 hover:border-primary/40 flex min-w-0 cursor-pointer items-start justify-between gap-2 rounded-lg border px-3 py-2.5 text-left transition-colors',
+                  'group bg-muted/35 hover:bg-accent/60 hover:border-primary/40 duration-micro ease-out-apple flex min-w-0 cursor-pointer items-start justify-between gap-2 rounded-lg border px-3 py-2.5 text-left transition-[background-color,border-color,box-shadow,scale] active:scale-(--motion-scale-press-card)',
                   hasAbnormal && 'border-l-3 border-l-red-500',
                   !hasAbnormal && hasDelayed && 'border-l-3 border-l-amber-500',
                 )}
@@ -115,7 +115,7 @@ export function SourceCoveragePanel() {
                   label={t('drawerUx.copySourceAddr')}
                   successToast={t('drawerUx.sourceCopied', { source: addr })}
                   onClickStopPropagation
-                  className='opacity-70 group-hover:opacity-100'
+                  className='duration-micro ease-out-apple opacity-65 transition-opacity group-hover:opacity-100'
                 />
               </div>
             )

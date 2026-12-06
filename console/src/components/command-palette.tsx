@@ -299,6 +299,7 @@ export function CommandPalette({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         showCloseButton={false}
+        motionPreset='palette'
         data-testid='command-palette'
         className='gap-0 overflow-hidden p-0 sm:max-w-[540px]'
       >
@@ -350,7 +351,7 @@ export function CommandPalette({
                       onMouseEnter={() => setActiveIndex(idx)}
                       onClick={item.run}
                       className={cn(
-                        'flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-sm transition-colors',
+                        'flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-sm transition-none',
                         active ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/60',
                       )}
                     >

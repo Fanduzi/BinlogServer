@@ -36,10 +36,37 @@ export function resolveTheme(mode: ThemeMode, systemDark = prefersDark()): Resol
   return systemDark ? 'dark' : 'light'
 }
 
+let themeSwitchRaf = 0
+
 function applyThemeToDom(resolved: ResolvedTheme) {
   if (typeof document === 'undefined') return
-  document.documentElement.classList.toggle('dark', resolved === 'dark')
-  document.documentElement.style.colorScheme = resolved
+  const root = document.documentElement
+  const wantDark = resolved === 'dark'
+  const changed = root.classList.contains('dark') !== wantDark
+
+  if (changed) {
+    if (themeSwitchRaf && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(themeSwitchRaf)
+      themeSwitchRaf = 0
+    }
+    // Lock all surface transitions for 1 frame so light/dark swap lands atomically without muddy half-flashes.
+    root.classList.add('theme-switching')
+  }
+
+  root.classList.toggle('dark', wantDark)
+  root.style.colorScheme = resolved
+
+  if (changed) {
+    void root.offsetHeight
+    if (typeof requestAnimationFrame === 'function') {
+      themeSwitchRaf = requestAnimationFrame(() => {
+        root.classList.remove('theme-switching')
+        themeSwitchRaf = 0
+      })
+    } else {
+      root.classList.remove('theme-switching')
+    }
+  }
 }
 
 interface ThemeValue {

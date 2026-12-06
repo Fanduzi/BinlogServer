@@ -46,6 +46,7 @@ import { Switch } from '@/components/ui/switch'
 import { useObservation } from '@/context/observation'
 import { adoptTask, createTask, updateTask, type AnyRecord } from '@/lib/api'
 import { useI18n } from '@/lib/i18n'
+import { shakeElement } from '@/lib/motion'
 import { notifyError } from '@/lib/notify'
 import { cn } from '@/lib/utils'
 import { isLeftoverDiskTask } from '../task-detail/detail-format'
@@ -183,6 +184,7 @@ export function TaskFormProvider({ children }: { children: ReactNode }) {
         const el = document.querySelector<HTMLElement>(`[data-testid="${testid}"]`)
         el?.focus()
         el?.scrollIntoView({ block: 'nearest' })
+        shakeElement(el?.closest<HTMLElement>('[data-field-group]') ?? el)
       }
       return
     }
@@ -323,11 +325,18 @@ function Field({
   children: ReactNode
 }) {
   return (
-    <div className={cn('flex min-w-0 flex-col gap-1.5', className)}>
-      <Label className={cn(error && 'text-destructive')}>{label}</Label>
+    <div data-field-group='' className={cn('flex min-w-0 flex-col gap-1.5', className)}>
+      <Label
+        className={cn(
+          'duration-micro ease-out-apple transition-colors',
+          error && 'text-destructive',
+        )}
+      >
+        {label}
+      </Label>
       {children}
       {error ? (
-        <p role='alert' className='text-destructive text-xs leading-snug'>
+        <p role='alert' className='motion-surface-in text-destructive text-xs leading-snug'>
           {error}
         </p>
       ) : (
@@ -549,7 +558,7 @@ function FormFields({
           </Field>
           {showFilePos && (
             <>
-              <Field label={t('form.file')} error={errors.file}>
+              <Field label={t('form.file')} error={errors.file} className='motion-surface-in'>
                 <Input
                   data-testid='task-form-file'
                   aria-invalid={Boolean(errors.file)}
@@ -561,7 +570,7 @@ function FormFields({
                   }}
                 />
               </Field>
-              <Field label={t('form.position')} error={errors.pos}>
+              <Field label={t('form.position')} error={errors.pos} className='motion-surface-in'>
                 <NumberInput
                   data-testid='task-form-pos'
                   aria-invalid={Boolean(errors.pos)}
@@ -576,7 +585,11 @@ function FormFields({
             </>
           )}
           {showGtid && (
-            <Field label={t('form.gtidSet')} error={errors.gtid_set} className='sm:col-span-3'>
+            <Field
+              label={t('form.gtidSet')}
+              error={errors.gtid_set}
+              className='motion-surface-in sm:col-span-3'
+            >
               <Input
                 data-testid='task-form-gtid'
                 aria-invalid={Boolean(errors.gtid_set)}

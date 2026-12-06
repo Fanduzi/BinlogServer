@@ -79,7 +79,10 @@ export function SourceLookupPanel() {
         <Timestamp value={dashboard.generated_at} />
       </div>
       {lookup.checked && (
-        <div className='mt-3 flex items-center gap-2 text-sm' data-testid='source-lookup-result'>
+        <div
+          className='motion-surface-in mt-3 flex items-center gap-2 text-sm'
+          data-testid='source-lookup-result'
+        >
           <ToneBadge
             tone={lookup.exists ? 'success' : 'info'}
             showDot

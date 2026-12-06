@@ -62,7 +62,10 @@ export function Header({
       <Separator orientation='vertical' className='h-5' />
       <div className='min-w-0 flex-1'>
         <div className='flex min-w-0 items-baseline gap-2'>
-          <h1 className='shrink-0 truncate text-sm font-semibold sm:text-base'>
+          <h1
+            key={currentViewKey(pathname)}
+            className='motion-view-in shrink-0 truncate text-sm font-semibold sm:text-base'
+          >
             {t(currentViewKey(pathname))}
           </h1>
           <span className='text-muted-foreground hidden truncate text-xs xl:inline'>
@@ -94,17 +97,17 @@ export function Header({
               aria-pressed={autoRefresh}
               onClick={() => setAutoRefresh(!autoRefresh)}
               className={cn(
-                'hover:bg-accent hidden h-full items-center gap-1.5 rounded-l-md border-r px-2.5 text-xs transition-colors sm:inline-flex',
+                'hover:bg-accent duration-instant ease-out-apple hidden h-full items-center gap-1.5 rounded-l-md border-r px-2.5 text-xs transition-colors sm:inline-flex',
                 lastSyncFailed ? 'text-destructive' : 'text-muted-foreground hover:text-foreground',
               )}
             >
               <span
                 className={cn(
-                  'size-1.5 rounded-full',
+                  'duration-fast ease-out-apple size-1.5 rounded-full transition-colors',
                   lastSyncFailed
                     ? 'bg-destructive'
                     : autoRefresh
-                      ? 'bg-emerald-500'
+                      ? cn('bg-emerald-500', loading && 'motion-live-dot')
                       : 'bg-muted-foreground/40',
                 )}
               />
@@ -125,7 +128,7 @@ export function Header({
               aria-label={t('btn.refresh')}
               disabled={loading}
               onClick={() => void refresh()}
-              className='hover:bg-accent inline-flex h-full items-center justify-center rounded-md px-2 text-xs font-medium transition-colors disabled:pointer-events-none disabled:opacity-50 sm:rounded-l-none'
+              className='hover:bg-accent duration-instant ease-out-apple inline-flex h-full items-center justify-center rounded-md px-2 text-xs font-medium transition-[background-color,color,opacity,scale] active:not-disabled:scale-(--motion-scale-press-icon) disabled:pointer-events-none disabled:opacity-50 sm:rounded-l-none'
             >
               <RotateCw className={cn('size-3.5', loading && 'animate-spin')} />
             </button>
@@ -166,7 +169,9 @@ export function Header({
             aria-label={t('theme.switchTooltip', { mode: themeLabel })}
             onClick={cycleTheme}
           >
-            <ThemeIcon className='size-4' />
+            <span className='inline-grid size-4 place-items-center'>
+              <ThemeIcon key={theme} className='motion-theme-icon-in size-4' />
+            </span>
           </Button>
         </TooltipTrigger>
         <TooltipContent>{t('theme.switchTooltip', { mode: themeLabel })}</TooltipContent>

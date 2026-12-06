@@ -7,7 +7,6 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ChevronUp,
   CircleAlert,
   CircleCheck,
   Database,
@@ -154,7 +153,7 @@ export function TasksPage({ view, children }: { view: 'tasks' | 'alerts'; childr
   const pageCount = Math.max(1, Math.ceil(total / pager.pageSize))
 
   const stickyCell =
-    'bg-card group-hover/row:bg-secondary group-data-[state=selected]/row:bg-accent sticky right-0 z-10 border-l shadow-[-6px_0_10px_-6px_rgb(0_0_0/0.14)] transition-colors'
+    'bg-card group-hover/row:bg-secondary group-data-[state=selected]/row:bg-accent sticky right-0 z-10 border-l shadow-[-6px_0_10px_-6px_rgb(0_0_0/0.14)] transition-colors duration-instant ease-out-apple'
   const stickyHead =
     'bg-muted sticky right-0 z-20 border-l shadow-[-6px_0_10px_-6px_rgb(0_0_0/0.14)]'
 
@@ -383,7 +382,7 @@ export function TasksPage({ view, children }: { view: 'tasks' | 'alerts'; childr
       {hasGlobalSourceFilter && (
         <div
           data-testid='active-source-filter-banner'
-          className='border-primary/30 bg-primary/8 text-foreground flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3.5 py-2 text-sm'
+          className='motion-surface-in border-primary/30 bg-primary/8 text-foreground flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3.5 py-2 text-sm'
         >
           <div className='flex items-center gap-2'>
             <Database className='text-primary size-4 shrink-0' />
@@ -419,149 +418,159 @@ export function TasksPage({ view, children }: { view: 'tasks' | 'alerts'; childr
               onClick={() => setMobileFiltersOpen((v) => !v)}
             >
               <span>{mobileFiltersOpen ? t('filter.toggleHide') : t('filter.toggleShow')}</span>
-              {mobileFiltersOpen ? (
-                <ChevronUp className='size-3.5' />
-              ) : (
-                <ChevronDown className='size-3.5' />
-              )}
+              <ChevronDown
+                className={cn(
+                  'duration-fast ease-out-apple size-3.5 transition-transform',
+                  mobileFiltersOpen && 'rotate-180',
+                )}
+              />
             </Button>
           }
-          className='self-start'
-          contentClassName={mobileFiltersOpen ? 'block' : 'hidden lg:block'}
+          className={cn('self-start', !mobileFiltersOpen && 'gap-0 lg:gap-3')}
+          contentClassName={cn(
+            'duration-normal ease-out-apple grid transition-[grid-template-rows,opacity,visibility] lg:visible lg:grid-rows-[1fr] lg:opacity-100',
+            mobileFiltersOpen
+              ? 'visible grid-rows-[1fr] opacity-100'
+              : 'invisible grid-rows-[0fr] opacity-0',
+          )}
         >
-          <div className='flex flex-col gap-3'>
-            <div className='flex flex-wrap gap-1.5'>
-              {!isAlertsView && (
+          <div className='min-h-0 overflow-hidden'>
+            <div className='flex flex-col gap-3'>
+              <div className='flex flex-wrap gap-1.5'>
+                {!isAlertsView && (
+                  <Button
+                    size='xs'
+                    variant={filter.onlyAlert ? 'default' : 'outline'}
+                    aria-pressed={filter.onlyAlert}
+                    onClick={() => applyQuick('alert')}
+                  >
+                    {t('btn.alertOnly')}
+                  </Button>
+                )}
                 <Button
                   size='xs'
-                  variant={filter.onlyAlert ? 'default' : 'outline'}
-                  aria-pressed={filter.onlyAlert}
-                  onClick={() => applyQuick('alert')}
+                  variant={isAbnormalActive ? 'default' : 'outline'}
+                  aria-pressed={isAbnormalActive}
+                  onClick={() => applyQuick('abnormal')}
                 >
-                  {t('btn.alertOnly')}
+                  {t('metrics.abnormal')}
                 </Button>
-              )}
-              <Button
-                size='xs'
-                variant={isAbnormalActive ? 'default' : 'outline'}
-                aria-pressed={isAbnormalActive}
-                onClick={() => applyQuick('abnormal')}
-              >
-                {t('metrics.abnormal')}
-              </Button>
-              <Button
-                size='xs'
-                variant={isFailedActive ? 'default' : 'outline'}
-                aria-pressed={isFailedActive}
-                onClick={() => applyQuick('failed')}
-              >
-                {t('metrics.failed')}
-              </Button>
-              <Button
-                size='xs'
-                variant={isDelayedActive ? 'default' : 'outline'}
-                aria-pressed={isDelayedActive}
-                onClick={() => applyQuick('delayed')}
-              >
-                {t('metrics.delayed')}
-              </Button>
-            </div>
+                <Button
+                  size='xs'
+                  variant={isFailedActive ? 'default' : 'outline'}
+                  aria-pressed={isFailedActive}
+                  onClick={() => applyQuick('failed')}
+                >
+                  {t('metrics.failed')}
+                </Button>
+                <Button
+                  size='xs'
+                  variant={isDelayedActive ? 'default' : 'outline'}
+                  aria-pressed={isDelayedActive}
+                  onClick={() => applyQuick('delayed')}
+                >
+                  {t('metrics.delayed')}
+                </Button>
+              </div>
 
-            <SearchInput
-              inputRef={searchInputRef}
-              value={filter.keyword}
-              placeholder={t('placeholder.searchTask')}
-              onValueChange={(keyword) => update({ keyword })}
-            />
+              <SearchInput
+                inputRef={searchInputRef}
+                value={filter.keyword}
+                placeholder={t('placeholder.searchTask')}
+                onValueChange={(keyword) => update({ keyword })}
+              />
 
-            <div className='flex flex-col gap-1.5'>
-              <Label className='text-muted-foreground text-xs'>{t('filter.taskStateScope')}</Label>
-              <Select value={filter.taskState} onValueChange={(v) => update({ taskState: v })}>
-                <SelectTrigger className='w-full' data-testid='filter-task-state'>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value='ALL'>{t('filter.allTaskStates')}</SelectItem>
-                  {TASK_STATES.map((s) => (
-                    <SelectItem key={s} value={s}>
-                      {stateLabel(t, s)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
+              <div className='flex flex-col gap-1.5'>
+                <Label className='text-muted-foreground text-xs'>
+                  {t('filter.taskStateScope')}
+                </Label>
+                <Select value={filter.taskState} onValueChange={(v) => update({ taskState: v })}>
+                  <SelectTrigger className='w-full' data-testid='filter-task-state'>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value='ALL'>{t('filter.allTaskStates')}</SelectItem>
+                    {TASK_STATES.map((s) => (
+                      <SelectItem key={s} value={s}>
+                        {stateLabel(t, s)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
 
-            <div className='flex flex-col gap-1.5'>
-              <Label className='text-muted-foreground text-xs'>
-                {t('filter.replicationScope')}
-              </Label>
-              <Select
-                value={filter.replicationStatus}
-                onValueChange={(v) => update({ replicationStatus: v })}
-              >
-                <SelectTrigger className='w-full' data-testid='filter-replication-status'>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value='ALL'>{t('filter.allReplicationStatuses')}</SelectItem>
-                  {REPLICATION_STATUSES.map((s) => (
-                    <SelectItem key={s} value={s}>
-                      {replicationStatusLabel(t, s)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
+              <div className='flex flex-col gap-1.5'>
+                <Label className='text-muted-foreground text-xs'>
+                  {t('filter.replicationScope')}
+                </Label>
+                <Select
+                  value={filter.replicationStatus}
+                  onValueChange={(v) => update({ replicationStatus: v })}
+                >
+                  <SelectTrigger className='w-full' data-testid='filter-replication-status'>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value='ALL'>{t('filter.allReplicationStatuses')}</SelectItem>
+                    {REPLICATION_STATUSES.map((s) => (
+                      <SelectItem key={s} value={s}>
+                        {replicationStatusLabel(t, s)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
 
-            <SearchInput
-              value={filter.sourceKeyword}
-              placeholder={t('placeholder.filterSource')}
-              onValueChange={(sourceKeyword) => update({ sourceKeyword })}
-            />
+              <SearchInput
+                value={filter.sourceKeyword}
+                placeholder={t('placeholder.filterSource')}
+                onValueChange={(sourceKeyword) => update({ sourceKeyword })}
+              />
 
-            <div className='flex flex-col gap-1.5'>
-              <Label className='text-muted-foreground text-xs'>{t('filter.sortHint')}</Label>
-              <Select
-                value={filter.sortBy}
-                onValueChange={(v) => update({ sortBy: v as UiFilter['sortBy'] })}
-              >
-                <SelectTrigger className='w-full'>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value='delay_desc'>{t('filter.sortByDelay')}</SelectItem>
-                  <SelectItem value='updated_desc'>{t('filter.sortByUpdated')}</SelectItem>
-                  <SelectItem value='name_asc'>{t('filter.sortByName')}</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
+              <div className='flex flex-col gap-1.5'>
+                <Label className='text-muted-foreground text-xs'>{t('filter.sortHint')}</Label>
+                <Select
+                  value={filter.sortBy}
+                  onValueChange={(v) => update({ sortBy: v as UiFilter['sortBy'] })}
+                >
+                  <SelectTrigger className='w-full'>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value='delay_desc'>{t('filter.sortByDelay')}</SelectItem>
+                    <SelectItem value='updated_desc'>{t('filter.sortByUpdated')}</SelectItem>
+                    <SelectItem value='name_asc'>{t('filter.sortByName')}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
 
-            <p
-              className='text-muted-foreground text-xs leading-relaxed'
-              data-testid='filter-scope-note'
-            >
-              {t('filter.scopeNote')}
-            </p>
-
-            <div className='flex items-center justify-between gap-2 border-t pt-2.5'>
               <p
-                className='text-muted-foreground text-xs tabular-nums'
-                data-testid='filter-summary'
-                aria-live='polite'
-                aria-atomic='true'
+                className='text-muted-foreground text-xs leading-relaxed'
+                data-testid='filter-scope-note'
               >
-                {t('filter.showingCount', { count: rows.length })}
+                {t('filter.scopeNote')}
               </p>
-              <Button
-                size='xs'
-                variant='outline'
-                disabled={
-                  activeFilterCount === 0 && activeQuick === (isAlertsView ? 'alert' : 'all')
-                }
-                onClick={resetFilters}
-              >
-                {t('btn.resetFilter')}
-              </Button>
+
+              <div className='flex items-center justify-between gap-2 border-t pt-2.5'>
+                <p
+                  className='text-muted-foreground text-xs tabular-nums'
+                  data-testid='filter-summary'
+                  aria-live='polite'
+                  aria-atomic='true'
+                >
+                  {t('filter.showingCount', { count: rows.length })}
+                </p>
+                <Button
+                  size='xs'
+                  variant='outline'
+                  disabled={
+                    activeFilterCount === 0 && activeQuick === (isAlertsView ? 'alert' : 'all')
+                  }
+                  onClick={resetFilters}
+                >
+                  {t('btn.resetFilter')}
+                </Button>
+              </div>
             </div>
           </div>
         </Panel>
