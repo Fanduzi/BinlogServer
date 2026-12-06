@@ -420,8 +420,8 @@ type Scheduler struct {
 	chainMu    sync.Mutex
 	chainLocks map[string]chan struct{}
 	// healthReadCur is the one in-flight HealthSummary read (single-flight).
-	healthReadMu  sync.Mutex
-	healthReadCur *healthRead
+	healthReadMu                  sync.Mutex
+	healthReadCur, clusterReadCur *healthRead
 	// liveness is the per-task source liveness clock (liveness.go).
 	liveness    *livenessBook
 	unpublished map[string]struct{}

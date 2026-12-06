@@ -578,7 +578,7 @@ func (s *Scheduler) ListFindings(ctx context.Context, taskID string, includeReso
 	var stored []Finding
 	var err error
 	if store != nil {
-		stored, err = boundedStoreListFindings(ctx, store, taskID, includeResolved, limit)
+		stored, err = s.boundedStoreListFindings(ctx, store, taskID, includeResolved, limit)
 		if errors.Is(err, ErrFindingStoreAbsent) {
 			stored, err = nil, nil
 		}
@@ -593,7 +593,7 @@ func (s *Scheduler) ListFindings(ctx context.Context, taskID string, includeReso
 		}
 	}
 	if taskID == ClusterFindingTask {
-		if f, ok := s.persistFailureFinding(); ok {
+		if f, ok := s.persistFailureFindingFrom(err == nil); ok {
 			local = append(local, f)
 		}
 		if f, ok := s.metaReachFinding(); ok {

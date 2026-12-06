@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"binlog_server/internal/health"
 	"binlog_server/internal/healthstore"
@@ -156,34 +157,54 @@ func (s *Scheduler) replayRefusedEvents() {
 	}
 }
 
+func (s *Scheduler) claimClusterRead() (*healthRead, bool) {
+	s.healthReadMu.Lock()
+	defer s.healthReadMu.Unlock()
+	if s.clusterReadCur != nil {
+		return s.clusterReadCur, false
+	}
+	rd := &healthRead{done: make(chan struct{})}
+	s.clusterReadCur = rd
+	return rd, true
+}
+
+func (s *Scheduler) clearClusterRead(rd *healthRead) {
+	s.healthReadMu.Lock()
+	defer s.healthReadMu.Unlock()
+	if s.clusterReadCur == rd {
+		s.clusterReadCur = nil
+	}
+}
+
 // boundedStoreListFindings bounds open _cluster store reads to healthReadBudget
-// so a hung metadata store cannot block in-memory META_UNREACHABLE findings.
-func boundedStoreListFindings(ctx context.Context, store FindingStore, taskID string, includeResolved bool, limit int) ([]Finding, error) {
+// with at most one store read in flight so repeated requests during a hung
+// metadata store never accumulate leaked goroutines.
+func (s *Scheduler) boundedStoreListFindings(ctx context.Context, store FindingStore, taskID string, includeResolved bool, limit int) ([]Finding, error) {
 	if taskID != ClusterFindingTask || includeResolved {
 		return store.ListFindings(ctx, taskID, includeResolved, limit)
 	}
-	rctx, cancel := context.WithTimeout(ctx, healthReadBudget)
-	defer cancel()
-	type res struct {
-		items []Finding
-		err   error
+	rd, owner := s.claimClusterRead()
+	if owner {
+		go func() {
+			rctx, cancel := context.WithTimeout(context.Background(), healthReadBudget)
+			rd.open, rd.err = store.ListFindings(rctx, taskID, false, limit)
+			cancel()
+			s.clearClusterRead(rd)
+			close(rd.done)
+		}()
 	}
-	ch := make(chan res, 1)
-	go func() {
-		items, err := store.ListFindings(rctx, taskID, includeResolved, limit)
-		ch <- res{items, err}
-	}()
+	t := time.NewTimer(healthReadBudget)
+	defer t.Stop()
 	select {
-	case r := <-ch:
-		if errors.Is(r.err, context.DeadlineExceeded) && ctx.Err() == nil {
+	case <-rd.done:
+		if errors.Is(rd.err, context.DeadlineExceeded) {
 			return nil, errHealthReadTimeout
 		}
-		return r.items, r.err
-	case <-rctx.Done():
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
+		return rd.open, rd.err
+	case <-t.C:
 		return nil, errHealthReadTimeout
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 }
 
@@ -204,15 +225,20 @@ func (s *Scheduler) appendManagedFindings(ctx context.Context, taskID string, lo
 	return append(local, managed...), nil
 }
 
+func (e *Evaluator) unsavedSnapshot() map[string][]health.Finding {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := make(map[string][]health.Finding, len(e.unsaved))
+	for id, u := range e.unsaved {
+		out[id] = append([]health.Finding(nil), u.open...)
+	}
+	return out
+}
+
 // allOpenManagedFindings returns every open managed finding from a standalone
 // separate health store in one bulk read (plus unsaved in-memory overrides).
 func (e *Evaluator) allOpenManagedFindings(ctx context.Context) ([]Finding, error) {
-	e.mu.Lock()
-	unsaved := make(map[string][]health.Finding, len(e.unsaved))
-	for id, u := range e.unsaved {
-		unsaved[id] = append([]health.Finding(nil), u.open...)
-	}
-	e.mu.Unlock()
+	unsaved := e.unsavedSnapshot()
 
 	type bulkOpenLister interface {
 		ListAllOpenFindings(context.Context) ([]health.Finding, error)
