@@ -94,10 +94,10 @@ BinlogServer 提供三种灵活的运行形态，完美契合不同规模与可�
 
 > ⚠️ **元数据库隔离红线：** 配置 `meta_dsn` 时，该 MySQL 实例必须独立部署，且**绝对不能**加入到备份任务集中。服务在启动与创建任务时会强校验 TCP `host:port` 与 Loopback 别名（`localhost`、`127/8`、`::1`），防止自引用死锁。
 
-### 1. 下载、校验并解压 v0.5.83
+### 1. 下载、校验并解压 v0.6.0
 
 ```bash
-VER=0.5.83
+VER=0.6.0
 OS=linux          # linux | darwin
 ARCH=amd64        # amd64 | arm64
 
@@ -109,19 +109,12 @@ tar -xzf "binlog-server_${VER}_${OS}_${ARCH}.tar.gz"
 cd "binlog-server_${VER}_${OS}_${ARCH}"
 ```
 
-已发布的 `v0.5.83` `checksums.txt`：
-
-```text
-24c9d9cc572607bfb9fb21c24fac546e4748723010fa35c733777c79adce8c8d  binlog-server_0.5.83_darwin_amd64.tar.gz
-d529de17810be71d69f5484e74df870d5e955d2ac705745b8cd4138f351517b3  binlog-server_0.5.83_darwin_arm64.tar.gz
-7c623eefaa00bc18a6b4f6058e043b4127e6ea59bac1bf9dcfdc5ed24bfc110b  binlog-server_0.5.83_linux_amd64.tar.gz
-bb610b7647f9b19a19cf5f40e03b7faef2f786f077aab4996d6960b2dfe45b9c  binlog-server_0.5.83_linux_arm64.tar.gz
-```
+请使用 `v0.6.0` GitHub Release 页面附带的 `checksums.txt` 校验归档完整性。
 
 发布包解压后的真实目录结构如下：
 
 ```text
-binlog-server_0.5.83_linux_amd64/
+binlog-server_0.6.0_linux_amd64/
   binlog-server                  # 服务主二进制程序
   migrate                        # 数据库 Schema 迁移工具
   migrations/                    # SQL 结构迁移脚本
@@ -269,7 +262,7 @@ curl -i -X POST http://127.0.0.1:8080/api/tasks/<task-id>/start
 
 ## 升级
 
-最新版本：`v0.5.83`。无需数据库迁移，也没有新配置项。新增 MySQL 8.4 LTS 支持，支持从上一个版本原地升级（CI 验证）。
+最新版本：`v0.6.0`。需停旧节点并执行 `./migrate up` 升至 schema 11，健康评估器改为常开，新增覆盖查询、还原计划、还原演练与升级版控制台。
 
 升级前，按 [升级指南](docs/guide/admin/upgrade.zh-CN.md) 读完从你的版本到最新版本之间的每一条说明；有迁移的版本，先用新版 `migrate` 执行 `./migrate up` 再启动。完整内容见 [发布说明](docs/releases/) 和 [CHANGELOG](CHANGELOG.md)。
 

@@ -95,10 +95,10 @@ Deploy official precompiled binaries without needing Go installed.
 
 > ⚠️ **Metadata Isolation Rule:** When `meta_dsn` is configured, its MySQL instance must be dedicated and NEVER added to the backup task set. The server strictly rejects identical TCP `host:port` targets and loopback aliases (`localhost`, `127/8`, `::1`).
 
-### 1. Download, verify, and unpack v0.5.83
+### 1. Download, verify, and unpack v0.6.0
 
 ```bash
-VER=0.5.83
+VER=0.6.0
 OS=linux          # linux | darwin
 ARCH=amd64        # amd64 | arm64
 
@@ -110,19 +110,12 @@ tar -xzf "binlog-server_${VER}_${OS}_${ARCH}.tar.gz"
 cd "binlog-server_${VER}_${OS}_${ARCH}"
 ```
 
-Published `v0.5.83` `checksums.txt`:
-
-```text
-24c9d9cc572607bfb9fb21c24fac546e4748723010fa35c733777c79adce8c8d  binlog-server_0.5.83_darwin_amd64.tar.gz
-d529de17810be71d69f5484e74df870d5e955d2ac705745b8cd4138f351517b3  binlog-server_0.5.83_darwin_arm64.tar.gz
-7c623eefaa00bc18a6b4f6058e043b4127e6ea59bac1bf9dcfdc5ed24bfc110b  binlog-server_0.5.83_linux_amd64.tar.gz
-bb610b7647f9b19a19cf5f40e03b7faef2f786f077aab4996d6960b2dfe45b9c  binlog-server_0.5.83_linux_arm64.tar.gz
-```
+Verify archive integrity against the `checksums.txt` attached to the `v0.6.0` GitHub Release.
 
 The release tarball contains everything required for operation:
 
 ```text
-binlog-server_0.5.83_linux_amd64/
+binlog-server_0.6.0_linux_amd64/
   binlog-server                  # Main application executable
   migrate                        # Schema migration utility
   migrations/                    # SQL migrations
@@ -275,7 +268,7 @@ Start production instances from [`config.production.example.yaml`](config.produc
 
 ## Upgrading
 
-Latest release: `v0.5.83`. No database migration and no new config keys. It adds MySQL 8.4 LTS support, and in-place upgrade from the previous release is supported (tested in CI).
+Latest release: `v0.6.0`. Requires schema 11 (stop old nodes, run `./migrate up`), makes the health evaluator always on, adds coverage/restore-plan and restore drill, and upgrades the Console.
 
 Before upgrading, read every note between your version and the latest release in the [upgrade guide](docs/guide/admin/upgrade.md); when a release has a migration, run `./migrate up` with the new `migrate` before you start it. Full detail is in the [release notes](docs/releases/) and the [CHANGELOG](CHANGELOG.md).
 

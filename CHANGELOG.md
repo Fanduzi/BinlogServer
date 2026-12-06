@@ -12,25 +12,21 @@ Maintenance rules:
 
 ## [Unreleased]
 
-### Added
+## [v0.6.0] - 2026-12-06
 
-- ADR 0011 PR-4：调度器改走 `ownership.Step`。迁移 `000011` 把 schema 下限抬到 11，增加 `row_generation`、`failed_reason`、`failed_at`、`tail_unreadable_since`、`pending_delete`、`task_chain`、`task_node_refusal`、`cluster_storage`、`meta_canary` 和 `worker_registrations.cluster_protocol_version`，并把 `worker_heartbeats.version` 改名为 `build_version`。不建触发器，也不建 `binlog_server_kill_trx`。应用自己的任务写入共用一处 `row_generation` 加一。过期 owner 的让出写若对不上 epoch 或世代，就是租约已丢。`cluster.side_kill=auto` 在过程没装上时是 `unavailable`，不要求这次杀才能升级。允许名单上的源错误先重试至少 2 分钟再进入 `FAILED`，期望保持 `RUN`。没有 runner 或没有数据目录的进程写出没有 owner 的 `STARTING`。认领登记 `cluster.storage`，模式不一致或仍有协议低于 11 的活注册时拒绝认领并打开 `MIXED_VERSION`。
-- 嵌入式控制台（`/ui/`）全面升级（#614、#615）：支持系统/浅色/深色 OKLCH 主题、无刷新原地切换中英文、`⌘K / Ctrl+K` 全局命令面板、可拖拽记忆宽度的任务详情抽屉、顶部健康比例条、可选 10s 自动刷新（编辑/切标签自动暂停）、表单自动推导 `cluster_key` / 粘贴 `host:port` 拆填 / 未保存拦截、PITR 自动 `+1s` 与恢复接续一键预填，以及基于统一曲线与 `@starting-style` 的可打断动效体系（完整支持 `prefers-reduced-motion`）。
-- 控制台诊断透出：任务列表与详情抽屉直接展示结构化 `failed_reason`（含中英文原因说明与配置类失败一键编辑入口）、按需拉取并展示任务级 `GET /api/tasks/{id}/findings` 未解除健康告警，并在总览/Worker 页提示集群级 `_cluster` 告警（如 `MIXED_VERSION`、`META_UNREACHABLE`、`META_LOCK_STALLED`）。
+发布说明：`docs/releases/release-notes-v0.6.0.md` / `docs/releases/v0.6.0.zh-CN.md`。Schema 下限升至 11（需先停旧节点再执行 `./migrate up`；详见 `docs/releases/adr-0011-pr4.md`），`sqlc` 同步更新。
+
+### Added
+- ADR 0011 PR-4：调度器改走 `ownership.Step` 与 `row_generation` 租约栅栏，新增 `cluster.storage`、`health.refusal_retry_cap_sec` 及 `MIXED_VERSION` 协议栅栏。
+- 备份可信与可观测：新增点位覆盖查询 `/api/tasks/{id}/coverage`、`/api/coverage` 与还原计划 `/api/tasks/{id}/restore-plan`、集群租约持有者巡检与可选还原演练（`binlog_server_restore_drill_last_success_timestamp`）、worker 健康端口运行时 `/metrics` 与全套 CRITICAL runbook。
+- 嵌入式控制台（`/ui/`）全面升级（#614、#615、#616）：OKLCH 明暗主题、原地双语切换、`⌘K` 命令面板、统一可打断动效，以及 `failed_reason`、任务级与集群级 `_cluster` 健康告警透出。
 
 ### Changed
+- 移除 `health.evaluator` 开关，健康评估器恒运行（旧配置键启动时打印 retired 警告并忽略）；评估器迁移至派生集合单调 finding 模型并移除 `OWNER_CHANGED` 关闭路径；非终态 runner 错误让出为 `LEASE_DEGRADED`（期望保持 `RUN`）。
 
-- 非终态名单上的 runner 错误（含 `SEGMENT_NOT_ON_WORKER`、封存文件已存在、未分类错误）让出为 `LEASE_DEGRADED`，期望保持 `RUN`，不再写成 `FAILED` 加期望 `STOP`。`SOURCE_SWITCHOVER` 仍是第一次就 `FAILED`。用尽 10 次的 `SOURCE_UNREACHABLE` 也是 `FAILED`（期望保持 `RUN`，epoch 写成 0），认领循环不会再 Acquire；同主人重启不把失败次数和 `last_error` 清掉。单机租约在内存里，没有 `task_leases` 行，这一步仍写入任务行，不会因为让出事务找不到租约行而被丢掉。过期的 `STOPPING` 由任一节点 `StopExpired` 收成 `STOPPED`；`pending_delete` 在同一步删除。`per_node` 删除留下目录墓碑。
-- **`health.evaluator` 开关移除，评估器始终运行**（生产验收 F4）。`off`/`shadow` 两个模式连同 `EvaluatorMode`、`tasks.ParseEvaluatorMode` 和 `EvaluatorConfig.Mode` 一并删除；`EvaluatorStats.Shadowed` 也随之移除。仍在配置里设置 `health.evaluator` 的部署会在启动时得到一条 `config warning: health.evaluator is retired`，键被忽略、评估器照常运行——旧配置文件不需要改就能滚动升级。Managed kind 的结论只剩评估器这一条写入路径。
+### Fixed
+- 修复 GTID 断点误把 `PREVIOUS_GTIDS` 声明计入已捕获集合（#596）、启动阶段瞬时元库失败支持重试（#598），并落地封存段 GTID 索引与缓冲读取优化续传性能（#606、#608、#612）。
 
-### Upgrade notes
-
-- 先停掉全部旧节点，再 `migrate up`，再启动新节点。新二进制在 schema 10 上拒绝启动。元数据库账号只要对该库有 `ALL`，`log_bin` 开着也能升级：迁移不建触发器和过程。没有 `PROCESS` 时，`./migrate` 会警告并继续；看得见超过 5 秒的事务则在 DDL 之前退出。原来期望是 `STOP` 的 `FAILED` 行会被改成期望 `RUN`，仍要停的任务需要再 Stop 一次。down 只在对象已经存在时才删过程和触发器。详见 `docs/releases/adr-0011-pr4.md`。
-- `health.evaluator` 已从配置中移除。滚动升级窗口内，新节点一启动就在评估（等于旧开关的 `on`），旧节点保持它配置的模式；窗口随全部节点升级完毕而关闭。schema 下限 11 已高于评估器健康存储需要的 9，升级前运行 `./migrate up` 即可。原来依赖 `off`/`shadow` 静默比对的部署没有等价开关，只能回退二进制。
-
-### Known issues
-
-- #513（P2）仍留给 PR-5。接管之后旧 owner 恢复时的 `CHECKPOINT_WRITE_FAILED` / `busy buffer` 是客户端缓冲仍被占用，不是世代谓词没命中。这次栅栏只把对不上 epoch 或世代的让出写当成租约已丢。把所有 busy buffer 都当成租约已丢，会在本 epoch 仍握着租约时掩盖真实的 checkpoint 故障。
 ## [v0.5.83] - 2026-10-27
 
 发布说明：`docs/releases/v0.5.83.md`。没有新迁移（schema 最高仍为 10，`minRequiredSchemaVersion` 仍为 6），没有新配置项。
