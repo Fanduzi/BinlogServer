@@ -196,6 +196,17 @@ export function ObservationProvider({ children }: { children: ReactNode }) {
         setLastSyncFailed(false)
         setLastError('')
         return true
+      } catch (err) {
+        if (latest.isLatest(token)) {
+          const unauth = isUnauthorized(err) || isAuthDialogPending()
+          setInitialized(true)
+          setAuthRequired(unauth)
+          if (!unauth) setSyncAttempt((n) => n + 1)
+          setLastSyncFailed(true)
+          setLastError(inlineErrorText(err))
+          if (!options?.silent) notifyError(err)
+        }
+        return false
       } finally {
         if (latest.isLatest(token)) setLoading(false)
       }

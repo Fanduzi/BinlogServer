@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"binlog_server/internal/tasks"
@@ -149,10 +150,12 @@ func TestClusterFindingsEndpointSurvivesTaskFloodAndStoreOutage(t *testing.T) {
 		}
 	}
 
-	// A hung/blocking metadata store still serves in-memory _cluster findings within healthReadBudget.
+	// A hung/blocking metadata store still serves in-memory _cluster findings within healthReadBudget,
+	// and shares one in-flight store read across repeated requests without accumulating goroutines.
 	block := make(chan struct{})
 	defer close(block)
-	hungSched := tasks.NewScheduler(tasks.WithFindingStore(blockingFindingStore{unblock: block}))
+	hungStore := &blockingFindingStore{unblock: block}
+	hungSched := tasks.NewScheduler(tasks.WithFindingStore(hungStore))
 	hungSched.Report(tasks.Finding{
 		TaskID:   tasks.ClusterFindingTask,
 		Kind:     tasks.FindingMetaUnreachable,
@@ -160,20 +163,29 @@ func TestClusterFindingsEndpointSurvivesTaskFloodAndStoreOutage(t *testing.T) {
 		Severity: tasks.FindingCritical,
 	})
 	hungHandler := NewServer(hungSched)
-	hungGot := getFindings(t, hungHandler, "/api/tasks/_cluster/findings?limit=200")
-	if len(hungGot) != 1 || hungGot[0].Kind != tasks.FindingMetaUnreachable {
-		t.Fatalf("hung-store _cluster findings got %+v, want META_UNREACHABLE", hungGot)
+	for i := 0; i < 3; i++ {
+		hungGot := getFindings(t, hungHandler, "/api/tasks/_cluster/findings?limit=200")
+		if len(hungGot) != 1 || hungGot[0].Kind != tasks.FindingMetaUnreachable {
+			t.Fatalf("hung-store _cluster findings[%d] got %+v, want META_UNREACHABLE", i, hungGot)
+		}
+	}
+	if calls := hungStore.calls.Load(); calls != 1 {
+		t.Fatalf("hung-store ListFindings calls=%d, want 1 (single-flight)", calls)
 	}
 }
 
-type blockingFindingStore struct{ unblock <-chan struct{} }
+type blockingFindingStore struct {
+	unblock <-chan struct{}
+	calls   atomic.Int32
+}
 
-func (b blockingFindingStore) UpsertFinding(context.Context, tasks.Finding) error { return nil }
-func (b blockingFindingStore) ListFindings(context.Context, string, bool, int) ([]tasks.Finding, error) {
+func (b *blockingFindingStore) UpsertFinding(context.Context, tasks.Finding) error { return nil }
+func (b *blockingFindingStore) ListFindings(context.Context, string, bool, int) ([]tasks.Finding, error) {
+	b.calls.Add(1)
 	<-b.unblock
 	return nil, errors.New("unblocked")
 }
-func (b blockingFindingStore) ListOpenFindings(context.Context, int) ([]tasks.Finding, error) {
+func (b *blockingFindingStore) ListOpenFindings(context.Context, int) ([]tasks.Finding, error) {
 	<-b.unblock
 	return nil, errors.New("unblocked")
 }
