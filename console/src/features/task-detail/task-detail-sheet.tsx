@@ -5,15 +5,24 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   CircleAlert,
   Clock,
+  Download,
   FileText,
   Info,
   KeyRound,
   Link2,
   Loader2,
+  Play,
+  Plus,
+  RotateCcw,
+  Square,
+  Trash2,
   TriangleAlert,
   Waves,
 } from 'lucide-react'
 import { toast } from 'sonner'
+import { CopyButton } from '@/components/copy-button'
+import { EmptyState } from '@/components/empty-state'
+import { Timestamp } from '@/components/timestamp'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import {
   AlertDialog,
@@ -27,6 +36,8 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Separator } from '@/components/ui/separator'
 import {
   Sheet,
   SheetContent,
@@ -34,6 +45,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
+import { Skeleton } from '@/components/ui/skeleton'
 import {
   Table,
   TableBody,
@@ -42,6 +54,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useObservation } from '@/context/observation'
 import { useTaskForm } from '@/features/task-form/task-form-dialog'
 import {
@@ -61,20 +74,25 @@ import { createLatest } from '@/lib/latest'
 import { pollUntil } from '@/lib/poll'
 import { useI18n } from '@/lib/i18n'
 import { notifyError, notifyErrorAsync } from '@/lib/notify'
+import { formatBytes } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import {
+  desiredRunLabel,
   formatDelay,
   formatReplicationReason,
-  formatTs,
+  isDesiredMismatch,
   leaseRiskLabel,
   replicationStatusLabel,
   replicationTone,
   sourceLabel,
   stateLabel,
   stateTone,
+  uploadStateTone,
 } from '../tasks/format'
 import { ToneBadge } from '../tasks/tone-badge'
 import {
+  canStartTask,
+  canStopTask,
   damagedReplayText,
   diskBase,
   effectiveRetention,
@@ -83,6 +101,7 @@ import {
   formatCheckpoint,
   formatReplayCommand,
   formatStart,
+  formatUtcForPitr,
   isLeftoverDiskTask,
   locationLabel,
   pendingDumpTitle,
@@ -101,116 +120,354 @@ import {
 } from './detail-format'
 import { RUN_HISTORY_LIMIT, TASK_DETAIL_INVENTORY_LIMIT, useTaskDetail } from './use-task-detail'
 
+const WARNING_ALERT_CLASS =
+  'border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200 [&>svg]:text-amber-600 dark:[&>svg]:text-amber-400'
+
+type PendingAction = 'start' | 'stop' | 'delete' | 'retry-upload' | null
+
 export function TaskDetailSheet({ taskId, onClose }: { taskId: string; onClose: () => void }) {
-  const { t, locale } = useI18n()
+  const { t } = useI18n()
   const { refresh, nowRefMs } = useObservation()
   const { detail, error, loading, needsAuth, reload, setFiles } = useTaskDetail(taskId)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [confirmStorageStart, setConfirmStorageStart] = useState(false)
+  const [pendingAction, setPendingAction] = useState<PendingAction>(null)
+  const pendingActionRef = useRef<PendingAction>(null)
+  const [settling, setSettling] = useState(false)
+  const [downloadingKey, setDownloadingKey] = useState<string | null>(null)
   const task = detail?.task ?? null
+  const currentTaskRef = useRef(task)
+  currentTaskRef.current = task
 
-  const { openEdit } = useTaskForm()
+  function setAction(next: PendingAction) {
+    pendingActionRef.current = next
+    setPendingAction(next)
+  }
+
+  const { openCreate, openEdit } = useTaskForm()
 
   // After Start/Stop the task passes through STARTING/STOPPING. Poll the task
   // (GET /api/tasks/{id} only) until it settles, then reload the whole drawer
   // and the list once, so the drawer no longer sticks on "Starting".
   const settleGate = useRef(createLatest()).current
-  useEffect(() => () => settleGate.cancel(), [taskId, settleGate])
+  useEffect(() => {
+    setSettling(false)
+    return () => settleGate.cancel()
+  }, [taskId, settleGate])
+
   async function settle() {
     const run = settleGate.begin()
     const current = () => settleGate.isLatest(run)
-    await reload()
-    const outcome = await pollUntil({
-      fetch: () => getTask(taskId),
-      done: (t: AnyRecord) => !TRANSITIONAL_STATES.has(String(t?.state || '')),
-      intervalMs: SETTLE_POLL_MS,
-      maxPolls: SETTLE_MAX_POLLS,
-      maxFailures: SETTLE_MAX_FAILURES,
-      cancelled: () => !current(),
-    })
-    // settled, exhausted or failed: one final refresh so the drawer never stays on STARTING/STOPPING.
-    if (outcome === 'cancelled' || !current()) return
-    await refresh()
-    await reload()
+    setSettling(true)
+    try {
+      await reload()
+      const outcome = await pollUntil({
+        fetch: () => getTask(taskId),
+        done: (tData: AnyRecord) => !TRANSITIONAL_STATES.has(String(tData?.state || '')),
+        intervalMs: SETTLE_POLL_MS,
+        maxPolls: SETTLE_MAX_POLLS,
+        maxFailures: SETTLE_MAX_FAILURES,
+        cancelled: () => !current(),
+      })
+      // settled, exhausted or failed: one final refresh so the drawer never stays on STARTING/STOPPING.
+      if (outcome === 'cancelled' || !current()) return
+      await refresh()
+      await reload()
+    } finally {
+      if (current()) setSettling(false)
+    }
   }
 
-  async function onStart() {
-    if (!task) return
+  async function executeStart(targetId?: string | number) {
+    const id = targetId ?? currentTaskRef.current?.id
+    if (id == null || pendingActionRef.current) return
+    setAction('start')
     try {
-      await startTask(task.id)
-      toast.success(t('msg.taskStarted', { id: task.id }))
+      await startTask(id)
+      toast.success(t('msg.taskStarted', { id }))
       await refresh()
     } catch (err) {
       notifyError(err)
+      setAction(null)
       return
     }
-    await settle()
+    setAction(null)
+    if (String(id) === String(taskId)) await settle()
+  }
+
+  function onStartClick() {
+    if (!task || pendingActionRef.current) return
+    if (task.storage_alert) {
+      setConfirmStorageStart(true)
+      return
+    }
+    void executeStart(task.id)
   }
 
   async function onStop() {
-    if (!task) return
+    if (!task || pendingActionRef.current) return
+    const id = task.id
+    const hasStorageAlert = Boolean(task.storage_alert)
+    setAction('stop')
     try {
-      await stopTask(task.id)
-      toast.success(t('msg.taskStopped', { id: task.id }))
+      await stopTask(id)
+      toast.success(
+        t('msg.taskStopped', { id }),
+        hasStorageAlert
+          ? undefined
+          : {
+              action: {
+                label: t('drawerUx.restartAction'),
+                onClick: () => {
+                  const latestTask = currentTaskRef.current
+                  if (
+                    latestTask &&
+                    String(latestTask.id) === String(id) &&
+                    latestTask.storage_alert
+                  ) {
+                    setConfirmStorageStart(true)
+                    return
+                  }
+                  void executeStart(id)
+                },
+              },
+            },
+      )
       await refresh()
     } catch (err) {
       notifyError(err)
+      setAction(null)
       return
     }
+    setAction(null)
     await settle()
   }
 
   async function onDelete() {
-    if (!task) return
-    setConfirmDelete(false)
+    if (!task || pendingActionRef.current) return
+    setAction('delete')
     settleGate.cancel()
     try {
       await deleteTask(task.id)
+      setConfirmDelete(false)
       toast.success(t('msg.taskDeleted', { id: task.id }))
       await refresh()
       onClose()
     } catch (err) {
       notifyError(err)
+    } finally {
+      setAction(null)
     }
   }
 
   async function onRetryUpload() {
-    if (!task) return
+    if (!task || pendingActionRef.current) return
+    setAction('retry-upload')
     try {
       await retryUpload(task.id, 100)
       setFiles(await listFiles(task.id, TASK_DETAIL_INVENTORY_LIMIT))
       toast.success(t('msg.retryUploadTriggered'))
     } catch (err) {
       notifyError(err)
+    } finally {
+      setAction(null)
     }
   }
 
-  async function download(name: string, fetcher: () => Promise<Blob>, okKey: string) {
+  async function download(key: string, name: string, fetcher: () => Promise<Blob>, okKey: string) {
+    if (downloadingKey) return
+    setDownloadingKey(key)
     try {
       saveBlob(name, await fetcher())
       toast.success(t(okKey))
     } catch (err) {
       await notifyErrorAsync(err)
+    } finally {
+      setDownloadingKey(null)
     }
   }
+
+  function createFollowUpFromGtid(gtidSet: string) {
+    if (!task) return
+    openCreate({
+      name: `${task.name || `task-${task.id}`}-next`,
+      source: {
+        host: task.source?.host || '127.0.0.1',
+        port: Number(task.source?.port || 3306),
+        user: task.source?.user || 'repl',
+        flavor: task.source?.flavor || 'mysql',
+        semi_sync: Boolean(task.source?.semi_sync),
+      },
+      start: { mode: 'GTID', gtid_set: gtidSet },
+      storage: {
+        retention_days: Number(task.storage?.retention_days || 7),
+        local_retention_days: Number(task.storage?.local_retention_days || 0),
+        bucket_retention_days: Number(task.storage?.bucket_retention_days || 0),
+      },
+    })
+  }
+
+  function createForNewPrimary() {
+    if (!task) return
+    openCreate({
+      name: `${task.name || `task-${task.id}`}-new`,
+      source: {
+        host: task.source?.host || '',
+        port: Number(task.source?.port || 3306),
+        user: task.source?.user || 'repl',
+        flavor: task.source?.flavor || 'mysql',
+        semi_sync: Boolean(task.source?.semi_sync),
+      },
+      start: { mode: 'LATEST' },
+      storage: {
+        retention_days: Number(task.storage?.retention_days || 7),
+        local_retention_days: Number(task.storage?.local_retention_days || 0),
+        bucket_retention_days: Number(task.storage?.bucket_retention_days || 0),
+      },
+    })
+  }
+
+  const canStart = canStartTask(task?.state)
+  const canStop = canStopTask(task?.state)
+  const busy = pendingAction !== null
 
   // Without a valid token only the auth dialog shows; the drawer opens once the token is saved.
   return (
     <Sheet open={!needsAuth} onOpenChange={(open) => !open && onClose()}>
       <SheetContent
         data-testid='task-drawer'
-        className='w-full gap-0 overflow-y-auto p-0 sm:max-w-[min(66vw,1200px)]'
+        resizable
+        storageKey='binlog_console_detail_width'
+        resizeLabel={t('drawerUx.resizeHandle')}
+        className='w-full gap-0 overflow-y-auto p-0 sm:max-w-[min(72vw,1200px)]'
       >
-        <SheetHeader className='bg-background sticky top-0 z-10 border-b'>
-          <SheetTitle>
-            {t('detail.center')} #{task?.id ?? taskId}
-          </SheetTitle>
-          <SheetDescription className='sr-only'>{t('detail.center')}</SheetDescription>
-        </SheetHeader>
-        {!detail && loading && (
-          <div className='text-muted-foreground flex items-center gap-2 p-6 text-sm'>
-            <Loader2 className='size-4 animate-spin' />
+        <SheetHeader className='bg-background/95 sticky top-0 z-10 gap-2.5 border-b px-4 py-3 pr-12 backdrop-blur-sm'>
+          <div className='flex flex-wrap items-center gap-2'>
+            <SheetTitle className='truncate text-base font-semibold'>
+              {task?.name ? task.name : `${t('detail.center')} #${taskId}`}
+            </SheetTitle>
+            <span className='bg-muted text-muted-foreground rounded px-1.5 py-0.5 font-mono text-xs tabular-nums'>
+              #{task?.id ?? taskId}
+            </span>
+            {task && (
+              <ToneBadge tone={stateTone(task.state)} showDot data-testid='task-drawer-status'>
+                {stateLabel(t, task.state)}
+              </ToneBadge>
+            )}
+            {detail?.replication && (
+              <ToneBadge
+                tone={replicationTone(detail.replication.status)}
+                showDot
+                data-testid='task-drawer-replication'
+              >
+                {replicationStatusLabel(t, detail.replication.status)}
+              </ToneBadge>
+            )}
+            {settling && (
+              <span className='text-muted-foreground inline-flex items-center gap-1 text-xs'>
+                <Loader2 className='size-3 animate-spin' />
+                {t('drawerUx.settling')}
+              </span>
+            )}
           </div>
-        )}
+          <SheetDescription className='sr-only'>{t('detail.center')}</SheetDescription>
+
+          {task && (
+            <div className='flex flex-wrap items-center gap-1.5' data-testid='task-drawer-actions'>
+              {isLeftoverDiskTask(task) ? (
+                <Button
+                  size='xs'
+                  variant='outline'
+                  disabled={busy}
+                  data-testid='task-action-adopt'
+                  onClick={() => openEdit(task, reload)}
+                >
+                  {t('btn.adopt')}
+                </Button>
+              ) : (
+                <Button
+                  size='xs'
+                  variant='outline'
+                  disabled={busy}
+                  data-testid='task-action-edit'
+                  onClick={() => openEdit(task, reload)}
+                >
+                  {t('btn.edit')}
+                </Button>
+              )}
+
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span>
+                    <Button
+                      size='xs'
+                      variant={!canStart || task.storage_alert ? 'outline' : 'default'}
+                      className={cn(
+                        canStart &&
+                          !task.storage_alert &&
+                          'bg-emerald-600 text-white hover:bg-emerald-700',
+                        task.storage_alert &&
+                          canStart &&
+                          'border-amber-500/50 text-amber-700 hover:bg-amber-500/10 dark:text-amber-300',
+                      )}
+                      disabled={busy || !canStart}
+                      data-testid='task-action-start'
+                      onClick={onStartClick}
+                    >
+                      {pendingAction === 'start' ? (
+                        <Loader2 className='size-3 animate-spin' />
+                      ) : (
+                        <Play className='size-3' />
+                      )}
+                      {t('btn.start')}
+                    </Button>
+                  </span>
+                </TooltipTrigger>
+                {!canStart && <TooltipContent>{t('drawerUx.alreadyRunning')}</TooltipContent>}
+              </Tooltip>
+
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span>
+                    <Button
+                      size='xs'
+                      variant={!canStop ? 'outline' : 'default'}
+                      className={cn(canStop && 'bg-amber-600 text-white hover:bg-amber-700')}
+                      disabled={busy || !canStop}
+                      data-testid='task-action-stop'
+                      onClick={() => void onStop()}
+                    >
+                      {pendingAction === 'stop' ? (
+                        <Loader2 className='size-3 animate-spin' />
+                      ) : (
+                        <Square className='size-3' />
+                      )}
+                      {t('btn.stop')}
+                    </Button>
+                  </span>
+                </TooltipTrigger>
+                {!canStop && <TooltipContent>{t('drawerUx.alreadyStopped')}</TooltipContent>}
+              </Tooltip>
+
+              <Separator orientation='vertical' className='mx-1 h-4' />
+
+              <Button
+                size='xs'
+                variant='outline'
+                disabled={busy}
+                className='border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive'
+                data-testid='task-action-delete'
+                onClick={() => setConfirmDelete(true)}
+              >
+                <Trash2 className='size-3' />
+                {t('btn.delete')}
+              </Button>
+            </div>
+          )}
+        </SheetHeader>
+
+        {!detail && loading && <DetailSkeleton />}
+
         {!detail && !loading && error && (
           <div className='p-4'>
             <Alert variant='destructive' data-testid='task-drawer-error'>
@@ -222,21 +479,27 @@ export function TaskDetailSheet({ taskId, onClose }: { taskId: string; onClose: 
             </Alert>
           </div>
         )}
+
         {detail && task && (
           <DetailBody
             detail={detail}
             now={nowRefMs()}
-            locale={locale}
-            onEdit={() => openEdit(task, reload)}
-            onStart={onStart}
-            onStop={onStop}
-            onDelete={() => setConfirmDelete(true)}
+            pendingAction={pendingAction}
+            downloadingKey={downloadingKey}
             onRetryUpload={onRetryUpload}
+            onCreateFollowUp={createFollowUpFromGtid}
+            onCreateForNewPrimary={createForNewPrimary}
             onDownloadFile={(name) =>
-              download(name, () => downloadTaskFile(task.id, name), 'msg.segmentDownloaded')
+              download(
+                `file:${name}`,
+                name,
+                () => downloadTaskFile(task.id, name),
+                'msg.segmentDownloaded',
+              )
             }
             onDownloadReplay={() =>
               download(
+                'replay',
                 `task-${task.id}-replay.tar`,
                 () => downloadReplayArchive(task.id),
                 'msg.replayDownloaded',
@@ -244,6 +507,7 @@ export function TaskDetailSheet({ taskId, onClose }: { taskId: string; onClose: 
             }
             onDownloadPitr={(w) =>
               download(
+                'pitr',
                 `task-${task.id}-replay.tar`,
                 () => downloadReplayArchive(task.id, w),
                 'msg.pitrDownloaded',
@@ -252,21 +516,56 @@ export function TaskDetailSheet({ taskId, onClose }: { taskId: string; onClose: 
           />
         )}
       </SheetContent>
-      <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
+
+      <AlertDialog open={confirmDelete} onOpenChange={(v) => !busy && setConfirmDelete(v)}>
         <AlertDialogContent data-testid='task-delete-confirm'>
           <AlertDialogHeader>
-            <AlertDialogTitle>{t('msg.deleteConfirmTitle')}</AlertDialogTitle>
+            <AlertDialogTitle>
+              {task?.name
+                ? t('drawerUx.deleteTitle', { name: task.name })
+                : t('msg.deleteConfirmTitle')}
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              {t('msg.confirmDelete', { id: task?.id ?? taskId })}
+              {task && canStop
+                ? t('drawerUx.deleteRunningBody', { id: task.id, name: task.name || `#${task.id}` })
+                : task
+                  ? t('drawerUx.deleteBody', { id: task.id, name: task.name || `#${task.id}` })
+                  : t('msg.confirmDelete', { id: taskId })}
             </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={busy}>{t('btn.cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              variant='destructive'
+              disabled={busy}
+              onClick={(e) => {
+                e.preventDefault()
+                void onDelete()
+              }}
+            >
+              {pendingAction === 'delete' && <Loader2 className='size-3.5 animate-spin' />}
+              {t('btn.delete')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={confirmStorageStart} onOpenChange={setConfirmStorageStart}>
+        <AlertDialogContent data-testid='task-storage-start-confirm'>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('drawerUx.storageStartTitle')}</AlertDialogTitle>
+            <AlertDialogDescription>{t('drawerUx.storageStartBody')}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t('btn.cancel')}</AlertDialogCancel>
             <AlertDialogAction
-              className='bg-destructive hover:bg-destructive/90 text-white'
-              onClick={() => void onDelete()}
+              variant='destructive'
+              onClick={() => {
+                setConfirmStorageStart(false)
+                void executeStart()
+              }}
             >
-              {t('btn.delete')}
+              {t('drawerUx.storageStartConfirm')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -275,18 +574,54 @@ export function TaskDetailSheet({ taskId, onClose }: { taskId: string; onClose: 
   )
 }
 
-function Panel({
+function DetailSkeleton() {
+  return (
+    <div className='flex flex-col gap-4 p-4' aria-busy='true'>
+      <div className='grid grid-cols-2 gap-2 sm:grid-cols-4'>
+        {Array.from({ length: 4 }, (_, i) => (
+          <div key={i} className='bg-muted/40 rounded-md p-3'>
+            <Skeleton className='h-3 w-16' />
+            <Skeleton className='mt-2 h-4 w-24' />
+          </div>
+        ))}
+      </div>
+      <div className='rounded-lg border p-4'>
+        <Skeleton className='h-4 w-32' />
+        <div className='mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4'>
+          {Array.from({ length: 4 }, (_, i) => (
+            <Skeleton key={i} className='h-12 w-full rounded-md' />
+          ))}
+        </div>
+      </div>
+      <div className='rounded-lg border p-4'>
+        <Skeleton className='h-4 w-28' />
+        <Skeleton className='mt-3 h-24 w-full rounded-md' />
+      </div>
+    </div>
+  )
+}
+
+function SectionPanel({
   icon,
   title,
+  actions,
   children,
   ...rest
-}: { icon: ReactNode; title: ReactNode; children: ReactNode } & Record<`data-${string}`, string>) {
+}: {
+  icon: ReactNode
+  title: ReactNode
+  actions?: ReactNode
+  children: ReactNode
+} & Record<`data-${string}`, string>) {
   return (
-    <section className='min-w-0 rounded-lg border p-4' {...rest}>
-      <h3 className='mb-3 flex items-center gap-2 text-sm font-semibold'>
-        {icon}
-        {title}
-      </h3>
+    <section className='bg-card min-w-0 rounded-lg border p-4 shadow-xs' {...rest}>
+      <div className='mb-3 flex flex-wrap items-center justify-between gap-2'>
+        <h3 className='flex items-center gap-2 text-sm font-semibold'>
+          <span className='text-muted-foreground'>{icon}</span>
+          {title}
+        </h3>
+        {actions}
+      </div>
       {children}
     </section>
   )
@@ -294,13 +629,21 @@ function Panel({
 
 function Item({
   label,
+  copyText,
   children,
   ...rest
-}: { label: ReactNode; children: ReactNode } & Record<`data-${string}`, string>) {
+}: {
+  label: ReactNode
+  copyText?: string
+  children: ReactNode
+} & Record<`data-${string}`, string>) {
   return (
     <div className='bg-muted/40 min-w-0 rounded-md px-3 py-2'>
-      <span className='text-muted-foreground block text-xs'>{label}</span>
-      <strong className='block text-sm font-medium break-all' {...rest}>
+      <div className='flex items-center justify-between gap-1'>
+        <span className='text-muted-foreground block text-xs'>{label}</span>
+        {copyText && <CopyButton text={copyText} iconOnly size='icon-xs' variant='ghost' />}
+      </div>
+      <strong className='mt-0.5 block text-sm font-medium break-all' {...rest}>
         {children}
       </strong>
     </div>
@@ -309,7 +652,7 @@ function Item({
 
 const grid = 'grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4'
 const pre =
-  'bg-muted mt-2 max-w-full overflow-x-auto rounded-md p-3 font-mono text-xs whitespace-pre'
+  'bg-muted mt-2 max-w-full overflow-x-auto rounded-md border p-3 font-mono text-xs whitespace-pre'
 
 const TRANSITIONAL_STATES = new Set(['STARTING', 'STOPPING'])
 const SETTLE_POLL_MS = 1500
@@ -319,24 +662,22 @@ const SETTLE_MAX_FAILURES = 3
 function DetailBody({
   detail,
   now,
-  locale,
-  onEdit,
-  onStart,
-  onStop,
-  onDelete,
+  pendingAction,
+  downloadingKey,
   onRetryUpload,
+  onCreateFollowUp,
+  onCreateForNewPrimary,
   onDownloadFile,
   onDownloadReplay,
   onDownloadPitr,
 }: {
   detail: NonNullable<ReturnType<typeof useTaskDetail>['detail']>
   now: number
-  locale: string
-  onEdit: () => void
-  onStart: () => void
-  onStop: () => void
-  onDelete: () => void
+  pendingAction: PendingAction
+  downloadingKey: string | null
   onRetryUpload: () => void
+  onCreateFollowUp: (gtidSet: string) => void
+  onCreateForNewPrimary: () => void
   onDownloadFile: (name: string) => void
   onDownloadReplay: () => void
   onDownloadPitr: (w: { stop: string; start: string; gtid: string; executed: string }) => void
@@ -346,268 +687,298 @@ function DetailBody({
   const runs = detail.runs.slice(0, RUN_HISTORY_LIMIT)
   const servers = sourceServers(task)
   const switches = sourceSwitches(task)
-  const fmt = (ts?: string) => formatTs(locale, ts)
 
   const [pitr, setPitr] = useState({ stop: '', gtid: '', start: '', executed: '' })
-  const [pitrResult, setPitrResult] = useState<AnyRecord | null>(null)
-  const [pitrError, setPitrError] = useState('')
+  const [pitrState, setPitrState] = useState<{
+    key: string
+    result: AnyRecord | null
+    error: string
+  }>({ key: '', result: null, error: '' })
+  const [pitrBuilding, setPitrBuilding] = useState(false)
+  const pitrGate = useRef(createLatest()).current
+
+  const pitrKey = JSON.stringify([
+    String(task.id),
+    pitr.stop.trim(),
+    pitr.gtid.trim(),
+    pitr.start.trim(),
+    pitr.executed.trim(),
+  ])
+
   useEffect(() => {
+    pitrGate.cancel()
     setPitr({ stop: '', gtid: '', start: '', executed: '' })
-    setPitrResult(null)
-    setPitrError('')
-  }, [task.id])
+    setPitrState({ key: '', result: null, error: '' })
+    setPitrBuilding(false)
+  }, [task.id, pitrGate])
+
+  const pitrMatches = pitrState.key === pitrKey
+  const pitrResult = pitrMatches ? pitrState.result : null
+  const pitrError = pitrMatches ? pitrState.error : ''
+
   const canBuildPitr = Boolean(pitr.stop.trim() || pitr.gtid.trim())
+  const pitrBothStops = Boolean(pitr.stop.trim() && pitr.gtid.trim())
+  const pitrBothStarts = Boolean(pitr.start.trim() && pitr.executed.trim())
   const pitrCommand = String(pitrResult?.command || '')
   const pitrNote = String(pitrResult?.note || '').trim()
   const replayCommand = useMemo(() => formatReplayCommand(replay), [replay])
   const replayWarning = damagedReplayText(t, task, replay?.warning)
   const pitrWarning = damagedReplayText(t, task, pitrResult?.warning)
   const alertLines = storageAlertLines(t, task)
+  const restartGtid =
+    task?.storage_alert && typeof task.storage_alert === 'object'
+      ? String(task.storage_alert.restart_gtid_set || '').trim()
+      : ''
   const breaks: AnyRecord[] = Array.isArray(recovery?.breaks) ? recovery.breaks : []
   const recoveryGtid = String(recovery?.gtid_set || '').trim()
+  const latestPitrUtc = formatUtcForPitr(recovery?.latest)
   const stopped = showStoppedBanner(task)
   const continued = showContinuedBanner(task)
   const move = stoppedMove(t, task)
+  const checkpointText = formatCheckpoint(t, checkpoint)
+  const hasRealCheckpoint = checkpointText !== t('detail.noCheckpoint')
+  const delayValue = replication
+    ? formatDelay(replication.delay_seconds, replication.has_progress)
+    : '--'
+  const delayText = delayValue === '--' ? '--' : `${delayValue} ${t('detail.seconds')}`
+  const thresholdText =
+    replication?.threshold_seconds != null && Number(replication.threshold_seconds) > 0
+      ? `${replication.threshold_seconds} ${t('detail.seconds')}`
+      : '--'
+  const hasUploadFailures = files.some((f) => f.upload_state === 'UPLOAD_FAILED')
+  const desiredMismatch = isDesiredMismatch(task.state, task.desired_run)
 
   async function buildPitr() {
     const stop = pitr.stop.trim()
     const gtid = pitr.gtid.trim()
     if (!stop && !gtid) return
-    setPitrError('')
-    setPitrResult(null)
+    const buildKey = pitrKey
+    const token = pitrGate.begin()
+    setPitrBuilding(true)
+    setPitrState({ key: buildKey, result: null, error: '' })
     try {
-      setPitrResult(
-        await listPITRReplay(task.id, {
-          stop,
-          start: pitr.start.trim(),
-          gtid,
-          executed: pitr.executed.trim(),
-        }),
-      )
+      const res = await listPITRReplay(task.id, {
+        stop,
+        start: pitr.start.trim(),
+        gtid,
+        executed: pitr.executed.trim(),
+      })
+      if (!pitrGate.isLatest(token)) return
+      setPitrState({ key: buildKey, result: res, error: '' })
     } catch (err) {
-      setPitrError(inlineErrorText(err, t('msg.unknownError')))
-    }
-  }
-
-  async function copy(text: string, ok: string, fail: string) {
-    if (!text) return
-    try {
-      await navigator.clipboard.writeText(text)
-      toast.success(t(ok))
-    } catch {
-      toast.error(t(fail))
+      if (!pitrGate.isLatest(token)) return
+      setPitrState({
+        key: buildKey,
+        result: null,
+        error: inlineErrorText(err, t('msg.unknownError')),
+      })
+    } finally {
+      if (pitrGate.isLatest(token)) setPitrBuilding(false)
     }
   }
 
   return (
     <div className='flex min-w-0 flex-col gap-4 p-4'>
-      <section className='min-w-0 rounded-lg border p-4'>
-        <div className='flex flex-wrap items-start justify-between gap-3'>
-          <div className='min-w-0'>
-            <div className='text-muted-foreground text-xs'>{t('detail.center')}</div>
-            <h3 className='flex items-center gap-2 text-lg font-semibold break-all'>
-              <Info className='size-4 shrink-0' />
-              {task.name}
-            </h3>
-            <div className='text-muted-foreground mt-2 flex flex-wrap items-center gap-2 text-xs'>
-              <ToneBadge tone={stateTone(task.state)} data-testid='task-drawer-status'>
-                {stateLabel(t, task.state)}
-              </ToneBadge>
-              {replication && (
-                <ToneBadge
-                  tone={replicationTone(replication.status)}
-                  data-testid='task-drawer-replication'
-                >
-                  {replicationStatusLabel(t, replication.status)}
-                </ToneBadge>
-              )}
-              <span data-testid='task-drawer-source'>
-                {t('detail.source')} {sourceLabel(task)}
-              </span>
-              <span>
-                {t('detail.clusterKey')} {task.cluster_key || '--'}
-              </span>
-            </div>
-          </div>
-          <div className='flex flex-wrap gap-2' data-testid='task-drawer-actions'>
-            {isLeftoverDiskTask(task) ? (
-              <Button size='sm' variant='outline' data-testid='task-action-adopt' onClick={onEdit}>
-                {t('btn.adopt')}
-              </Button>
-            ) : (
-              <Button size='sm' variant='outline' data-testid='task-action-edit' onClick={onEdit}>
-                {t('btn.edit')}
-              </Button>
-            )}
-            <Button
-              size='sm'
-              className='bg-emerald-600 text-white hover:bg-emerald-700'
-              data-testid='task-action-start'
-              onClick={onStart}
-            >
-              {t('btn.start')}
-            </Button>
-            <Button
-              size='sm'
-              className='bg-amber-500 text-white hover:bg-amber-600'
-              data-testid='task-action-stop'
-              onClick={onStop}
-            >
-              {t('btn.stop')}
-            </Button>
-            <Button
-              size='sm'
-              variant='outline'
-              className='border-red-300 text-red-600 hover:bg-red-50'
-              data-testid='task-action-delete'
-              onClick={onDelete}
-            >
-              {t('btn.delete')}
-            </Button>
-          </div>
+      <section className='bg-card min-w-0 rounded-lg border p-4 shadow-xs'>
+        <div className='text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-1 text-xs'>
+          <span className='font-mono' data-testid='task-drawer-source'>
+            {t('detail.source')} {sourceLabel(task)}
+          </span>
+          <span className='font-mono'>
+            {t('detail.clusterKey')} {task.cluster_key || '--'}
+          </span>
         </div>
+
         <div className={cn(grid, 'mt-3')}>
-          <Item label={t('detail.currentState')}>{stateLabel(t, task.state)}</Item>
           <Item label={t('detail.desiredRun')}>
-            <span data-testid='task-desired-run'>{task.desired_run || '--'}</span>
-          </Item>
-          <Item label={t('detail.replicationStatus')}>
-            {replication ? replicationStatusLabel(t, replication.status) : '--'}
+            <span
+              data-testid='task-desired-run'
+              className={cn(desiredMismatch && 'text-amber-700 dark:text-amber-300')}
+            >
+              {desiredRunLabel(t, task.desired_run)}
+            </span>
           </Item>
           <Item label={t('detail.delay')}>
-            {replication
-              ? `${formatDelay(replication.delay_seconds, replication.has_progress)} ${t('detail.seconds')}`
-              : '--'}
+            <span className='tabular-nums'>{delayText}</span>
           </Item>
           <Item label={t('detail.leaseStatus')}>{leaseRiskLabel(t, task, now, lease)}</Item>
+          <Item label={t('detail.lastEventTime')}>
+            <Timestamp value={replication?.last_event_at} relative nowMs={now} />
+          </Item>
         </div>
+
         {task.storage_alert && (
           <Alert variant='destructive' className='mt-3' data-testid='task-storage-alert'>
             <CircleAlert />
             <AlertTitle>{t('detail.storageAlert')}</AlertTitle>
-            <AlertDescription>
+            <AlertDescription className='space-y-1.5'>
               {alertLines.map((line, i) => (
                 <p key={i} data-testid='task-storage-alert-line'>
                   {line}
                 </p>
               ))}
+              {restartGtid && (
+                <div className='flex flex-wrap items-center gap-2 pt-1.5'>
+                  <Button
+                    size='xs'
+                    variant='outline'
+                    data-testid='storage-alert-create-followup'
+                    className='bg-background text-foreground'
+                    onClick={() => onCreateFollowUp(restartGtid)}
+                  >
+                    <Plus className='size-3' />
+                    {t('drawerUx.createFollowUp')}
+                  </Button>
+                  <CopyButton
+                    text={restartGtid}
+                    size='xs'
+                    variant='outline'
+                    label='GTID'
+                    className='bg-background text-foreground'
+                  />
+                </div>
+              )}
             </AlertDescription>
           </Alert>
         )}
+
         {task.pending_dump_cleanup?.connection_id && (
           <Alert
-            className='mt-3 border-amber-300 text-amber-800'
+            className={cn('mt-3', WARNING_ALERT_CLASS)}
             data-testid='task-pending-dump-cleanup'
           >
             <TriangleAlert />
             <AlertTitle className='line-clamp-none'>{pendingDumpTitle(t, task)}</AlertTitle>
           </Alert>
         )}
+
         {continued && (
-          <Alert
-            className='mt-3 border-amber-300 text-amber-800'
-            data-testid='task-source-continued'
-          >
+          <Alert className={cn('mt-3', WARNING_ALERT_CLASS)} data-testid='task-source-continued'>
             <TriangleAlert />
             <AlertTitle className='line-clamp-none'>{t('detail.sourceContinuedTitle')}</AlertTitle>
             <AlertDescription>{t('detail.sourceContinuedBody')}</AlertDescription>
           </Alert>
         )}
+
         {stopped && (
           <Alert variant='destructive' className='mt-3' data-testid='task-source-stopped'>
             <CircleAlert />
             <AlertTitle className='line-clamp-none'>{stoppedReasonText(t, task)}</AlertTitle>
-            <AlertDescription>
+            <AlertDescription className='space-y-1.5'>
               {move && <p data-testid='task-source-stopped-move'>{move}</p>}
               <p data-testid='task-source-next'>{t('detail.sourceStoppedNext')}</p>
+              <div className='pt-1'>
+                <Button
+                  size='xs'
+                  variant='outline'
+                  data-testid='source-stopped-create-new'
+                  className='bg-background text-foreground'
+                  onClick={onCreateForNewPrimary}
+                >
+                  <Plus className='size-3' />
+                  {t('drawerUx.createNewPrimary')}
+                </Button>
+              </div>
             </AlertDescription>
           </Alert>
         )}
       </section>
 
       {replication && (
-        <Panel icon={<Waves className='size-4' />} title={t('detail.replicationAndPosition')}>
+        <SectionPanel
+          icon={<Waves className='size-4' />}
+          title={t('detail.replicationAndPosition')}
+        >
           <div className={grid}>
-            <Item label={t('detail.replicationStatus')}>
-              <ToneBadge tone={replicationTone(replication.status)}>
-                {replicationStatusLabel(t, replication.status)}
-              </ToneBadge>
+            <Item
+              label={t('detail.checkpoint')}
+              copyText={hasRealCheckpoint ? checkpointText : undefined}
+              data-testid='task-drawer-checkpoint'
+            >
+              <span className='font-mono text-xs'>{checkpointText}</span>
             </Item>
-            <Item label={t('detail.delay')}>
-              {formatDelay(replication.delay_seconds, replication.has_progress)}{' '}
-              {t('detail.seconds')}
+            <Item label={t('detail.lastPosition')}>
+              <span className='font-mono text-xs tabular-nums'>
+                {replication.last_event_file || '-'}:{replication.last_event_pos || 0}
+              </span>
             </Item>
-            <Item label={t('detail.checkpoint')} data-testid='task-drawer-checkpoint'>
-              {formatCheckpoint(t, checkpoint)}
+            <Item label={t('detail.alertThreshold')}>
+              <span className='tabular-nums'>{thresholdText}</span>
+            </Item>
+            <Item label={t('detail.statusCode')}>
+              <span className='font-mono text-xs'>{replication.reason || '--'}</span>
             </Item>
             <Item label={t('detail.errorReason')}>{formatReplicationReason(t, replication)}</Item>
-            <Item label={t('detail.alertThreshold')}>
-              {replication.threshold_seconds || '--'} {t('detail.seconds')}
-            </Item>
-            <Item label={t('detail.lastEventTime')}>{fmt(replication.last_event_at)}</Item>
-            <Item label={t('detail.lastPosition')}>
-              {replication.last_event_file || '-'}:{replication.last_event_pos || 0}
-            </Item>
-            <Item label={t('detail.statusCode')}>{replication.reason || '--'}</Item>
           </div>
-        </Panel>
+        </SectionPanel>
       )}
 
-      <Panel icon={<Info className='size-4' />} title={t('detail.basicInfo')}>
+      <SectionPanel icon={<Info className='size-4' />} title={t('detail.basicInfo')}>
         <div className={grid}>
-          <Item label={t('table.name')}>{task.name}</Item>
-          <Item label={t('detail.clusterKey')}>{task.cluster_key || '--'}</Item>
-          <Item label={t('detail.source')}>{sourceLabel(task)}</Item>
           <Item label={t('detail.startMode')} data-testid='task-drawer-start'>
-            {formatStart(task.start)}
+            <span className='font-mono text-xs'>{formatStart(task.start)}</span>
           </Item>
-          <Item label={t('detail.checkpoint')} data-testid='task-drawer-resume'>
-            {formatCheckpoint(t, checkpoint)}
+          <Item
+            label={t('detail.checkpoint')}
+            copyText={hasRealCheckpoint ? checkpointText : undefined}
+            data-testid='task-drawer-resume'
+          >
+            <span className='font-mono text-xs'>{checkpointText}</span>
           </Item>
           <Item label={t('form.semiSync')}>
             {task.source?.semi_sync ? t('detail.on') : t('detail.off')}
           </Item>
           <Item label={t('form.retentionDays')} data-testid='task-drawer-retention'>
-            {task.storage?.retention_days || '--'}
+            <span className='tabular-nums'>{task.storage?.retention_days || '--'}</span>
           </Item>
           <Item label={t('form.localRetentionDays')} data-testid='task-drawer-local-retention'>
-            {effectiveRetention(task.storage, 'local')}
+            <span className='tabular-nums'>{effectiveRetention(task.storage, 'local')}</span>
           </Item>
           <Item label={t('form.bucketRetentionDays')} data-testid='task-drawer-bucket-retention'>
-            {effectiveRetention(task.storage, 'bucket')}
+            <span className='tabular-nums'>{effectiveRetention(task.storage, 'bucket')}</span>
           </Item>
         </div>
-      </Panel>
+      </SectionPanel>
 
       {lease && (
-        <Panel icon={<KeyRound className='size-4' />} title={t('detail.leaseAndWorker')}>
+        <SectionPanel icon={<KeyRound className='size-4' />} title={t('detail.leaseAndWorker')}>
           <div className={grid}>
             <Item label={t('detail.ownerWorker')} data-testid='task-drawer-worker'>
-              {lease.owner_worker_id || '--'}
+              <span className='font-mono text-xs'>{lease.owner_worker_id || '--'}</span>
             </Item>
-            <Item label={t('detail.epoch')}>{lease.epoch || '--'}</Item>
+            <Item label={t('detail.epoch')}>
+              <span className='tabular-nums'>{lease.epoch || '--'}</span>
+            </Item>
             <Item label={t('detail.leaseStatus')}>{leaseRiskLabel(t, task, now, lease)}</Item>
-            <Item label={t('detail.updatedAt')}>{fmt(lease.updated_at)}</Item>
+            <Item label={t('detail.updatedAt')}>
+              <Timestamp value={lease.updated_at} />
+            </Item>
           </div>
-        </Panel>
+        </SectionPanel>
       )}
 
       {(servers.length > 0 || switches.length > 0) && (
-        <Panel
+        <SectionPanel
           icon={<Link2 className='size-4' />}
           title={t('detail.sourceChain')}
           data-testid='task-source-chain'
         >
-          <p className='text-muted-foreground mb-2 text-xs'>{t('detail.sourceChainHint')}</p>
-          <ul className='flex flex-col gap-1 text-sm'>
+          <p className='text-muted-foreground mb-2 text-xs leading-relaxed'>
+            {t('detail.sourceChainHint')}
+          </p>
+          <ul className='flex flex-col gap-1.5 text-sm'>
             {servers.map((server, index) => (
               <li
                 key={`${server.identity}-${index}`}
                 data-testid='task-source-server'
                 className='flex flex-wrap items-center gap-2'
               >
-                {t('detail.serverOrdinal', { n: index + 1 })}
-                <code className='bg-muted rounded px-1 break-all'>{server.identity}</code>
+                <span className='text-muted-foreground text-xs'>
+                  {t('detail.serverOrdinal', { n: index + 1 })}
+                </span>
+                <code className='bg-muted rounded px-1.5 py-0.5 text-xs break-all'>
+                  {server.identity}
+                </code>
                 {server.prefix && server.prefix !== server.identity && (
                   <span className='text-muted-foreground text-xs' data-testid='task-source-stint'>
                     {t('detail.serverPrefix', { prefix: server.prefix })}
@@ -622,18 +993,22 @@ function DetailBody({
             ))}
           </ul>
           {switches.length > 0 && (
-            <ul className='mt-2 flex flex-col gap-1 text-sm'>
+            <ul className='mt-2.5 flex flex-col gap-1.5 border-t pt-2.5 text-sm'>
               {switches.map((sw, index) => (
                 <li
                   key={`${sw.old}-${sw.new}-${index}`}
                   data-testid='task-source-switch'
-                  className='flex flex-wrap items-center gap-2'
+                  className='flex flex-wrap items-center gap-2 text-xs'
                 >
-                  <span>{fmt(sw.time)}</span>
-                  <strong className='break-all'>
+                  <Timestamp value={sw.time} className='text-muted-foreground' />
+                  <strong className='font-mono break-all'>
                     {sw.old} → {sw.new}
                   </strong>
-                  {switchWhere(sw) && <span className='break-all'>{switchWhere(sw)}</span>}
+                  {switchWhere(sw) && (
+                    <span className='text-muted-foreground font-mono break-all'>
+                      {switchWhere(sw)}
+                    </span>
+                  )}
                   <ToneBadge tone={sw.continued ? 'success' : sw.resolved ? 'info' : 'danger'}>
                     {sw.continued
                       ? t('detail.switchContinued')
@@ -645,11 +1020,11 @@ function DetailBody({
               ))}
             </ul>
           )}
-        </Panel>
+        </SectionPanel>
       )}
 
-      <Panel icon={<FileText className='size-4' />} title={t('detail.filesAndUpload')}>
-        <div className='rounded-md border p-3' data-testid='task-recovery-window'>
+      <SectionPanel icon={<FileText className='size-4' />} title={t('detail.filesAndUpload')}>
+        <div className='bg-muted/25 rounded-md border p-3' data-testid='task-recovery-window'>
           <div className='flex flex-wrap items-start justify-between gap-2'>
             <div className='min-w-0'>
               <strong className='text-sm'>{t('detail.recoveryWindow')}</strong>
@@ -658,25 +1033,32 @@ function DetailBody({
             {recovery && (
               <ToneBadge
                 tone={recovery.continuous ? 'success' : 'warning'}
+                showDot
                 data-testid='task-recovery-continuous'
               >
                 {recovery.continuous ? t('detail.recoveryContinuous') : t('detail.recoveryBroken')}
               </ToneBadge>
             )}
           </div>
-          <p className='mt-2 font-mono text-sm break-all' data-testid='task-recovery-range'>
+          <p
+            className='mt-2 font-mono text-sm break-all tabular-nums'
+            data-testid='task-recovery-range'
+          >
             {recoveryRange(t, recovery)}
           </p>
           {recoveryGtid && (
-            <p className='text-muted-foreground text-xs break-all' data-testid='task-recovery-gtid'>
-              {t('detail.recoveryGtid')}: {recoveryGtid}
-            </p>
+            <div className='mt-1.5 flex items-start justify-between gap-2'>
+              <p
+                className='text-muted-foreground font-mono text-xs break-all'
+                data-testid='task-recovery-gtid'
+              >
+                {t('detail.recoveryGtid')}: {recoveryGtid}
+              </p>
+              <CopyButton text={recoveryGtid} iconOnly size='icon-xs' variant='ghost' />
+            </div>
           )}
           {breaks.length > 0 && (
-            <Alert
-              className='mt-2 border-amber-300 text-amber-800'
-              data-testid='task-recovery-breaks'
-            >
+            <Alert className={cn('mt-2', WARNING_ALERT_CLASS)} data-testid='task-recovery-breaks'>
               <TriangleAlert />
               <AlertTitle>{t('detail.recoveryBreaks')}</AlertTitle>
               <AlertDescription>
@@ -701,30 +1083,32 @@ function DetailBody({
               </p>
             </div>
             <div className='flex flex-wrap gap-2'>
-              <Button
-                size='sm'
-                variant='outline'
-                data-testid='task-replay-copy'
+              <CopyButton
+                text={replayCommand}
+                label={t('btn.copyReplay')}
+                successToast={t('msg.replayCopied')}
+                failToast={t('msg.replayCopyFailed')}
                 disabled={!replayCommand}
-                onClick={() => copy(replayCommand, 'msg.replayCopied', 'msg.replayCopyFailed')}
-              >
-                {t('btn.copyReplay')}
-              </Button>
+                testid='task-replay-copy'
+              />
               <Button
                 size='sm'
                 variant='outline'
+                disabled={downloadingKey !== null}
                 data-testid='task-replay-download'
                 onClick={onDownloadReplay}
               >
+                {downloadingKey === 'replay' ? (
+                  <Loader2 className='size-3.5 animate-spin' />
+                ) : (
+                  <Download className='size-3.5' />
+                )}
                 {t('btn.downloadReplay')}
               </Button>
             </div>
           </div>
           {replayWarning && (
-            <Alert
-              className='mt-2 border-amber-300 text-amber-800'
-              data-testid='task-replay-damaged'
-            >
+            <Alert className={cn('mt-2', WARNING_ALERT_CLASS)} data-testid='task-replay-damaged'>
               <TriangleAlert />
               <AlertTitle className='line-clamp-none'>{replayWarning}</AlertTitle>
             </Alert>
@@ -740,58 +1124,109 @@ function DetailBody({
           )}
 
           <div className='mt-4 border-t pt-3' data-testid='task-pitr'>
-            <strong className='text-sm'>{t('detail.pitr')}</strong>
-            <p className='text-muted-foreground text-xs'>{t('detail.pitrHint')}</p>
-            <div className='mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2'>
-              <Input
-                data-testid='task-pitr-stop'
-                value={pitr.stop}
-                placeholder={t('detail.pitrStop')}
-                onChange={(e) => setPitr((p) => ({ ...p, stop: e.target.value }))}
-              />
-              <Input
-                data-testid='task-pitr-gtid'
-                value={pitr.gtid}
-                placeholder={t('detail.pitrGtid')}
-                onChange={(e) => setPitr((p) => ({ ...p, gtid: e.target.value }))}
-              />
-              <Input
-                data-testid='task-pitr-start'
-                value={pitr.start}
-                placeholder={t('detail.pitrStart')}
-                onChange={(e) => setPitr((p) => ({ ...p, start: e.target.value }))}
-              />
-              <Input
-                data-testid='task-pitr-executed'
-                value={pitr.executed}
-                placeholder={t('detail.pitrExecuted')}
-                onChange={(e) => setPitr((p) => ({ ...p, executed: e.target.value }))}
-              />
+            <div className='flex flex-wrap items-center justify-between gap-2'>
+              <div>
+                <strong className='text-sm'>{t('detail.pitr')}</strong>
+                <p className='text-muted-foreground text-xs leading-relaxed'>
+                  {t('detail.pitrHint')}
+                </p>
+              </div>
+              {latestPitrUtc && (
+                <Button
+                  type='button'
+                  size='xs'
+                  variant='ghost'
+                  className='text-primary'
+                  data-testid='task-pitr-fill-latest'
+                  onClick={() => setPitr((p) => ({ ...p, stop: latestPitrUtc, gtid: '' }))}
+                >
+                  {t('drawerUx.pitrUseLatest')}
+                </Button>
+              )}
             </div>
-            <div className='mt-2 flex flex-wrap gap-2'>
+            <div className='mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2'>
+              <div className='flex flex-col gap-1'>
+                <Label htmlFor='pitr-stop' className='text-muted-foreground text-xs'>
+                  {t('drawerUx.pitrStopLabel')}
+                </Label>
+                <Input
+                  id='pitr-stop'
+                  data-testid='task-pitr-stop'
+                  value={pitr.stop}
+                  placeholder={t('detail.pitrStop')}
+                  className='font-mono text-xs'
+                  onChange={(e) => setPitr((p) => ({ ...p, stop: e.target.value }))}
+                />
+              </div>
+              <div className='flex flex-col gap-1'>
+                <Label htmlFor='pitr-gtid' className='text-muted-foreground text-xs'>
+                  {t('drawerUx.pitrGtidLabel')}
+                </Label>
+                <Input
+                  id='pitr-gtid'
+                  data-testid='task-pitr-gtid'
+                  value={pitr.gtid}
+                  placeholder={t('detail.pitrGtid')}
+                  className='font-mono text-xs'
+                  onChange={(e) => setPitr((p) => ({ ...p, gtid: e.target.value }))}
+                />
+              </div>
+              <div className='flex flex-col gap-1'>
+                <Label htmlFor='pitr-start' className='text-muted-foreground text-xs'>
+                  {t('drawerUx.pitrStartLabel')}
+                </Label>
+                <Input
+                  id='pitr-start'
+                  data-testid='task-pitr-start'
+                  value={pitr.start}
+                  placeholder={t('detail.pitrStart')}
+                  className='font-mono text-xs'
+                  onChange={(e) => setPitr((p) => ({ ...p, start: e.target.value }))}
+                />
+              </div>
+              <div className='flex flex-col gap-1'>
+                <Label htmlFor='pitr-executed' className='text-muted-foreground text-xs'>
+                  {t('drawerUx.pitrExecutedLabel')}
+                </Label>
+                <Input
+                  id='pitr-executed'
+                  data-testid='task-pitr-executed'
+                  value={pitr.executed}
+                  placeholder={t('detail.pitrExecuted')}
+                  className='font-mono text-xs'
+                  onChange={(e) => setPitr((p) => ({ ...p, executed: e.target.value }))}
+                />
+              </div>
+            </div>
+            {(pitrBothStops || pitrBothStarts) && (
+              <p className='mt-2 text-xs text-amber-700 dark:text-amber-300'>
+                {pitrBothStops ? t('drawerUx.pitrConflictStop') : t('drawerUx.pitrConflictStart')}
+              </p>
+            )}
+            <div className='mt-2.5 flex flex-wrap gap-2'>
               <Button
                 size='sm'
                 variant='outline'
                 data-testid='task-pitr-build'
-                disabled={!canBuildPitr}
+                disabled={!canBuildPitr || pitrBuilding}
                 onClick={() => void buildPitr()}
               >
+                {pitrBuilding && <Loader2 className='size-3.5 animate-spin' />}
                 {t('btn.buildPitr')}
               </Button>
-              <Button
-                size='sm'
-                variant='outline'
-                data-testid='task-pitr-copy'
+              <CopyButton
+                text={pitrCommand}
+                label={t('btn.copyPitr')}
+                successToast={t('msg.pitrCopied')}
+                failToast={t('msg.pitrCopyFailed')}
                 disabled={!pitrCommand}
-                onClick={() => copy(pitrCommand, 'msg.pitrCopied', 'msg.pitrCopyFailed')}
-              >
-                {t('btn.copyPitr')}
-              </Button>
+                testid='task-pitr-copy'
+              />
               <Button
                 size='sm'
                 variant='outline'
                 data-testid='task-pitr-download'
-                disabled={!canBuildPitr}
+                disabled={!canBuildPitr || downloadingKey !== null}
                 onClick={() =>
                   onDownloadPitr({
                     stop: pitr.stop.trim(),
@@ -801,6 +1236,11 @@ function DetailBody({
                   })
                 }
               >
+                {downloadingKey === 'pitr' ? (
+                  <Loader2 className='size-3.5 animate-spin' />
+                ) : (
+                  <Download className='size-3.5' />
+                )}
                 {t('btn.downloadPitr')}
               </Button>
             </div>
@@ -810,7 +1250,7 @@ function DetailBody({
               </p>
             )}
             {pitrError ? (
-              <p className='mt-2 text-sm break-all text-red-600' data-testid='task-pitr-error'>
+              <p className='text-destructive mt-2 text-sm break-all' data-testid='task-pitr-error'>
                 {pitrError}
               </p>
             ) : pitrCommand ? (
@@ -829,27 +1269,38 @@ function DetailBody({
           </div>
         </div>
 
-        <div className='mt-3 flex flex-wrap gap-2'>
-          {files.some((f) => f.upload_state === 'UPLOAD_FAILED') && (
+        {hasUploadFailures && (
+          <div className='mt-3 flex flex-wrap gap-2'>
             <Button
               size='sm'
-              className='bg-amber-500 text-white hover:bg-amber-600'
+              className='bg-amber-600 text-white hover:bg-amber-700'
+              disabled={pendingAction !== null}
               data-testid='retry-upload-action'
               onClick={onRetryUpload}
             >
+              {pendingAction === 'retry-upload' ? (
+                <Loader2 className='size-3.5 animate-spin' />
+              ) : (
+                <RotateCcw className='size-3.5' />
+              )}
               {t('btn.retryUpload')}
             </Button>
-          )}
-        </div>
+          </div>
+        )}
+
         {showBucketOnly(files, replay, pitrResult) && (
-          <p className='text-muted-foreground mt-2 text-sm' data-testid='task-bucket-only-hint'>
+          <p
+            className='text-muted-foreground mt-2 text-xs leading-relaxed'
+            data-testid='task-bucket-only-hint'
+          >
             {t('detail.bucketOnly')}
           </p>
         )}
-        <div className='mt-2 overflow-x-auto rounded-md border'>
+
+        <div className='mt-3 overflow-x-auto rounded-md border'>
           <Table data-testid='task-files'>
             <TableHeader>
-              <TableRow>
+              <TableRow className='bg-muted/40 hover:bg-muted/40'>
                 <TableHead>{t('table.file')}</TableHead>
                 <TableHead>{t('table.server')}</TableHead>
                 <TableHead>{t('table.filePath')}</TableHead>
@@ -866,34 +1317,74 @@ function DetailBody({
             <TableBody>
               {files.map((row, i) => {
                 const base = diskBase(row)
+                const rawBytes = row.size_bytes
+                const isDownloadingThis = downloadingKey === `file:${base}`
                 return (
                   <TableRow key={`${base}-${i}`}>
-                    <TableCell data-testid={`file-disk-name-${base}`}>{base}</TableCell>
-                    <TableCell data-testid={`file-source-${base}`}>
+                    <TableCell
+                      className='font-mono text-xs font-medium'
+                      data-testid={`file-disk-name-${base}`}
+                    >
+                      {base}
+                    </TableCell>
+                    <TableCell className='text-xs' data-testid={`file-source-${base}`}>
                       {fileServerLabel(t, row, servers)}
                     </TableCell>
-                    <TableCell data-testid='file-disk-path'>{row.file_path}</TableCell>
-                    <TableCell>{row.size_bytes}</TableCell>
-                    <TableCell>{row.start_pos}</TableCell>
-                    <TableCell>{row.end_pos}</TableCell>
+                    <TableCell
+                      className='text-muted-foreground font-mono text-xs'
+                      data-testid='file-disk-path'
+                    >
+                      {row.file_path}
+                    </TableCell>
+                    <TableCell
+                      className='text-xs tabular-nums'
+                      title={
+                        rawBytes != null ? `${Number(rawBytes).toLocaleString()} B` : undefined
+                      }
+                    >
+                      {formatBytes(rawBytes)}
+                    </TableCell>
+                    <TableCell className='font-mono text-xs tabular-nums'>
+                      {row.start_pos}
+                    </TableCell>
+                    <TableCell className='font-mono text-xs tabular-nums'>{row.end_pos}</TableCell>
                     <TableCell data-testid={`file-location-${base}`}>
-                      {locationLabel(t, row.location)}
+                      <ToneBadge tone={row.location === 'both' ? 'success' : 'info'}>
+                        {locationLabel(t, row.location)}
+                      </ToneBadge>
                     </TableCell>
                     <TableCell data-testid={`file-upload-state-${base}`}>
-                      {row.upload_state}
+                      {row.upload_state ? (
+                        <ToneBadge tone={uploadStateTone(row.upload_state)}>
+                          {row.upload_state}
+                        </ToneBadge>
+                      ) : (
+                        '--'
+                      )}
                     </TableCell>
-                    <TableCell data-testid={`file-checksum-${base}`}>
+                    <TableCell
+                      className='text-muted-foreground font-mono text-xs'
+                      data-testid={`file-checksum-${base}`}
+                    >
                       {row.checksum || '--'}
                     </TableCell>
-                    <TableCell>{row.object_key}</TableCell>
+                    <TableCell className='text-muted-foreground font-mono text-xs'>
+                      {row.object_key || '--'}
+                    </TableCell>
                     <TableCell>
                       {base && (
                         <Button
-                          size='sm'
+                          size='xs'
                           variant='outline'
+                          disabled={downloadingKey !== null}
                           data-testid={`file-download-${base}`}
                           onClick={() => onDownloadFile(base)}
                         >
+                          {isDownloadingThis ? (
+                            <Loader2 className='size-3 animate-spin' />
+                          ) : (
+                            <Download className='size-3' />
+                          )}
                           {t('btn.download')}
                         </Button>
                       )}
@@ -903,10 +1394,13 @@ function DetailBody({
               })}
             </TableBody>
           </Table>
+          {files.length === 0 && (
+            <EmptyState className='py-6'>{t('emptyState.noFiles')}</EmptyState>
+          )}
         </div>
-      </Panel>
+      </SectionPanel>
 
-      <Panel
+      <SectionPanel
         icon={<Clock className='size-4' />}
         title={t('detail.runHistory', { limit: RUN_HISTORY_LIMIT })}
         data-testid='task-drawer-runs'
@@ -914,7 +1408,7 @@ function DetailBody({
         <div className='overflow-x-auto rounded-md border'>
           <Table>
             <TableHeader>
-              <TableRow>
+              <TableRow className='bg-muted/40 hover:bg-muted/40'>
                 <TableHead>{t('table.runId')}</TableHead>
                 <TableHead>{t('table.worker')}</TableHead>
                 <TableHead>{t('table.epoch')}</TableHead>
@@ -926,40 +1420,44 @@ function DetailBody({
             <TableBody>
               {runs.map((row, i) => (
                 <TableRow key={`${row.run_id}-${i}`}>
-                  <TableCell>{row.run_id}</TableCell>
-                  <TableCell>{row.worker_id}</TableCell>
-                  <TableCell>{row.epoch}</TableCell>
-                  <TableCell>{fmt(row.started_at)}</TableCell>
-                  <TableCell>{fmt(row.ended_at)}</TableCell>
-                  <TableCell>{row.end_reason || '--'}</TableCell>
+                  <TableCell className='font-mono text-xs'>{row.run_id}</TableCell>
+                  <TableCell className='font-mono text-xs'>{row.worker_id}</TableCell>
+                  <TableCell className='tabular-nums'>{row.epoch}</TableCell>
+                  <TableCell className='text-xs'>
+                    <Timestamp value={row.started_at} />
+                  </TableCell>
+                  <TableCell className='text-xs'>
+                    <Timestamp value={row.ended_at} />
+                  </TableCell>
+                  <TableCell className='text-xs'>{row.end_reason || '--'}</TableCell>
                 </TableRow>
               ))}
             </TableBody>
           </Table>
-          {runs.length === 0 && (
-            <p className='text-muted-foreground py-6 text-center text-sm'>
-              {t('empty.noRunHistory')}
-            </p>
-          )}
+          {runs.length === 0 && <EmptyState className='py-6'>{t('empty.noRunHistory')}</EmptyState>}
         </div>
-      </Panel>
+      </SectionPanel>
 
-      <Panel
+      <SectionPanel
         icon={<Clock className='size-4' />}
         title={t('detail.eventTimeline')}
         data-testid='task-drawer-events'
       >
-        <ol className='border-muted relative ml-2 border-l'>
-          {events.map((ev) => (
-            <li key={`${ev.sequence}-${ev.type}`} className='mb-3 ml-4'>
-              <span className='bg-primary absolute -left-1.5 mt-1.5 size-3 rounded-full border-2 border-white' />
-              <time className='text-muted-foreground text-xs'>{ev.time}</time>
-              <p className='text-sm font-semibold'>{ev.type}</p>
-              <p className='text-sm break-all'>{ev.message}</p>
-            </li>
-          ))}
-        </ol>
-      </Panel>
+        {events.length > 0 ? (
+          <ol className='border-border relative ml-2 border-l'>
+            {events.map((ev) => (
+              <li key={`${ev.sequence}-${ev.type}`} className='mb-3 ml-4 last:mb-0'>
+                <span className='bg-primary border-card absolute -left-1.5 mt-1.5 size-3 rounded-full border-2' />
+                <Timestamp value={ev.time} className='text-muted-foreground text-xs' />
+                <p className='text-sm font-semibold'>{ev.type}</p>
+                <p className='text-muted-foreground text-sm break-all'>{ev.message}</p>
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <EmptyState className='py-6'>{t('emptyState.noEvents')}</EmptyState>
+        )}
+      </SectionPanel>
     </div>
   )
 }

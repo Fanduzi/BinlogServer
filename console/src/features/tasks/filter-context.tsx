@@ -1,7 +1,7 @@
 // Task filter and pager state shared by the Tasks and Alerts routes (one
 // state, two views, as App.vue's uiFilter/pager), so it survives switching.
 import { createContext, useCallback, useContext, useState, type ReactNode } from 'react'
-import { useNavigate } from '@tanstack/react-router'
+import { useNavigate, useRouterState } from '@tanstack/react-router'
 import { defaultUiFilter, quickFilterState, type QuickFilter, type UiFilter } from './filter'
 
 interface Pager {
@@ -39,16 +39,22 @@ export function useTaskFilter() {
   return ctx
 }
 
-/** KPI cards and quick-filter buttons on any page: set the filter, then show Tasks or Alerts (App.vue applyQuickFilter). */
+/**
+ * KPI cards and quick-filter buttons on any page: set the filter, then show Tasks or Alerts.
+ * Clicking an already-active filter while on Tasks/Alerts toggles it back off to 'all'.
+ */
 export function useApplyQuickFilter() {
-  const { setFilter, setActiveQuick } = useTaskFilter()
+  const { activeQuick, setFilter, setActiveQuick } = useTaskFilter()
   const navigate = useNavigate()
+  const pathname = useRouterState({ select: (s) => s.location.pathname })
+  const onTaskView = pathname.startsWith('/tasks') || pathname.startsWith('/alerts')
   return useCallback(
     (kind: QuickFilter) => {
-      setActiveQuick(kind)
-      setFilter((f) => quickFilterState(kind, f))
-      void navigate({ to: kind === 'alert' ? '/alerts' : '/tasks' })
+      const next: QuickFilter = onTaskView && activeQuick === kind && kind !== 'all' ? 'all' : kind
+      setActiveQuick(next)
+      setFilter((f) => quickFilterState(next, f))
+      void navigate({ to: next === 'alert' ? '/alerts' : '/tasks' })
     },
-    [setFilter, setActiveQuick, navigate],
+    [onTaskView, activeQuick, setFilter, setActiveQuick, navigate],
   )
 }

@@ -4,6 +4,7 @@
 // shows the page's empty text.
 import type { ReactNode } from 'react'
 import { EmptyState } from '@/components/empty-state'
+import { Skeleton } from '@/components/ui/skeleton'
 import {
   Table,
   TableBody,
@@ -31,6 +32,9 @@ export function DataTable<T>({
   onRowActivate,
   rowClassName,
   rowProps,
+  selectedRowKey,
+  loading = false,
+  skeletonRows = 5,
   testid,
   className,
 }: {
@@ -42,14 +46,21 @@ export function DataTable<T>({
   onRowActivate?: (row: T) => void
   rowClassName?: (row: T) => string | undefined
   rowProps?: (row: T) => Record<`data-${string}`, string>
+  selectedRowKey?: string | null
+  loading?: boolean
+  skeletonRows?: number
   testid?: string
   className?: string
 }) {
+  const showSkeleton = loading && rows.length === 0
   return (
-    <div className={cn('min-w-0 overflow-x-auto rounded-md border', className)}>
-      <Table data-testid={testid}>
-        <TableHeader>
-          <TableRow>
+    <div className={cn('bg-card min-w-0 overflow-hidden rounded-lg border', className)}>
+      <Table
+        data-testid={testid}
+        className='border-separate border-spacing-0 [&_tbody_tr:last-child_td]:border-b-0 [&_td]:border-b [&_th]:border-b'
+      >
+        <TableHeader className='[&_tr]:border-b-0'>
+          <TableRow className='bg-muted/40 hover:bg-muted/40'>
             {columns.map((c) => (
               <TableHead key={c.key} className={c.headClassName ?? c.className}>
                 {c.header}
@@ -58,33 +69,57 @@ export function DataTable<T>({
           </TableRow>
         </TableHeader>
         <TableBody>
-          {rows.map((row) => (
-            <TableRow
-              key={rowKey(row)}
-              {...rowProps?.(row)}
-              className={cn(onRowActivate && 'cursor-pointer', rowClassName?.(row))}
-              tabIndex={onRowActivate ? 0 : undefined}
-              onClick={onRowActivate ? () => onRowActivate(row) : undefined}
-              onKeyDown={
-                onRowActivate
-                  ? (e) => {
-                      if (e.key !== 'Enter' || e.target !== e.currentTarget) return
-                      e.preventDefault()
-                      onRowActivate(row)
+          {showSkeleton
+            ? Array.from({ length: skeletonRows }, (_, r) => (
+                <TableRow key={`skeleton-${r}`} className='hover:bg-transparent'>
+                  {columns.map((c) => (
+                    <TableCell key={c.key} className={c.className}>
+                      <Skeleton className='h-4 w-full max-w-[120px]' />
+                    </TableCell>
+                  ))}
+                </TableRow>
+              ))
+            : rows.map((row) => {
+                const key = rowKey(row)
+                const selected = selectedRowKey != null && selectedRowKey === key
+                return (
+                  <TableRow
+                    key={key}
+                    data-state={selected ? 'selected' : undefined}
+                    {...rowProps?.(row)}
+                    className={cn(
+                      'group/row',
+                      onRowActivate && 'cursor-pointer',
+                      selected && 'bg-accent/70 hover:bg-accent/80',
+                      rowClassName?.(row),
+                    )}
+                    tabIndex={onRowActivate ? 0 : undefined}
+                    onClick={onRowActivate ? () => onRowActivate(row) : undefined}
+                    onKeyDown={
+                      onRowActivate
+                        ? (e) => {
+                            if (e.key !== 'Enter' || e.target !== e.currentTarget) return
+                            e.preventDefault()
+                            onRowActivate(row)
+                          }
+                        : undefined
                     }
-                  : undefined
-              }
-            >
-              {columns.map((c) => (
-                <TableCell key={c.key} className={c.className}>
-                  {c.cell(row)}
-                </TableCell>
-              ))}
-            </TableRow>
-          ))}
+                  >
+                    {columns.map((c) => (
+                      <TableCell key={c.key} className={c.className}>
+                        {c.cell(row)}
+                      </TableCell>
+                    ))}
+                  </TableRow>
+                )
+              })}
         </TableBody>
       </Table>
-      {rows.length === 0 && empty != null && <EmptyState testid={emptyTestid}>{empty}</EmptyState>}
+      {!showSkeleton && rows.length === 0 && empty != null && (
+        <div data-testid={emptyTestid}>
+          {typeof empty === 'string' ? <EmptyState>{empty}</EmptyState> : empty}
+        </div>
+      )}
     </div>
   )
 }

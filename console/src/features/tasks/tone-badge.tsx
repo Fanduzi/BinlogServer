@@ -4,19 +4,43 @@ import { cn } from '@/lib/utils'
 import type { Tone } from './format'
 
 const toneClass: Record<Tone, string> = {
-  success: 'border-emerald-200 bg-emerald-50 text-emerald-700',
-  warning: 'border-amber-200 bg-amber-50 text-amber-700',
-  danger: 'border-red-200 bg-red-50 text-red-700',
-  info: 'border-slate-200 bg-slate-50 text-slate-600',
+  success:
+    'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:border-emerald-500/35 dark:bg-emerald-500/15 dark:text-emerald-300',
+  warning:
+    'border-amber-500/35 bg-amber-500/12 text-amber-800 dark:border-amber-500/35 dark:bg-amber-500/15 dark:text-amber-300',
+  danger:
+    'border-red-500/35 bg-red-500/10 text-red-700 dark:border-red-500/40 dark:bg-red-500/15 dark:text-red-300',
+  info: 'border-border bg-muted/70 text-muted-foreground dark:bg-muted/60',
+}
+
+const dotClass: Record<Tone, string> = {
+  success: 'bg-emerald-500',
+  warning: 'bg-amber-500',
+  danger: 'bg-red-500',
+  info: 'bg-muted-foreground/60',
 }
 
 export function ToneBadge({
   tone,
   children,
+  className,
+  showDot = false,
   ...rest
-}: { tone: Tone; children: ReactNode } & Record<`data-${string}`, string>) {
+}: {
+  tone: Tone
+  children: ReactNode
+  className?: string
+  showDot?: boolean
+} & Record<`data-${string}`, string>) {
   return (
-    <Badge variant='outline' className={cn('font-medium', toneClass[tone])} {...rest}>
+    <Badge
+      variant='outline'
+      className={cn('gap-1.5 font-medium', toneClass[tone], className)}
+      {...rest}
+    >
+      {showDot && (
+        <span aria-hidden='true' className={cn('size-1.5 shrink-0 rounded-full', dotClass[tone])} />
+      )}
       {children}
     </Badge>
   )

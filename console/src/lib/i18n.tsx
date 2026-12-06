@@ -1,7 +1,15 @@
 // Message catalogs live in src/locales (the classic Vue console at
 // /ui-classic/ reads the same files, so wording stays identical). Interpolation follows vue-i18n's
 // named "{name}" form; a missing key returns the key, as vue-i18n does.
-import { createContext, useContext, useMemo, type ReactNode } from 'react'
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react'
 import en from '../locales/en.json'
 import zhCN from '../locales/zh-CN.json'
 
@@ -23,6 +31,26 @@ export function mergeCatalog(base: Tree, extra: Tree): Tree {
 
 const consoleOnly = {
   'zh-CN': {
+    panel: {
+      hosts: '{count} 台源库',
+    },
+    empty: {
+      noSources: '暂无源库覆盖数据',
+      noWorkers: '暂无 Worker 节点',
+    },
+    filter: {
+      title: '筛选与排序',
+      hint: '状态按全局查询，其余筛选当前页',
+      sortByDelay: '按延迟从高到低（当前页）',
+      alertFirst: '仅显示告警任务（当前页）',
+      replicationScope: '复制状态（当前页）',
+      activeCount: '筛选 · {count} 项生效',
+      toggleShow: '展开筛选',
+      toggleHide: '收起筛选',
+      clearInput: '清空输入',
+      sourceBanner: '当前仅显示源库 {source} 的任务',
+      clearSource: '清除源库筛选',
+    },
     workersView: { status: '状态', load: '任务', heartbeat: '心跳' },
     pagination: { total: '共 {total} 条', perPage: '{size}条/页', prev: '上一页', next: '下一页' },
     migration: {
@@ -30,14 +58,245 @@ const consoleOnly = {
       notFoundBody: '这个地址没有对应的页面。',
       backToTasks: '返回任务列表',
     },
+    theme: {
+      label: '外观主题',
+      system: '跟随系统',
+      light: '浅色',
+      dark: '深色',
+      switchTooltip: '切换外观（当前：{mode}）',
+    },
+    freshness: {
+      justNow: '刚刚更新',
+      secondsAgo: '{n} 秒前',
+      minutesAgo: '{n} 分钟前',
+      syncing: '同步中…',
+      failed: '同步失败',
+      lastUpdated: '上次更新：{time}',
+      autoOn: '每 10 秒自动刷新（点击关闭）',
+      autoOff: '自动刷新：关（点击开启每 10 秒刷新）',
+      autoShortOn: '自动刷新：开',
+      autoShortOff: '自动刷新：关',
+      autoPaused: '自动刷新已暂停（编辑中或标签页在后台）',
+    },
+    command: {
+      trigger: '快速跳转',
+      placeholder: '搜索页面、任务或快捷操作…',
+      views: '工作区',
+      tasks: '当前页任务',
+      tasksPaged: '当前页任务（{shown} / {total}）',
+      actions: '快捷操作',
+      empty: '未找到匹配的页面、任务或操作',
+      switchLang: '切换界面语言为 English',
+      toggleAutoRefresh: '切换自动刷新',
+      cycleTheme: '切换浅色 / 深色 / 跟随系统',
+      openSettings: '打开设置',
+      hint: '↑↓ 选择 · Enter 确认 · Esc 关闭',
+    },
+    emptyState: {
+      noTasksTitle: '还没有备份任务',
+      noTasksDesc: '新建一个任务即可开始集中拉取 MySQL 或 MariaDB 的 binlog。',
+      noAlertsTitle: '当前没有告警任务',
+      noAlertsDesc: '本页任务未检测到失败、异常、损坏或超阈值延迟。',
+      viewAllTasks: '查看全部任务',
+      noMatchesTitle: '没有符合条件的任务',
+      noMatchesDesc: '尝试放宽关键词或筛选条件，或切换到其他分页查看。',
+      noFiles: '暂无已落盘分段文件',
+      noEvents: '暂无事件记录',
+      noSourcesDesc: '创建备份任务后，这里会自动汇总每台源库的覆盖状态。',
+      noWorkersDesc: '当前没有已注册的 Worker 节点上报心跳。',
+      loadFailedTitle: '加载数据失败',
+      retry: '重试',
+    },
+    formSections: {
+      basics: '基本信息',
+      source: '源库连接',
+      startAndRetention: '复制起点与保留策略',
+      clusterKeyAuto: '已根据任务名自动生成，可手动修改',
+      hostPlaceholder: '例如 10.0.0.12（支持直接粘贴 host:port）',
+      hostPortSplit: '已自动拆分主机和端口：{host}:{port}',
+      showPassword: '显示密码',
+      hidePassword: '隐藏密码',
+      startLatest: '最新位点（LATEST）',
+      startFilePos: '指定文件与位点（FILE_POS）',
+      startGtid: '指定 GTID 集合（GTID）',
+      discardTitle: '放弃未保存的修改？',
+      discardBody: '关闭后，当前已填写的配置不会保存。',
+      keepEditing: '继续编辑',
+      discardAction: '放弃修改',
+      batchPlaceholder: '每行一条，例如：\norders-prod,10.0.0.12,3306\n10.0.0.13:3306',
+      tokenConfigured: '已配置',
+      tokenUnset: '未配置',
+      clearToken: '清除令牌',
+    },
+    desiredRun: {
+      RUN: '运行',
+      STOP: '停止',
+      mismatch: '与当前状态不一致',
+    },
+    drawerUx: {
+      settling: '状态变更中，正在同步最新状态…',
+      alreadyRunning: '任务已在运行中',
+      alreadyStopped: '任务已停止',
+      copied: '已复制',
+      copy: '复制',
+      restartAction: '重新启动',
+      deleteTitle: '删除任务「{name}」？',
+      deleteBody: '将永久删除任务 #{id}（{name}）及其元数据，此操作不可撤销。',
+      deleteRunningBody: '任务 #{id}（{name}）当前仍在运行，删除将立即中断 binlog 拉取且不可撤销。',
+      storageStartTitle: '检测到备份不一致，确认仍要启动？',
+      storageStartBody:
+        '该任务的本地分段与 checkpoint 不一致，直接启动可能扩大损坏范围。建议先基于安全 GTID 新建接续任务。',
+      storageStartConfirm: '仍要启动',
+      createFollowUp: '基于此 GTID 新建接续任务',
+      createNewPrimary: '为新主库新建任务',
+      pitrStopLabel: '停止时间（UTC）',
+      pitrGtidLabel: '停止 GTID',
+      pitrStartLabel: '开始时间（UTC，可选）',
+      pitrExecutedLabel: '恢复库已执行 GTID（可选）',
+      pitrUseLatest: '填入窗口最晚时间',
+      pitrConflictStop: '「停止时间」与「停止 GTID」二选一即可，同时填写将被服务端拒绝。',
+      pitrConflictStart: '「开始时间」与「已执行 GTID」不能同时使用，建议只填其中一项。',
+      overviewClusterNote: '多 Worker 集群模式运行中，可在「Worker 运维」查看各节点心跳与负载。',
+      overviewSingleNote: '当前为单机模式，所有备份任务均由本进程直接调度与拉取。',
+      viewWorkers: '查看 Worker 明细',
+      filterSourceTasks: '筛选源库 {source} 的任务',
+      copySourceAddr: '复制源库地址',
+      sourceCopied: '已复制源库地址 {source}',
+      resizeHandle: '拖拽调整抽屉宽度',
+      healthPosture: '任务健康分布',
+    },
   },
   en: {
+    filter: {
+      title: 'Filters & Sort',
+      hint: 'State filters all tasks; others filter this page',
+      sortByDelay: 'Highest delay first (current page)',
+      alertFirst: 'Alert tasks only (current page)',
+      replicationScope: 'Replication status (current page)',
+      activeCount: 'Filters · {count} active',
+      toggleShow: 'Show filters',
+      toggleHide: 'Hide filters',
+      clearInput: 'Clear input',
+      sourceBanner: 'Filtered by source {source}',
+      clearSource: 'Clear source filter',
+    },
     workersView: { status: 'Status', load: 'Tasks', heartbeat: 'Heartbeat' },
     pagination: { total: 'Total {total}', perPage: '{size}/page', prev: 'Previous', next: 'Next' },
     migration: {
       notFoundTitle: 'Page not found',
       notFoundBody: 'Nothing lives at this address.',
       backToTasks: 'Back to tasks',
+    },
+    theme: {
+      label: 'Theme',
+      system: 'System',
+      light: 'Light',
+      dark: 'Dark',
+      switchTooltip: 'Switch theme ({mode})',
+    },
+    freshness: {
+      justNow: 'Just now',
+      secondsAgo: '{n}s ago',
+      minutesAgo: '{n}m ago',
+      syncing: 'Syncing…',
+      failed: 'Sync failed',
+      lastUpdated: 'Last updated: {time}',
+      autoOn: 'Auto-refreshing every 10s (click to turn off)',
+      autoOff: 'Auto-refresh: Off (click to poll every 10s)',
+      autoShortOn: 'Auto-refresh: On',
+      autoShortOff: 'Auto-refresh: Off',
+      autoPaused: 'Auto-refresh paused while editing or tab is hidden',
+    },
+    command: {
+      trigger: 'Jump to…',
+      placeholder: 'Search views, tasks, or actions…',
+      views: 'Views',
+      tasks: 'Tasks on this page',
+      tasksPaged: 'Tasks on this page ({shown} / {total})',
+      actions: 'Actions',
+      empty: 'No matching views, tasks, or actions',
+      switchLang: 'Switch language to 简体中文',
+      toggleAutoRefresh: 'Toggle auto-refresh',
+      cycleTheme: 'Cycle Light / Dark / System theme',
+      openSettings: 'Open settings',
+      hint: '↑↓ Navigate · Enter Select · Esc Close',
+    },
+    emptyState: {
+      noTasksTitle: 'No backup tasks yet',
+      noTasksDesc: 'Create a task to start backing up binlogs from MySQL or MariaDB.',
+      noAlertsTitle: 'All clear — no alert tasks',
+      noAlertsDesc: 'No failed, abnormal, damaged, or delayed tasks on this page.',
+      viewAllTasks: 'View all tasks',
+      noMatchesTitle: 'No tasks match your filters',
+      noMatchesDesc: 'Try broadening your search or filters, or check another page.',
+      noFiles: 'No binlog segments yet',
+      noEvents: 'No events recorded yet',
+      noSourcesDesc: 'Sources appear here automatically once backup tasks are created.',
+      noWorkersDesc: 'No registered workers are reporting heartbeats yet.',
+      loadFailedTitle: 'Failed to load data',
+      retry: 'Retry',
+    },
+    formSections: {
+      basics: 'Basics',
+      source: 'Source Connection',
+      startAndRetention: 'Start Position & Retention',
+      clusterKeyAuto: 'Auto-filled from task name; edit to customize',
+      hostPlaceholder: 'e.g. 10.0.0.12 (paste host:port to split)',
+      hostPortSplit: 'Split host and port: {host}:{port}',
+      showPassword: 'Show password',
+      hidePassword: 'Hide password',
+      startLatest: 'Latest position (LATEST)',
+      startFilePos: 'File & position (FILE_POS)',
+      startGtid: 'GTID set (GTID)',
+      discardTitle: 'Discard unsaved changes?',
+      discardBody: 'Your edits to this form will be lost if you close it.',
+      keepEditing: 'Keep editing',
+      discardAction: 'Discard changes',
+      batchPlaceholder: 'One per line, e.g.\norders-prod,10.0.0.12,3306\n10.0.0.13:3306',
+      tokenConfigured: 'Configured',
+      tokenUnset: 'Not set',
+      clearToken: 'Clear token',
+    },
+    desiredRun: {
+      RUN: 'Run',
+      STOP: 'Stop',
+      mismatch: 'Differs from current state',
+    },
+    drawerUx: {
+      settling: 'Transitioning — waiting for task to settle…',
+      alreadyRunning: 'Task is already running',
+      alreadyStopped: 'Task is already stopped',
+      copied: 'Copied',
+      copy: 'Copy',
+      restartAction: 'Restart',
+      deleteTitle: 'Delete task "{name}"?',
+      deleteBody:
+        'This permanently deletes task #{id} ({name}) and its metadata. This cannot be undone.',
+      deleteRunningBody:
+        'Task #{id} ({name}) is still running. Deleting it will immediately stop binlog collection and cannot be undone.',
+      storageStartTitle: 'Backup mismatch detected — start anyway?',
+      storageStartBody:
+        'Stored segments do not match the checkpoint. Starting this task again may worsen the gap. Creating a follow-up task from the safe GTID is recommended.',
+      storageStartConfirm: 'Start anyway',
+      createFollowUp: 'Create follow-up task',
+      createNewPrimary: 'Create task for new primary',
+      pitrStopLabel: 'Stop time (UTC)',
+      pitrGtidLabel: 'Stop GTID',
+      pitrStartLabel: 'Start time (UTC, optional)',
+      pitrExecutedLabel: 'Executed GTID on target (optional)',
+      pitrUseLatest: 'Use latest window time',
+      pitrConflictStop: 'Use either Stop time or Stop GTID; setting both will be rejected.',
+      pitrConflictStart: 'Start time and Executed GTID cannot be combined; fill only one.',
+      overviewClusterNote:
+        'Running in multi-worker cluster mode. View node heartbeats and load in Workers.',
+      overviewSingleNote:
+        'Running in single-process mode. This process schedules and pulls all tasks directly.',
+      viewWorkers: 'View Workers',
+      filterSourceTasks: 'Filter tasks for {source}',
+      copySourceAddr: 'Copy host:port',
+      sourceCopied: 'Copied source {source}',
+      resizeHandle: 'Drag to resize drawer width',
+      healthPosture: 'Task health distribution',
     },
   },
 }
@@ -48,14 +307,22 @@ const catalogs: Record<Locale, unknown> = {
 }
 
 export function getLocale(): Locale {
-  const saved = localStorage.getItem(SAVED_LOCALE_KEY)
-  if (saved === 'zh-CN' || saved === 'en') return saved
+  try {
+    const saved = localStorage.getItem(SAVED_LOCALE_KEY)
+    if (saved === 'zh-CN' || saved === 'en') return saved
+  } catch {
+    // ignore storage failures
+  }
   return 'zh-CN'
 }
 
 export function setLocale(locale: Locale) {
-  localStorage.setItem(SAVED_LOCALE_KEY, locale)
-  document.documentElement.lang = locale
+  try {
+    localStorage.setItem(SAVED_LOCALE_KEY, locale)
+  } catch {
+    // ignore storage failures
+  }
+  if (typeof document !== 'undefined') document.documentElement.lang = locale
 }
 
 function lookup(catalog: unknown, key: string): string | undefined {
@@ -101,15 +368,40 @@ export function tKnown(
   return text === key ? fallback : text
 }
 
-const I18nContext = createContext<{ locale: Locale; t: TFunction }>({
+interface I18nValue {
+  locale: Locale
+  t: TFunction
+  changeLocale: (next: Locale) => void
+}
+
+const I18nContext = createContext<I18nValue>({
   locale: 'zh-CN',
   t: makeT('zh-CN'),
+  changeLocale: () => {},
 })
 
 export function I18nProvider({ children }: { children: ReactNode }) {
-  const locale = getLocale()
-  // Stable across renders so hooks can depend on t without refetch loops.
-  const value = useMemo(() => ({ locale, t: makeT(locale) }), [locale])
+  const [locale, setLocaleState] = useState<Locale>(getLocale)
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') document.documentElement.lang = locale
+  }, [locale])
+
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === SAVED_LOCALE_KEY) setLocaleState(getLocale())
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [])
+
+  const changeLocale = useCallback((next: Locale) => {
+    setLocale(next)
+    setLocaleState(next)
+  }, [])
+
+  // Stable across renders unless locale actually changes.
+  const value = useMemo(() => ({ locale, t: makeT(locale), changeLocale }), [locale, changeLocale])
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>
 }
 

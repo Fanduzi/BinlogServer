@@ -26,6 +26,7 @@ interface SourceLookupValue {
   setQuery: (q: SourceQuery) => void
   lookup: LookupResult
   apply: () => Promise<void>
+  filterBySource: (host: string, port: number) => Promise<void>
   clear: () => Promise<void>
 }
 
@@ -60,13 +61,31 @@ export function SourceLookupProvider({ children }: { children: ReactNode }) {
     }
   }, [query, t, refresh, setPager, pager.pageSize, filter.taskState])
 
+  const filterBySource = useCallback(
+    async (host: string, port: number) => {
+      const next: SourceQuery = { host, port }
+      setQuery(next)
+      setLookup(emptyLookup)
+      setPager((x) => (x.page === 1 ? x : { ...x, page: 1 }))
+      await refresh({
+        source: buildSourceFilter(next),
+        paging: paginationParams(1, pager.pageSize, 'ALL'),
+      })
+    },
+    [refresh, setPager, pager.pageSize],
+  )
+
   const clear = useCallback(async () => {
     setQuery(emptySourceQuery)
     setLookup(emptyLookup)
     await refresh({ source: {} })
   }, [refresh])
 
-  return <Ctx.Provider value={{ query, setQuery, lookup, apply, clear }}>{children}</Ctx.Provider>
+  return (
+    <Ctx.Provider value={{ query, setQuery, lookup, apply, filterBySource, clear }}>
+      {children}
+    </Ctx.Provider>
+  )
 }
 
 export function useSourceLookup() {

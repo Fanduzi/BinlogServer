@@ -38,6 +38,8 @@ export interface TaskDetail {
 
 export function useTaskDetail(taskId: string) {
   const { t } = useI18n()
+  const tRef = useRef(t)
+  tRef.current = t
   const [detail, setDetail] = useState<TaskDetail | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
@@ -83,14 +85,14 @@ export function useTaskDetail(taskId: string) {
       setNeedsAuth(false)
     } catch (err) {
       if (!latest.isLatest(token)) return
-      const fallback = t('msg.unknownError')
+      const fallback = tRef.current('msg.unknownError')
       setNeedsAuth(isUnauthorized(err))
       setError(inlineErrorText(err, fallback))
       notifyError(err, fallback)
     } finally {
       if (latest.isLatest(token)) setLoading(false)
     }
-  }, [taskId, t, latest])
+  }, [taskId, latest])
 
   useEffect(() => {
     setDetail(null)

@@ -7,7 +7,15 @@
 // Alerts) and the source host:port filter (Sources). A page updates only its
 // part; refresh() always sends the whole query. Overlapping refreshes are
 // gated so only the latest response is applied.
-import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from 'react'
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import {
   getClusterOverview,
   getDashboard,
@@ -17,9 +25,12 @@ import {
   type DashboardParams,
   type Worker,
 } from '@/lib/api'
+import { inlineErrorText } from '@/lib/errors'
 import { createLatest } from '@/lib/latest'
 import { toTimeMs } from '@/lib/time'
 import { notifyError } from '@/lib/notify'
+
+const AUTO_REFRESH_MS = 10_000
 
 const emptyDashboard: Dashboard = {
   generated_at: '',
@@ -86,8 +97,20 @@ export function composeDashboardParams(query: DashboardQuery): DashboardParams {
   return { ...query.source, ...query.paging }
 }
 
+export interface RefreshOptions {
+  /** Suppress error toasts (used by background auto-refresh polling). */
+  silent?: boolean
+}
+
 interface ObservationValue {
   loading: boolean
+  initialized: boolean
+  hasLoadedOnce: boolean
+  lastUpdatedAt: number
+  lastSyncFailed: boolean
+  lastError: string
+  autoRefresh: boolean
+  setAutoRefresh: (enabled: boolean) => void
   dashboard: Dashboard
   overview: ClusterOverview
   workers: Worker[]
@@ -95,13 +118,25 @@ interface ObservationValue {
   nowRefMs: () => number
   query: DashboardQuery
   /** Merge the given query parts, then fetch the trio. Resolves false if it failed or was superseded. */
-  refresh: (patch?: Partial<DashboardQuery>) => Promise<boolean>
+  refresh: (patch?: Partial<DashboardQuery>, options?: RefreshOptions) => Promise<boolean>
 }
 
 const ObservationContext = createContext<ObservationValue | null>(null)
 
+function shouldPauseBackgroundRefresh(): boolean {
+  if (typeof document === 'undefined') return true
+  if (document.hidden) return true
+  return document.querySelector('[data-dialog-pause-refresh="true"]') !== null
+}
+
 export function ObservationProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(false)
+  const [initialized, setInitialized] = useState(false)
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false)
+  const [lastUpdatedAt, setLastUpdatedAt] = useState(0)
+  const [lastSyncFailed, setLastSyncFailed] = useState(false)
+  const [lastError, setLastError] = useState('')
+  const [autoRefresh, setAutoRefresh] = useState(false)
   const [dashboard, setDashboard] = useState<Dashboard>(emptyDashboard)
   const [overview, setOverview] = useState<ClusterOverview>(emptyOverview)
   const [workers, setWorkers] = useState<Worker[]>([])
@@ -112,7 +147,7 @@ export function ObservationProvider({ children }: { children: ReactNode }) {
   const latest = useRef(createLatest()).current
 
   const refresh = useCallback(
-    async (patch?: Partial<DashboardQuery>) => {
+    async (patch?: Partial<DashboardQuery>, options?: RefreshOptions) => {
       if (patch) {
         queryRef.current = { ...queryRef.current, ...patch }
         setQuery(queryRef.current)
@@ -129,9 +164,19 @@ export function ObservationProvider({ children }: { children: ReactNode }) {
         setDashboard(applyDashboard(dashboardRef.current, d))
         if (o) setOverview((prev) => ({ ...prev, ...o }))
         setWorkers(Array.isArray(w) ? w : [])
+        setInitialized(true)
+        setHasLoadedOnce(true)
+        setLastUpdatedAt(Date.now())
+        setLastSyncFailed(false)
+        setLastError('')
         return true
       } catch (err) {
-        if (latest.isLatest(token)) notifyError(err)
+        if (latest.isLatest(token)) {
+          setInitialized(true)
+          setLastSyncFailed(true)
+          setLastError(inlineErrorText(err))
+          if (!options?.silent) notifyError(err)
+        }
         return false
       } finally {
         if (latest.isLatest(token)) setLoading(false)
@@ -140,6 +185,25 @@ export function ObservationProvider({ children }: { children: ReactNode }) {
     [latest],
   )
 
+  useEffect(() => {
+    if (!autoRefresh) return
+    const tick = () => {
+      if (shouldPauseBackgroundRefresh()) return
+      void refresh(undefined, { silent: true })
+    }
+    const id = window.setInterval(tick, AUTO_REFRESH_MS)
+    const onVisibility = () => {
+      if (!document.hidden && !shouldPauseBackgroundRefresh()) {
+        void refresh(undefined, { silent: true })
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.clearInterval(id)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [autoRefresh, refresh])
+
   const nowRefMs = useCallback(() => {
     const ms = toTimeMs(dashboardRef.current.generated_at)
     return ms > 0 ? ms : Date.now()
@@ -147,7 +211,22 @@ export function ObservationProvider({ children }: { children: ReactNode }) {
 
   return (
     <ObservationContext.Provider
-      value={{ loading, dashboard, overview, workers, nowRefMs, query, refresh }}
+      value={{
+        loading,
+        initialized,
+        hasLoadedOnce,
+        lastUpdatedAt,
+        lastSyncFailed,
+        lastError,
+        autoRefresh,
+        setAutoRefresh,
+        dashboard,
+        overview,
+        workers,
+        nowRefMs,
+        query,
+        refresh,
+      }}
     >
       {children}
     </ObservationContext.Provider>

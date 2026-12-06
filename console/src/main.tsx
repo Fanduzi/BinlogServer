@@ -8,6 +8,7 @@ import { TaskFilterProvider } from '@/features/tasks/filter-context'
 import { SourceLookupProvider } from '@/features/sources/lookup-context'
 import { TaskObservationSync } from '@/features/tasks/sync'
 import { I18nProvider } from '@/lib/i18n'
+import { ThemeProvider } from '@/lib/theme'
 import { routeTree } from './routeTree.gen'
 import './styles/index.css'
 
@@ -22,18 +23,20 @@ declare module '@tanstack/react-router' {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <I18nProvider>
-      <TooltipProvider>
-        <ObservationProvider>
-          <TaskFilterProvider>
-            <SourceLookupProvider>
-              <TaskObservationSync />
-              <RouterProvider router={router} />
-            </SourceLookupProvider>
-          </TaskFilterProvider>
-        </ObservationProvider>
-      </TooltipProvider>
-      <Toaster richColors position='top-right' />
-    </I18nProvider>
+    <ThemeProvider>
+      <I18nProvider>
+        <TooltipProvider>
+          <ObservationProvider>
+            <TaskFilterProvider>
+              <SourceLookupProvider>
+                <TaskObservationSync />
+                <RouterProvider router={router} />
+              </SourceLookupProvider>
+            </TaskFilterProvider>
+          </ObservationProvider>
+        </TooltipProvider>
+        <Toaster richColors position='top-right' offset={{ top: 64 }} />
+      </I18nProvider>
+    </ThemeProvider>
   </StrictMode>,
 )

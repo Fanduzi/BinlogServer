@@ -4,11 +4,27 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Binlog Server Console</title>
-    <script type="module" crossorigin src="/ui/assets/index-DjRnlzC6.js"></script>
+    <script>
+      ;(function () {
+        try {
+          var mode = localStorage.getItem('binlog_console_theme') || 'system'
+          var dark =
+            mode === 'dark' ||
+            (mode === 'system' &&
+              window.matchMedia &&
+              window.matchMedia('(prefers-color-scheme: dark)').matches)
+          document.documentElement.classList.toggle('dark', dark)
+          document.documentElement.style.colorScheme = dark ? 'dark' : 'light'
+          var loc = localStorage.getItem('locale')
+          if (loc === 'zh-CN' || loc === 'en') document.documentElement.lang = loc
+        } catch (e) {}
+      })()
+    </script>
+    <script type="module" crossorigin src="/ui/assets/index-Cu0YwjaH.js"></script>
     <link rel="modulepreload" crossorigin href="/ui/assets/vendor-react-CA_vFyjJ.js">
-    <link rel="modulepreload" crossorigin href="/ui/assets/vendor-router-C-cyR-YX.js">
-    <link rel="modulepreload" crossorigin href="/ui/assets/vendor-radix-HEaVib6N.js">
-    <link rel="stylesheet" crossorigin href="/ui/assets/index-D5wjdSAH.css">
+    <link rel="modulepreload" crossorigin href="/ui/assets/vendor-router-DCSORTiI.js">
+    <link rel="modulepreload" crossorigin href="/ui/assets/vendor-radix-DYMClinM.js">
+    <link rel="stylesheet" crossorigin href="/ui/assets/index-Dx3aVwaq.css">
   </head>
   <body>
     <div id="root"></div>

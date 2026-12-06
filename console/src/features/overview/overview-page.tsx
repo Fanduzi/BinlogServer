@@ -1,7 +1,9 @@
 // Overview view (App.vue activeView === 'overview'): the shell's KPI strip,
-// the cluster panel with its note, and source coverage.
+// the cluster panel with its note & Workers link, and source coverage.
+import { Link } from '@tanstack/react-router'
+import { ArrowRight } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 import { ClusterPanel } from '../cluster/cluster-panel'
-import { overviewNote } from '../cluster/format'
 import { SourceCoveragePanel } from '../cluster/source-coverage'
 import { useObservation } from '@/context/observation'
 import { useI18n } from '@/lib/i18n'
@@ -12,9 +14,21 @@ export function OverviewPage() {
   return (
     <div className='flex min-w-0 flex-col gap-4'>
       <ClusterPanel>
-        <p className='text-muted-foreground text-sm' data-testid='overview-note'>
-          {overviewNote(t, overview)}
-        </p>
+        <div className='flex flex-wrap items-center justify-between gap-2'>
+          <p className='text-muted-foreground text-sm' data-testid='overview-note'>
+            {overview.single_process
+              ? t('drawerUx.overviewSingleNote')
+              : t('drawerUx.overviewClusterNote')}
+          </p>
+          {!overview.single_process && (
+            <Button asChild variant='ghost' size='xs' className='text-primary'>
+              <Link to='/workers'>
+                <span>{t('drawerUx.viewWorkers')}</span>
+                <ArrowRight className='size-3.5' />
+              </Link>
+            </Button>
+          )}
+        </div>
       </ClusterPanel>
       <SourceCoveragePanel />
     </div>

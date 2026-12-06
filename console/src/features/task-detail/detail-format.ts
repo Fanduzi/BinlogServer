@@ -4,6 +4,27 @@
 import type { AnyRecord } from '@/lib/api'
 import { tKnown, type TFunction } from '@/lib/i18n'
 
+// Matches internal/ownership/step.go (Start) and internal/tasks/scheduler_lifecycle.go (Stop).
+// Unknown states remain enabled so forward-compatible server states never lock out operators.
+const NON_STARTABLE_STATES = new Set(['RUNNING', 'STARTING', 'STOPPING', 'REBUILDING_FILE'])
+const NON_STOPPABLE_STATES = new Set([
+  'CREATED',
+  'STOPPED',
+  'STOPPING',
+  'FAILED',
+  'REBUILDING_FILE',
+])
+
+export function canStartTask(state?: string): boolean {
+  if (!state) return true
+  return !NON_STARTABLE_STATES.has(state)
+}
+
+export function canStopTask(state?: string): boolean {
+  if (!state) return true
+  return !NON_STOPPABLE_STATES.has(state)
+}
+
 export function formatCheckpoint(t: TFunction, cp: AnyRecord | null) {
   if (!cp) return t('detail.noCheckpoint')
   const file =
@@ -67,6 +88,23 @@ function formatRecoveryInstant(value: unknown) {
   const text = String(value || '').trim()
   if (!text) return ''
   return text.replace('T', ' ').replace(/\.\d+/, '').replace(/Z$/, ' UTC')
+}
+
+/**
+ * Convert an ISO UTC timestamp from recovery window to PITR exclusive `stop_datetime`
+ * (`YYYY-MM-DD HH:MM:SS`). Adds 1 second to match backend restore planning
+ * (`internal/tasks/coverage.go`) so events in the final second are included.
+ */
+export function formatUtcForPitr(value: unknown): string {
+  const text = String(value || '').trim()
+  if (!text) return ''
+  const ms = Date.parse(text)
+  if (!Number.isNaN(ms)) {
+    const exclusive = new Date(Math.floor(ms / 1000) * 1000 + 1000)
+    return exclusive.toISOString().slice(0, 19).replace('T', ' ')
+  }
+  const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})/.exec(text)
+  return m ? `${m[1]} ${m[2]}` : ''
 }
 
 export function recoveryRange(t: TFunction, recovery: AnyRecord | null) {

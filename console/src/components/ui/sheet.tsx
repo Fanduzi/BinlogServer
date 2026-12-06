@@ -3,6 +3,39 @@ import { cn } from "@/lib/utils"
 import { XIcon } from "lucide-react"
 import { Dialog as SheetPrimitive } from "radix-ui"
 
+const DEFAULT_SHEET_WIDTH = 920
+const MIN_SHEET_WIDTH = 560
+const MAX_SHEET_WIDTH_RATIO = 0.92
+const RESIZE_BREAKPOINT = 1024
+
+function clampSheetWidth(w: number): number {
+  if (typeof window === "undefined") return w
+  const max = Math.max(MIN_SHEET_WIDTH, Math.floor(window.innerWidth * MAX_SHEET_WIDTH_RATIO))
+  return Math.max(MIN_SHEET_WIDTH, Math.min(Math.round(w), max))
+}
+
+function readSheetWidth(key: string): number {
+  if (typeof window === "undefined") return DEFAULT_SHEET_WIDTH
+  try {
+    const raw = localStorage.getItem(key)
+    if (raw) {
+      const n = Number(raw)
+      if (Number.isFinite(n) && n >= MIN_SHEET_WIDTH) return clampSheetWidth(n)
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return clampSheetWidth(Math.min(DEFAULT_SHEET_WIDTH, Math.floor(window.innerWidth * 0.68)))
+}
+
+function persistSheetWidth(key: string, w: number) {
+  try {
+    localStorage.setItem(key, String(w))
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function Sheet({ ...props }: React.ComponentProps<typeof SheetPrimitive.Root>) {
   return <SheetPrimitive.Root data-slot="sheet" {...props} />
 }
@@ -33,7 +66,7 @@ function SheetOverlay({
     <SheetPrimitive.Overlay
       data-slot="sheet-overlay"
       className={cn(
-        "fixed inset-0 z-50 bg-black/50 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0",
+        "fixed inset-0 z-50 bg-black/40 backdrop-blur-[1px] data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0",
         className
       )}
       {...props}
@@ -46,18 +79,58 @@ function SheetContent({
   children,
   side = "right",
   showCloseButton = true,
+  resizable = false,
+  storageKey = "binlog_console_sheet_width",
+  resizeLabel = "Resize drawer",
+  style,
   ...props
 }: React.ComponentProps<typeof SheetPrimitive.Content> & {
   side?: "top" | "right" | "bottom" | "left"
   showCloseButton?: boolean
+  resizable?: boolean
+  storageKey?: string
+  resizeLabel?: string
 }) {
+  const canResize = resizable && side === "right"
+  const contentRef = React.useRef<HTMLDivElement>(null)
+  const dragging = React.useRef(false)
+  const dragOrigin = React.useRef({ x: 0, width: DEFAULT_SHEET_WIDTH })
+  const [isDesktop, setIsDesktop] = React.useState(
+    () => typeof window !== "undefined" && window.innerWidth >= RESIZE_BREAKPOINT
+  )
+  const [sheetWidth, setSheetWidth] = React.useState(() =>
+    canResize ? readSheetWidth(storageKey) : DEFAULT_SHEET_WIDTH
+  )
+
+  React.useEffect(() => {
+    if (!canResize) return
+    const onResize = () => {
+      const desktop = window.innerWidth >= RESIZE_BREAKPOINT
+      setIsDesktop(desktop)
+      if (desktop) setSheetWidth((w) => clampSheetWidth(w))
+    }
+    onResize()
+    window.addEventListener("resize", onResize)
+    return () => window.removeEventListener("resize", onResize)
+  }, [canResize])
+
+  const appliedStyle: React.CSSProperties | undefined =
+    canResize && isDesktop
+      ? {
+          ...style,
+          width: `${sheetWidth}px`,
+          maxWidth: `${MAX_SHEET_WIDTH_RATIO * 100}vw`,
+        }
+      : style
+
   return (
     <SheetPortal>
       <SheetOverlay />
       <SheetPrimitive.Content
+        ref={contentRef}
         data-slot="sheet-content"
         className={cn(
-          "fixed z-50 flex flex-col gap-4 bg-background shadow-lg transition ease-in-out data-[state=closed]:animate-out data-[state=closed]:duration-300 data-[state=open]:animate-in data-[state=open]:duration-500",
+          "fixed z-50 flex flex-col gap-4 bg-background shadow-xl transition ease-in-out data-[state=closed]:animate-out data-[state=closed]:duration-200 data-[state=open]:animate-in data-[state=open]:duration-300",
           side === "right" &&
             "inset-y-0 right-0 h-full w-3/4 border-l data-[state=closed]:slide-out-to-right data-[state=open]:slide-in-from-right sm:max-w-sm",
           side === "left" &&
@@ -68,11 +141,63 @@ function SheetContent({
             "inset-x-0 bottom-0 h-auto border-t data-[state=closed]:slide-out-to-bottom data-[state=open]:slide-in-from-bottom",
           className
         )}
+        style={appliedStyle}
         {...props}
       >
+        {canResize && isDesktop && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={resizeLabel}
+            data-testid="sheet-resize-handle"
+            title={resizeLabel}
+            className="group/resize absolute inset-y-0 left-0 z-30 flex w-2 cursor-col-resize touch-none items-center justify-center transition-colors hover:bg-primary/15 active:bg-primary/25"
+            onPointerDown={(e) => {
+              if (!contentRef.current) return
+              dragging.current = true
+              dragOrigin.current = {
+                x: e.clientX,
+                width: contentRef.current.getBoundingClientRect().width,
+              }
+              contentRef.current.style.transition = "none"
+              ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+              e.preventDefault()
+            }}
+            onPointerMove={(e) => {
+              if (!dragging.current || !contentRef.current) return
+              const delta = dragOrigin.current.x - e.clientX
+              const next = clampSheetWidth(dragOrigin.current.width + delta)
+              contentRef.current.style.width = `${next}px`
+            }}
+            onPointerUp={(e) => {
+              if (!dragging.current || !contentRef.current) return
+              dragging.current = false
+              contentRef.current.style.transition = ""
+              try {
+                ;(e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId)
+              } catch {
+                // ignore if already released
+              }
+              const raw = parseInt(contentRef.current.style.width, 10)
+              if (!Number.isNaN(raw)) {
+                const final = clampSheetWidth(raw)
+                setSheetWidth(final)
+                persistSheetWidth(storageKey, final)
+              }
+            }}
+            onPointerCancel={() => {
+              if (!dragging.current || !contentRef.current) return
+              dragging.current = false
+              contentRef.current.style.transition = ""
+              contentRef.current.style.width = `${sheetWidth}px`
+            }}
+          >
+            <span className="bg-border group-hover/resize:bg-primary/70 h-10 w-0.5 rounded-full transition-colors" />
+          </div>
+        )}
         {children}
         {showCloseButton && (
-          <SheetPrimitive.Close className="absolute top-4 right-4 rounded-xs opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none data-[state=open]:bg-secondary">
+          <SheetPrimitive.Close className="absolute top-3.5 right-3.5 z-20 flex size-7 items-center justify-center rounded-md opacity-70 ring-offset-background transition-all hover:bg-accent hover:opacity-100 focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none data-[state=open]:bg-secondary">
             <XIcon className="size-4" />
             <span className="sr-only">Close</span>
           </SheetPrimitive.Close>
