@@ -11,6 +11,7 @@ export function Panel({
   actions,
   children,
   className,
+  contentClassName,
   testid,
 }: {
   icon?: ComponentType<{ className?: string }>
@@ -19,13 +20,14 @@ export function Panel({
   actions?: ReactNode
   children?: ReactNode
   className?: string
+  contentClassName?: string
   testid?: string
 }) {
   return (
-    <Card className={cn('min-w-0 gap-3 py-4', className)} data-testid={testid}>
+    <Card className={cn('min-w-0 gap-3 py-4 shadow-xs', className)} data-testid={testid}>
       <CardHeader className='flex flex-row flex-wrap items-center justify-between gap-2 px-4'>
-        <CardTitle className='flex items-center gap-2 text-sm'>
-          {Icon && <Icon className='size-4' />}
+        <CardTitle className='flex items-center gap-2 text-sm font-semibold'>
+          {Icon && <Icon className='text-muted-foreground size-4 shrink-0' />}
           {title}
         </CardTitle>
         {(hint != null || actions) && (
@@ -35,7 +37,9 @@ export function Panel({
           </div>
         )}
       </CardHeader>
-      {children != null && <CardContent className='min-w-0 px-4'>{children}</CardContent>}
+      {children != null && (
+        <CardContent className={cn('min-w-0 px-4', contentClassName)}>{children}</CardContent>
+      )}
     </Card>
   )
 }
@@ -50,9 +54,12 @@ export function StatCell({
   testid?: string
 }) {
   return (
-    <div className='bg-muted/40 min-w-0 rounded-lg border px-3 py-2'>
+    <div className='bg-muted/45 min-w-0 rounded-lg border px-3.5 py-2.5'>
       <p className='text-muted-foreground text-xs'>{label}</p>
-      <strong className='block text-2xl tabular-nums' data-testid={testid}>
+      <strong
+        className='mt-0.5 block text-2xl font-semibold tracking-tight tabular-nums'
+        data-testid={testid}
+      >
         {value}
       </strong>
     </div>

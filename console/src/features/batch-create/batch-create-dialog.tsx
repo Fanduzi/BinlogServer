@@ -1,12 +1,20 @@
-// Batch create dialog (BatchCreateDialog.vue + useBatchCreate.js): preview and
-// validate locally, then one POST /api/tasks/batch; Auto Start then starts each
-// created task with POST /api/tasks/{id}/start, as the Vue console does.
-import { createContext, useContext, useMemo, useState, type ReactNode } from 'react'
+// Batch create dialog: live debounced preview validation + explicit preview button,
+// one POST /api/tasks/batch, and optional Auto Start per created task.
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import { Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   AlertDialog,
   AlertDialogAction,
+  AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
   AlertDialogFooter,
@@ -23,6 +31,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { NumberInput } from '@/components/number-input'
+import { PasswordInput } from '@/components/password-input'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
@@ -35,6 +44,7 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { DataTable } from '@/components/data-table'
 import { useObservation } from '@/context/observation'
+import { useDebounced } from '@/hooks/use-debounced'
 import { createTasksBatch, startTask } from '@/lib/api'
 import { errorText } from '@/lib/errors'
 import { useI18n } from '@/lib/i18n'
@@ -64,19 +74,47 @@ export function BatchCreateProvider({ children }: { children: ReactNode }) {
   const [form, setForm] = useState<BatchForm>(defaultBatchForm)
   const [preview, setPreview] = useState(emptyPreview)
   const [busy, setBusy] = useState(false)
+  const [confirmDiscard, setConfirmDiscard] = useState(false)
   const [failures, setFailures] = useState<string[]>([])
+  const tRef = useRef(t)
+  tRef.current = t
 
   const api = useMemo(
     () => ({
       openBatchCreate: () => {
         setForm(defaultBatchForm())
         setPreview(emptyPreview())
+        setConfirmDiscard(false)
         setOpen(true)
       },
     }),
     [],
   )
   const set = (patch: Partial<BatchForm>) => setForm((f) => ({ ...f, ...patch }))
+
+  // Silently keep preview synchronized after brief pause in typing so editing one typo
+  // does not destroy the whole validation table.
+  const debouncedLines = useDebounced(form.lines, 250)
+  useEffect(() => {
+    if (!open) return
+    if (!debouncedLines.trim()) {
+      setPreview(emptyPreview())
+      return
+    }
+    const { preview: next } = buildPreview(tRef.current, debouncedLines)
+    setPreview(next)
+  }, [open, debouncedLines])
+
+  const hasBatchDraft = Boolean(form.lines.trim() || form.user.trim() || form.password)
+
+  function requestClose() {
+    if (busy) return
+    if (hasBatchDraft) {
+      setConfirmDiscard(true)
+      return
+    }
+    setOpen(false)
+  }
 
   function onPreview() {
     const { preview: next, tooManyError } = buildPreview(t, form.lines)
@@ -96,10 +134,18 @@ export function BatchCreateProvider({ children }: { children: ReactNode }) {
   }
 
   async function onSubmit() {
-    if (busy || !preview.canSubmit) return
+    if (busy) return
+    // Validate synchronously against the latest lines in case debounce hasn't settled yet.
+    const { preview: currentPreview, tooManyError } = buildPreview(t, form.lines)
+    setPreview(currentPreview)
+    if (tooManyError) {
+      toast.error(tooManyError)
+      return
+    }
+    if (!currentPreview.canSubmit) return
     setBusy(true)
     try {
-      const { errors, submittedRows, payloads } = buildBatchPayloads(t, form, preview.rows)
+      const { errors, submittedRows, payloads } = buildBatchPayloads(t, form, currentPreview.rows)
       let success = 0
       if (payloads.length) {
         const results = await createTasksBatch({ items: payloads })
@@ -138,9 +184,25 @@ export function BatchCreateProvider({ children }: { children: ReactNode }) {
   return (
     <BatchContext.Provider value={api}>
       {children}
-      <Dialog open={open} onOpenChange={(v) => !busy && setOpen(v)}>
+      <Dialog
+        open={open}
+        onOpenChange={(v) => {
+          if (!v) requestClose()
+        }}
+      >
         <DialogContent
           data-testid='batch-create'
+          data-dialog-pause-refresh='true'
+          onEscapeKeyDown={(e) => {
+            if (busy) {
+              e.preventDefault()
+              return
+            }
+            if (hasBatchDraft) {
+              e.preventDefault()
+              setConfirmDiscard(true)
+            }
+          }}
           className='max-h-[90vh] overflow-y-auto sm:max-w-[860px]'
         >
           <DialogHeader>
@@ -160,9 +222,8 @@ export function BatchCreateProvider({ children }: { children: ReactNode }) {
                 />
               </Field>
               <Field label={t('form.replPassword')}>
-                <Input
+                <PasswordInput
                   data-testid='batch-password'
-                  type='password'
                   autoComplete='new-password'
                   value={form.password}
                   onChange={(e) => set({ password: e.target.value })}
@@ -179,23 +240,25 @@ export function BatchCreateProvider({ children }: { children: ReactNode }) {
                   </SelectContent>
                 </Select>
               </Field>
-              <Field label={t('form.serverIdStart')}>
-                <NumberInput
-                  data-testid='batch-server-id-start'
-                  min={1}
-                  value={form.serverIdStart}
-                  onValueChange={(v) => set({ serverIdStart: v ?? 0 })}
-                />
-              </Field>
-              <Field label={t('form.retentionDays')}>
-                <NumberInput
-                  data-testid='batch-retention'
-                  min={1}
-                  value={form.retentionDays}
-                  onValueChange={(v) => set({ retentionDays: v ?? 0 })}
-                />
-              </Field>
-              <div className='flex flex-wrap gap-6'>
+              <div className='grid grid-cols-2 gap-3'>
+                <Field label={t('form.serverIdStart')}>
+                  <NumberInput
+                    data-testid='batch-server-id-start'
+                    min={1}
+                    value={form.serverIdStart}
+                    onValueChange={(v) => set({ serverIdStart: v ?? 0 })}
+                  />
+                </Field>
+                <Field label={t('form.retentionDays')}>
+                  <NumberInput
+                    data-testid='batch-retention'
+                    min={1}
+                    value={form.retentionDays}
+                    onValueChange={(v) => set({ retentionDays: v ?? 0 })}
+                  />
+                </Field>
+              </div>
+              <div className='flex flex-wrap gap-6 pt-1'>
                 <Field label={t('form.semiSync')}>
                   <Switch checked={form.semiSync} onCheckedChange={(v) => set({ semiSync: v })} />
                 </Field>
@@ -211,12 +274,10 @@ export function BatchCreateProvider({ children }: { children: ReactNode }) {
             <textarea
               data-testid='batch-lines'
               rows={14}
-              placeholder={t('placeholder.hostExample')}
+              placeholder={t('formSections.batchPlaceholder')}
               value={form.lines}
               onChange={(e) => {
                 set({ lines: e.target.value })
-                // Editing the lines invalidates an earlier preview (App.vue watch).
-                if (preview.ready) setPreview(emptyPreview())
               }}
               className='border-input focus-visible:border-ring focus-visible:ring-ring/50 dark:bg-input/30 min-h-48 w-full min-w-0 rounded-md border bg-transparent px-3 py-2 font-mono text-sm shadow-xs outline-none focus-visible:ring-[3px]'
             />
@@ -227,26 +288,24 @@ export function BatchCreateProvider({ children }: { children: ReactNode }) {
                 className='flex flex-wrap items-center gap-2 text-sm'
                 data-testid='batch-preview-status'
               >
-                <span>{t('batch.previewStatus')}</span>
+                <span className='text-muted-foreground text-xs'>{t('batch.previewStatus')}</span>
                 {!preview.ready && <ToneBadge tone='info'>{t('batch.notPreviewed')}</ToneBadge>}
                 {preview.ready && preview.rows.length > 0 && (
                   <ToneBadge tone='info' data-testid='batch-total-rows'>
                     {t('batch.totalRows', { n: preview.rows.length })}
                   </ToneBadge>
                 )}
-                {preview.ready && (
-                  <ToneBadge tone='info'>
+                {preview.ready && preview.canSubmit && (
+                  <ToneBadge tone='success'>{t('batch.allPassed')}</ToneBadge>
+                )}
+                {preview.ready && !preview.canSubmit && (
+                  <ToneBadge tone='danger'>
+                    {t('batch.hasFailed')} ·{' '}
                     {t('batch.validErrorCount', {
                       valid: preview.validCount,
                       errors: preview.errors.length,
                     })}
                   </ToneBadge>
-                )}
-                {preview.ready && preview.canSubmit && (
-                  <ToneBadge tone='success'>{t('batch.allPassed')}</ToneBadge>
-                )}
-                {preview.ready && !preview.canSubmit && (
-                  <ToneBadge tone='danger'>{t('batch.hasFailed')}</ToneBadge>
                 )}
               </div>
               <Button variant='outline' size='sm' data-testid='batch-preview' onClick={onPreview}>
@@ -261,20 +320,30 @@ export function BatchCreateProvider({ children }: { children: ReactNode }) {
                 rowKey={(row) => String(row.lineNo)}
                 rowProps={(row) => ({ 'data-valid': row.valid ? 'true' : 'false' })}
                 columns={[
-                  { key: 'line', header: t('table.lineNo'), cell: (row) => row.lineNo },
+                  {
+                    key: 'line',
+                    header: t('table.lineNo'),
+                    className: 'font-mono text-xs tabular-nums',
+                    cell: (row) => row.lineNo,
+                  },
                   {
                     key: 'name',
                     header: t('form.taskName'),
-                    className: 'break-all whitespace-normal',
+                    className: 'break-all whitespace-normal font-medium',
                     cell: (row) => row.name,
                   },
                   {
                     key: 'host',
                     header: t('batch.host'),
-                    className: 'break-all whitespace-normal',
+                    className: 'break-all whitespace-normal font-mono text-xs',
                     cell: (row) => row.host,
                   },
-                  { key: 'port', header: t('batch.port'), cell: (row) => row.port },
+                  {
+                    key: 'port',
+                    header: t('batch.port'),
+                    className: 'font-mono text-xs tabular-nums',
+                    cell: (row) => row.port,
+                  },
                   {
                     key: 'valid',
                     header: t('table.validation'),
@@ -287,7 +356,7 @@ export function BatchCreateProvider({ children }: { children: ReactNode }) {
                   {
                     key: 'reason',
                     header: t('batch.reason'),
-                    className: 'min-w-48 whitespace-normal',
+                    className: 'min-w-48 whitespace-normal text-xs',
                     cell: (row) => row.error,
                   },
                 ]}
@@ -295,7 +364,7 @@ export function BatchCreateProvider({ children }: { children: ReactNode }) {
             )}
           </div>
           <DialogFooter>
-            <Button variant='outline' disabled={busy} onClick={() => setOpen(false)}>
+            <Button variant='outline' disabled={busy} onClick={requestClose}>
               {t('btn.cancel')}
             </Button>
             <Button
@@ -309,6 +378,28 @@ export function BatchCreateProvider({ children }: { children: ReactNode }) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <AlertDialog open={confirmDiscard} onOpenChange={setConfirmDiscard}>
+        <AlertDialogContent data-testid='batch-discard-confirm'>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('formSections.discardTitle')}</AlertDialogTitle>
+            <AlertDialogDescription>{t('formSections.discardBody')}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('formSections.keepEditing')}</AlertDialogCancel>
+            <AlertDialogAction
+              variant='destructive'
+              onClick={() => {
+                setConfirmDiscard(false)
+                setOpen(false)
+              }}
+            >
+              {t('formSections.discardAction')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       <AlertDialog open={failures.length > 0} onOpenChange={(v) => !v && setFailures([])}>
         <AlertDialogContent data-testid='batch-failures'>
           <AlertDialogHeader>

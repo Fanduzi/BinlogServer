@@ -27,6 +27,18 @@ export function stateLabel(t: TFunction, state?: string) {
   return tKnown(t, `state.${state}`, state || '--')
 }
 
+export function desiredRunLabel(t: TFunction, desired?: string) {
+  if (!desired) return '--'
+  return tKnown(t, `desiredRun.${desired}`, desired)
+}
+
+export function isDesiredMismatch(state?: string, desired?: string): boolean {
+  if (!state || !desired) return false
+  if (desired === 'RUN') return state === 'STOPPED' || state === 'FAILED'
+  if (desired === 'STOP') return state === 'RUNNING' || state === 'STARTING'
+  return false
+}
+
 export function replicationStatusLabel(t: TFunction, status?: string) {
   return tKnown(t, `replication.${status}`, status || '--')
 }
@@ -41,7 +53,8 @@ export function ownerWorkerLabel(task?: Task) {
 
 export function stateTone(state?: string): Tone {
   if (state === 'RUNNING') return 'success'
-  if (state === 'RETRY_BACKOFF') return 'warning'
+  if (state === 'RETRY_BACKOFF' || state === 'LEASE_DEGRADED' || state === 'STARTING')
+    return 'warning'
   if (state === 'FAILED') return 'danger'
   return 'info'
 }
@@ -50,6 +63,13 @@ export function replicationTone(status?: string): Tone {
   if (status === 'NORMAL') return 'success'
   if (status === 'DELAYED') return 'warning'
   if (status === 'ABNORMAL') return 'danger'
+  return 'info'
+}
+
+export function uploadStateTone(uploadState?: string): Tone {
+  if (uploadState === 'UPLOADED') return 'success'
+  if (uploadState === 'UPLOAD_FAILED') return 'danger'
+  if (uploadState === 'OPEN_LOCAL') return 'warning'
   return 'info'
 }
 

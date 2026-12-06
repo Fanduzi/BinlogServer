@@ -1,1 +1,0 @@
-import{j as a}from"./vendor-react-CA_vFyjJ.js";import{u as e}from"./vendor-router-C-cyR-YX.js";import{T as s}from"./task-detail-sheet-COH69RoO.js";import{a1 as r}from"./index-DjRnlzC6.js";import"./vendor-radix-HEaVib6N.js";function f(){const{taskId:t}=r.useParams(),o=e();return a.jsx(s,{taskId:t,onClose:()=>void o({to:"/alerts"})})}export{f as component};

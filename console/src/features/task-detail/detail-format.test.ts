@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { t } from '@/test/t'
 import {
+  canStartTask,
+  canStopTask,
   effectiveRetention,
   formatCheckpoint,
   formatReplayCommand,
   formatStart,
+  formatUtcForPitr,
   isLeftoverDiskTask,
   shellToken,
   stoppedReasonText,
@@ -33,7 +36,9 @@ describe('detail-format', () => {
       client: 'mysqlbinlog',
       paths: ['/data/1/mysql-bin.000001', '/data/1/mysql-bin.000002'],
     })
-    expect(mysql.startsWith('set -o pipefail\nTZ=UTC mysqlbinlog --verify-binlog-checksum \\\n')).toBe(true)
+    expect(
+      mysql.startsWith('set -o pipefail\nTZ=UTC mysqlbinlog --verify-binlog-checksum \\\n'),
+    ).toBe(true)
     expect(mysql).toContain('/data/1/mysql-bin.000001')
     expect(mysql).toContain('/data/1/mysql-bin.000002')
     expect(mysql).toContain('@@gtid_executed')
@@ -43,7 +48,9 @@ describe('detail-format', () => {
       client: 'mariadb-binlog',
       paths: ['/data/1/a', '/data/1/b'],
     })
-    expect(maria).toContain('TZ=UTC mariadb-binlog --skip-gtid-strict-mode --verify-binlog-checksum')
+    expect(maria).toContain(
+      'TZ=UTC mariadb-binlog --skip-gtid-strict-mode --verify-binlog-checksum',
+    )
     expect(maria).toContain('@@gtid_current_pos')
     expect(maria).toContain('stops after the first file')
   })
@@ -69,5 +76,22 @@ describe('detail-format', () => {
     }
     const text = stoppedReasonText(t, task)
     expect(text).not.toContain('detail.switchReason')
+  })
+  it('formatUtcForPitr adds 1 second for exclusive PITR stop_datetime semantics', () => {
+    expect(formatUtcForPitr('2024-01-01T01:30:45.123Z')).toBe('2024-01-01 01:30:46')
+    expect(formatUtcForPitr('2024-01-01T23:59:59Z')).toBe('2024-01-02 00:00:00')
+    expect(formatUtcForPitr('')).toBe('')
+  })
+  it('canStartTask and canStopTask match backend lifecycle transitions', () => {
+    expect(canStartTask('RUNNING')).toBe(false)
+    expect(canStopTask('RUNNING')).toBe(true)
+    expect(canStartTask('STOPPED')).toBe(true)
+    expect(canStopTask('STOPPED')).toBe(false)
+    expect(canStartTask('RETRY_BACKOFF')).toBe(true)
+    expect(canStopTask('RETRY_BACKOFF')).toBe(true)
+    expect(canStartTask('LEASE_DEGRADED')).toBe(true)
+    expect(canStopTask('LEASE_DEGRADED')).toBe(true)
+    expect(canStartTask('REBUILDING_FILE')).toBe(false)
+    expect(canStopTask('REBUILDING_FILE')).toBe(false)
   })
 })

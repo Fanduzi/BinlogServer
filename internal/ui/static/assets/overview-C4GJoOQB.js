@@ -1,0 +1,6 @@
+import{j as e}from"./vendor-react-CA_vFyjJ.js";import{L as o}from"./vendor-router-DCSORTiI.js";import{c as a,a as i,b as n,B as c}from"./index-Cu0YwjaH.js";import{C as m}from"./cluster-panel-CFu3Bko_.js";import{S as l}from"./source-coverage-BMjoUTk-.js";import"./vendor-radix-DYMClinM.js";import"./panel-C2PoxRtO.js";import"./copy-button-DDcDGYAT.js";import"./circle-alert-MEtiPUBx.js";/**
+ * @license lucide-react v1.56.0 - ISC
+ *
+ * This source code is licensed under the ISC license.
+ * See the LICENSE file in the root directory of this source tree.
+ */const t={name:"arrow-right",size:24,node:[["path",{d:"M5 12h14",key:"1ays0h"}],["path",{d:"m12 5 7 7-7 7",key:"xquz4c"}]]};t.node;const p=a(t);function x(){const{t:s}=i(),{overview:r}=n();return e.jsxs("div",{className:"flex min-w-0 flex-col gap-4",children:[e.jsx(m,{children:e.jsxs("div",{className:"flex flex-wrap items-center justify-between gap-2",children:[e.jsx("p",{className:"text-muted-foreground text-sm","data-testid":"overview-note",children:r.single_process?s("drawerUx.overviewSingleNote"):s("drawerUx.overviewClusterNote")}),!r.single_process&&e.jsx(c,{asChild:!0,variant:"ghost",size:"xs",className:"text-primary",children:e.jsxs(o,{to:"/workers",children:[e.jsx("span",{children:s("drawerUx.viewWorkers")}),e.jsx(p,{className:"size-3.5"})]})})]})}),e.jsx(l,{})]})}const C=x;export{C as component};

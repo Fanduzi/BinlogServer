@@ -6,8 +6,13 @@ import {
   buildAdoptPayload,
   buildPayload,
   defaultForm,
+  deriveClusterKey,
   editForm,
+  hasMeaningfulFormChanges,
+  parseHostPortPaste,
+  suggestServerId,
   validateAdoptPayload,
+  validateTaskFields,
   validateTaskPayload,
 } from './task-form'
 
@@ -85,5 +90,40 @@ describe('adopt', () => {
   })
   it('an out-of-range stored retention falls back to 7', () => {
     expect(adoptForm({ id: 1, storage: { retention_days: 99999 } }).storage.retention_days).toBe(7)
+  })
+})
+
+describe('smart form helpers', () => {
+  it('deriveClusterKey turns task names into valid slugs and leaves pure CJK blank', () => {
+    expect(deriveClusterKey('Orders Prod 01')).toBe('orders-prod-01')
+    expect(deriveClusterKey('db..primary/a')).toBe('db-primary-a')
+    expect(deriveClusterKey('订单主库')).toBe('')
+  })
+
+  it('parseHostPortPaste splits host:port and bracketed IPv6 without breaking bare IPv6', () => {
+    expect(parseHostPortPaste(' 10.0.1.8:3307 ')).toEqual({ host: '10.0.1.8', port: 3307 })
+    expect(parseHostPortPaste('[2001:db8::1]:3306')).toEqual({ host: '2001:db8::1', port: 3306 })
+    expect(parseHostPortPaste('2001:db8::1')).toBeNull()
+    expect(parseHostPortPaste('10.0.1.8:99999')).toBeNull()
+    expect(parseHostPortPaste('10.0.1.8')).toBeNull()
+  })
+
+  it('suggestServerId picks max existing server_id + 1 above 200000', () => {
+    expect(suggestServerId([])).toBe(200001)
+    expect(
+      suggestServerId([
+        { task: { source: { server_id: 200005 } } },
+        { task: { source: { server_id: 100 } } },
+      ]),
+    ).toBe(200006)
+  })
+
+  it('validateTaskFields collects per-field errors and tracks meaningful changes', () => {
+    const base = defaultForm()
+    const errs = validateTaskFields(t, buildPayload(base))
+    expect(errs.name).toBe(t('validation.taskNameInvalid'))
+    expect(errs.cluster_key).toBe(t('validation.clusterKeyEmpty'))
+    expect(hasMeaningfulFormChanges('create', base, { ...base })).toBe(false)
+    expect(hasMeaningfulFormChanges('create', base, { ...base, name: 'orders' })).toBe(true)
   })
 })

@@ -82,7 +82,18 @@ http.interceptors.response.use(
 export interface TaskSource {
   host?: string
   port?: number
+  user?: string
+  flavor?: string
+  server_id?: number
   semi_sync?: boolean
+}
+
+export interface StorageAlertInfo {
+  segment?: string
+  message?: string
+  missing_gtids?: string
+  valid_segments?: string[]
+  restart_gtid_set?: string
 }
 
 export interface Task {
@@ -90,7 +101,7 @@ export interface Task {
   name?: string
   state?: string
   desired_run?: string
-  storage_alert?: boolean
+  storage_alert?: boolean | StorageAlertInfo
   owner_worker_id?: string
   epoch?: number
   updated_at?: string

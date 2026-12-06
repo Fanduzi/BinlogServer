@@ -1,5 +1,5 @@
-// KPI cards, as frontend/src/components/MetricGrid.vue: each card applies its
-// quick filter.
+// KPI posture strip: semantic colors stay calm when zero, activate when non-zero,
+// and clicking an active filter card on Tasks/Alerts toggles it back off.
 import { Bug, CircleCheck, Hourglass, Layers, Loader, Play, TriangleAlert } from 'lucide-react'
 import { useObservation } from '@/context/observation'
 import type { DashboardSummary } from '@/lib/api'
@@ -37,8 +37,7 @@ const cards = [
     field: 'starting',
     valueTestid: 'kpi-starting-value',
   },
-  { filter: 'running', variant: '', icon: Play, field: 'running', valueTestid: undefined },
-  { filter: 'all', variant: '', icon: Layers, field: 'total', valueTestid: undefined },
+  { filter: 'running', variant: 'neutral', icon: Play, field: 'running', valueTestid: undefined },
   {
     filter: 'normal',
     variant: 'success',
@@ -46,6 +45,7 @@ const cards = [
     field: 'normal',
     valueTestid: undefined,
   },
+  { filter: 'all', variant: 'neutral', icon: Layers, field: 'total', valueTestid: undefined },
 ] as const
 
 const labelKey: Record<string, string> = { all: 'metrics.total' }
@@ -60,32 +60,93 @@ export function MetricGrid({
   onFilter: (f: QuickFilter) => void
 }) {
   const { t } = useI18n()
+  const total = summary.total
+  // Backend summary.abnormal already includes failed tasks; max() avoids double-counting.
+  const dangerCount = Math.min(total, Math.max(summary.abnormal, summary.failed))
+  const delayedCount = Math.min(Math.max(0, total - dangerCount), summary.delayed)
+  const normalCount = Math.min(Math.max(0, total - dangerCount - delayedCount), summary.normal)
+
   return (
-    <section className='grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-7'>
-      {cards.map((card) => (
-        <button
-          key={card.filter}
-          type='button'
-          data-testid={`kpi-${card.filter}`}
-          data-active={active === card.filter}
-          onClick={() => onFilter(card.filter)}
-          className={cn(
-            'bg-card hover:bg-accent rounded-xl border p-3 text-left shadow-xs transition-colors',
-            'data-[active=true]:ring-ring data-[active=true]:ring-2',
-            card.variant === 'danger' && 'border-l-4 border-l-red-500',
-            card.variant === 'warning' && 'border-l-4 border-l-amber-500',
-            card.variant === 'success' && 'border-l-4 border-l-emerald-500',
-          )}
+    <section className='flex flex-col gap-2' aria-label={t('drawerUx.healthPosture')}>
+      <div className='grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-7'>
+        {cards.map((card) => {
+          const val = summary[card.field]
+          const isActive = active === card.filter
+          const lit = val > 0
+          return (
+            <button
+              key={card.filter}
+              type='button'
+              data-testid={`kpi-${card.filter}`}
+              data-active={isActive}
+              aria-pressed={isActive}
+              onClick={() => onFilter(card.filter)}
+              className={cn(
+                'bg-card hover:bg-accent/60 rounded-lg border px-3 py-2.5 text-left shadow-xs transition-colors',
+                'data-[active=true]:border-primary/60 data-[active=true]:ring-ring/50 data-[active=true]:ring-2',
+                card.filter === 'all' && 'col-span-2 sm:col-span-2 xl:col-span-1',
+                card.variant === 'danger' &&
+                  (lit ? 'border-l-3 border-l-red-500' : 'border-l-3 border-l-border'),
+                card.variant === 'warning' &&
+                  (lit ? 'border-l-3 border-l-amber-500' : 'border-l-3 border-l-border'),
+                card.variant === 'success' &&
+                  (lit ? 'border-l-3 border-l-emerald-500' : 'border-l-3 border-l-border'),
+              )}
+            >
+              <p className='text-muted-foreground flex items-center gap-1.5 text-xs'>
+                <card.icon
+                  className={cn(
+                    'size-3.5 shrink-0',
+                    lit && card.variant === 'danger' && 'text-red-600 dark:text-red-400',
+                    lit && card.variant === 'warning' && 'text-amber-600 dark:text-amber-400',
+                    lit && card.variant === 'success' && 'text-emerald-600 dark:text-emerald-400',
+                  )}
+                />
+                <span className='truncate'>
+                  {t(labelKey[card.filter] || `metrics.${card.filter}`)}
+                </span>
+              </p>
+              <strong
+                className={cn(
+                  'mt-0.5 block text-xl font-semibold tracking-tight tabular-nums sm:text-2xl',
+                  lit && card.variant === 'danger' && 'text-red-600 dark:text-red-400',
+                  lit && card.variant === 'warning' && 'text-amber-700 dark:text-amber-300',
+                  lit && card.variant === 'success' && 'text-emerald-700 dark:text-emerald-400',
+                )}
+                data-testid={card.valueTestid}
+              >
+                {val}
+              </strong>
+            </button>
+          )
+        })}
+      </div>
+      {total > 0 && (
+        <div
+          className='bg-muted flex h-1 w-full overflow-hidden rounded-full'
+          role='presentation'
+          aria-hidden='true'
         >
-          <p className='text-muted-foreground flex items-center gap-1.5 text-xs'>
-            <card.icon className='size-3.5' />
-            {t(labelKey[card.filter] || `metrics.${card.filter}`)}
-          </p>
-          <strong className='mt-1 block text-2xl tabular-nums' data-testid={card.valueTestid}>
-            {summary[card.field]}
-          </strong>
-        </button>
-      ))}
+          {dangerCount > 0 && (
+            <div
+              className='bg-red-500 transition-[width] duration-200'
+              style={{ width: `${(dangerCount / total) * 100}%` }}
+            />
+          )}
+          {delayedCount > 0 && (
+            <div
+              className='bg-amber-500 transition-[width] duration-200'
+              style={{ width: `${(delayedCount / total) * 100}%` }}
+            />
+          )}
+          {normalCount > 0 && (
+            <div
+              className='bg-emerald-500 transition-[width] duration-200'
+              style={{ width: `${(normalCount / total) * 100}%` }}
+            />
+          )}
+        </div>
+      )}
     </section>
   )
 }

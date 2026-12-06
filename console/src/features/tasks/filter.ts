@@ -33,7 +33,7 @@ export function isAlertRow(row: DashboardRow) {
     rep === 'DELAYED' ||
     state === 'FAILED' ||
     state === 'RETRY_BACKOFF' ||
-    row.task?.storage_alert === true ||
+    Boolean(row.task?.storage_alert) ||
     (row.open_findings ?? 0) > 0
   )
 }
