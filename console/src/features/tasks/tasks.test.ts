@@ -9,8 +9,14 @@ import {
   quickFilterState,
 } from './filter'
 import {
+  failedReasonHint,
+  failedReasonLabel,
+  findingKindLabel,
+  findingSeverityLabel,
+  findingSeverityTone,
   formatDelay,
   formatReplicationReason,
+  isConfigFixableFailure,
   leaseRiskLabel,
   leaseRiskTone,
   replicationStatusLabel,
@@ -163,5 +169,23 @@ describe('format', () => {
       `${t('replication.runnerError')}: dial tcp`,
     )
     expect(formatReplicationReason(t, { reason: 'CUSTOM' })).toBe('CUSTOM')
+  })
+  it('failed reason and finding helpers localize known codes and pass unknown ones through', () => {
+    expect(failedReasonLabel(t, 'SOURCE_AUTH')).toBe(t('failedReason.SOURCE_AUTH'))
+    expect(failedReasonLabel(t, 'FUTURE_REASON')).toBe('FUTURE_REASON')
+    expect(failedReasonLabel(t, '')).toBe('')
+    expect(failedReasonHint(t, 'LOG_BIN_OFF')).toBe(t('failedReasonHint.LOG_BIN_OFF'))
+    expect(failedReasonHint(t, 'FUTURE_REASON')).toBe('')
+    expect(isConfigFixableFailure('SOURCE_AUTH')).toBe(true)
+    expect(isConfigFixableFailure('CHAIN_OWNER_GONE')).toBe(false)
+
+    expect(findingKindLabel(t, 'MIXED_VERSION')).toBe(t('findingKind.MIXED_VERSION'))
+    expect(findingKindLabel(t, 'FUTURE_KIND')).toBe('FUTURE_KIND')
+    expect(findingKindLabel(t, undefined)).toBe('--')
+    expect(findingSeverityTone('CRITICAL')).toBe('danger')
+    expect(findingSeverityTone('WARNING')).toBe('warning')
+    expect(findingSeverityTone('OTHER')).toBe('info')
+    expect(findingSeverityLabel(t, 'CRITICAL')).toBe(t('findingSeverity.CRITICAL'))
+    expect(findingSeverityLabel(t, 'CUSTOM_SEV')).toBe('CUSTOM_SEV')
   })
 })

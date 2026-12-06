@@ -7,6 +7,7 @@ import { Timestamp } from '@/components/timestamp'
 import { Button } from '@/components/ui/button'
 import { useObservation } from '@/context/observation'
 import { useI18n } from '@/lib/i18n'
+import { ClusterFindingsBanner } from '../cluster/cluster-findings-banner'
 import { ClusterPanel } from '../cluster/cluster-panel'
 import { workerRows, type WorkerRow } from '../cluster/workers'
 import { ToneBadge } from '../tasks/tone-badge'
@@ -51,36 +52,41 @@ export function WorkersPage() {
     },
   ]
   return (
-    <ClusterPanel>
-      <DataTable
-        testid='worker-table'
-        columns={columns}
-        rows={rows}
-        loading={!initialized}
-        rowKey={(w) => w.worker_id}
-        rowProps={(w) => ({ 'data-testid': `worker-row-${w.worker_id}` })}
-        empty={
-          !hasLoadedOnce && lastError ? (
-            <EmptyState
-              icon={CircleAlert}
-              title={t('emptyState.loadFailedTitle')}
-              description={lastError}
-              action={
-                <Button size='sm' variant='outline' onClick={() => void refresh()}>
-                  <RotateCw className='size-3.5' />
-                  {t('emptyState.retry')}
-                </Button>
-              }
-            />
-          ) : (
-            <EmptyState
-              title={overview.single_process ? t('cluster.singleProcess') : t('cluster.noWorkers')}
-              description={overview.single_process ? undefined : t('emptyState.noWorkersDesc')}
-            />
-          )
-        }
-        emptyTestid='workers-empty'
-      />
-    </ClusterPanel>
+    <div className='flex min-w-0 flex-col gap-4'>
+      <ClusterFindingsBanner />
+      <ClusterPanel>
+        <DataTable
+          testid='worker-table'
+          columns={columns}
+          rows={rows}
+          loading={!initialized}
+          rowKey={(w) => w.worker_id}
+          rowProps={(w) => ({ 'data-testid': `worker-row-${w.worker_id}` })}
+          empty={
+            !hasLoadedOnce && lastError ? (
+              <EmptyState
+                icon={CircleAlert}
+                title={t('emptyState.loadFailedTitle')}
+                description={lastError}
+                action={
+                  <Button size='sm' variant='outline' onClick={() => void refresh()}>
+                    <RotateCw className='size-3.5' />
+                    {t('emptyState.retry')}
+                  </Button>
+                }
+              />
+            ) : (
+              <EmptyState
+                title={
+                  overview.single_process ? t('cluster.singleProcess') : t('cluster.noWorkers')
+                }
+                description={overview.single_process ? undefined : t('emptyState.noWorkersDesc')}
+              />
+            )
+          }
+          emptyTestid='workers-empty'
+        />
+      </ClusterPanel>
+    </div>
   )
 }

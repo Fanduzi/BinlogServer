@@ -138,3 +138,39 @@ export function formatReplicationReason(t: TFunction, rep?: Replication) {
   if (rep.status === 'ABNORMAL') return t('replication.abnormalNoDetail')
   return '--'
 }
+
+const CONFIG_FIXABLE_FAILURES = new Set(['SOURCE_AUTH', 'LOG_BIN_OFF', 'SOURCE_UNREACHABLE'])
+
+export function failedReasonLabel(t: TFunction, reason?: string): string {
+  const code = String(reason || '').trim()
+  if (!code) return ''
+  return tKnown(t, `failedReason.${code}`, code)
+}
+
+export function failedReasonHint(t: TFunction, reason?: string): string {
+  const code = String(reason || '').trim()
+  if (!code) return ''
+  return tKnown(t, `failedReasonHint.${code}`, '')
+}
+
+export function isConfigFixableFailure(reason?: string): boolean {
+  return CONFIG_FIXABLE_FAILURES.has(String(reason || '').trim())
+}
+
+export function findingKindLabel(t: TFunction, kind?: string): string {
+  const code = String(kind || '').trim()
+  if (!code) return '--'
+  return tKnown(t, `findingKind.${code}`, code)
+}
+
+export function findingSeverityTone(severity?: string): Tone {
+  if (severity === 'CRITICAL') return 'danger'
+  if (severity === 'WARNING') return 'warning'
+  return 'info'
+}
+
+export function findingSeverityLabel(t: TFunction, severity?: string): string {
+  const code = String(severity || '').trim()
+  if (!code) return '--'
+  return tKnown(t, `findingSeverity.${code}`, code)
+}
