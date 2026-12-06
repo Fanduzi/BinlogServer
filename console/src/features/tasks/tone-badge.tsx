@@ -25,16 +25,19 @@ export function ToneBadge({
   children,
   className,
   showDot = false,
+  title,
   ...rest
 }: {
   tone: Tone
   children: ReactNode
   className?: string
   showDot?: boolean
+  title?: string
 } & Record<`data-${string}`, string>) {
   return (
     <Badge
       variant='outline'
+      title={title}
       className={cn(
         'duration-fast ease-out-apple gap-1.5 font-medium transition-[color,background-color,border-color]',
         toneClass[tone],

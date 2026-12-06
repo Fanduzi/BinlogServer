@@ -10,8 +10,10 @@ import {
   listEvents,
   listFiles,
   listReplay,
+  listTaskFindings,
   listTaskRuns,
   type AnyRecord,
+  type Finding,
   type Task,
 } from '@/lib/api'
 import { useOnAuthRestored } from '@/hooks/use-auth-restored'
@@ -29,6 +31,7 @@ export interface TaskDetail {
   replication: AnyRecord | null
   lease: AnyRecord | null
   runs: AnyRecord[]
+  findings: Finding[]
   checkpoint: AnyRecord | null
   events: AnyRecord[]
   files: AnyRecord[]
@@ -63,18 +66,25 @@ export function useTaskDetail(taskId: string) {
         getReplication(id),
         getRecoveryWindow(id),
       ])
-      const [leaseResult, runsResult] = await Promise.allSettled([
+      const hasOpenFindings = Number(task?.open_findings || 0) > 0
+      const [leaseResult, runsResult, findingsResult] = await Promise.allSettled([
         getTaskLease(id),
         listTaskRuns(id, RUN_HISTORY_LIMIT),
+        hasOpenFindings ? listTaskFindings(id, 200) : Promise.resolve([] as Finding[]),
       ])
       const lease = leaseResult.status === 'fulfilled' ? leaseResult.value : null
       const runs = runsResult.status === 'fulfilled' ? runsResult.value : []
+      const findings =
+        findingsResult.status === 'fulfilled' && Array.isArray(findingsResult.value)
+          ? findingsResult.value.filter((f) => !f.resolved_at)
+          : []
       if (!latest.isLatest(token)) return
       setDetail({
         task,
         replication,
         lease,
         runs: Array.isArray(runs) ? runs : [],
+        findings,
         checkpoint: cp,
         events: evs || [],
         files: fs || [],

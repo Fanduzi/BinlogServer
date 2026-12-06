@@ -101,11 +101,26 @@ export interface Task {
   name?: string
   state?: string
   desired_run?: string
+  failed_reason?: string
+  last_error?: string
+  open_findings?: number
   storage_alert?: boolean | StorageAlertInfo
   owner_worker_id?: string
   epoch?: number
   updated_at?: string
   source?: TaskSource
+}
+
+export interface Finding {
+  task_id: string
+  kind: string
+  subject?: string
+  severity: string
+  detail?: string
+  first_seen?: string
+  last_seen?: string
+  count?: number
+  resolved_at?: string | null
 }
 
 export interface Replication {
@@ -247,6 +262,16 @@ export async function getTaskLease(id: string | number) {
 export async function listTaskRuns(id: string | number, limit = 10) {
   const { data } = await http.get(`/api/tasks/${enc(id)}/runs`, { params: { limit } })
   return data
+}
+
+export async function listTaskFindings(id: string | number, limit = 200): Promise<Finding[]> {
+  const { data } = await http.get(`/api/tasks/${enc(id)}/findings`, { params: { limit } })
+  return Array.isArray(data) ? data : []
+}
+
+export async function listOpenFindings(limit = 200): Promise<Finding[]> {
+  const { data } = await http.get('/api/findings', { params: { limit } })
+  return Array.isArray(data) ? data : []
 }
 
 export async function listEvents(id: string | number, limit = 120) {

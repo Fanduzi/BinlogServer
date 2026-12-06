@@ -97,7 +97,11 @@ function SheetContent({
   const dragOrigin = React.useRef({ x: 0, width: DEFAULT_SHEET_WIDTH })
   const rafRef = React.useRef<number | null>(null)
   const pendingWidthRef = React.useRef<number | null>(null)
-  const prevDocStylesRef = React.useRef<{ cursor: string; userSelect: string } | null>(null)
+  const prevDocStylesRef = React.useRef<{
+    cursor: string
+    userSelect: string
+    webkitUserSelect: string
+  } | null>(null)
   const [isDesktop, setIsDesktop] = React.useState(
     () => typeof window !== "undefined" && window.innerWidth >= RESIZE_BREAKPOINT
   )
@@ -116,8 +120,18 @@ function SheetContent({
       delete contentRef.current.dataset.resizing
     }
     if (prevDocStylesRef.current && typeof document !== "undefined") {
-      document.documentElement.style.cursor = prevDocStylesRef.current.cursor
-      document.documentElement.style.userSelect = prevDocStylesRef.current.userSelect
+      const docStyle = document.documentElement.style
+      docStyle.cursor = prevDocStylesRef.current.cursor
+      if (prevDocStylesRef.current.userSelect) {
+        docStyle.setProperty("user-select", prevDocStylesRef.current.userSelect)
+      } else {
+        docStyle.removeProperty("user-select")
+      }
+      if (prevDocStylesRef.current.webkitUserSelect) {
+        docStyle.setProperty("-webkit-user-select", prevDocStylesRef.current.webkitUserSelect)
+      } else {
+        docStyle.removeProperty("-webkit-user-select")
+      }
       prevDocStylesRef.current = null
     }
   }, [])
@@ -187,12 +201,15 @@ function SheetContent({
               }
               contentRef.current.dataset.resizing = "true"
               if (typeof document !== "undefined") {
+                const docStyle = document.documentElement.style
                 prevDocStylesRef.current = {
-                  cursor: document.documentElement.style.cursor,
-                  userSelect: document.documentElement.style.userSelect,
+                  cursor: docStyle.cursor,
+                  userSelect: docStyle.getPropertyValue("user-select"),
+                  webkitUserSelect: docStyle.getPropertyValue("-webkit-user-select"),
                 }
-                document.documentElement.style.cursor = "col-resize"
-                document.documentElement.style.userSelect = "none"
+                docStyle.cursor = "col-resize"
+                docStyle.setProperty("user-select", "none")
+                docStyle.setProperty("-webkit-user-select", "none")
               }
               ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
               e.preventDefault()

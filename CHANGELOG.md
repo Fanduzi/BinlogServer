@@ -15,6 +15,8 @@ Maintenance rules:
 ### Added
 
 - ADR 0011 PR-4：调度器改走 `ownership.Step`。迁移 `000011` 把 schema 下限抬到 11，增加 `row_generation`、`failed_reason`、`failed_at`、`tail_unreadable_since`、`pending_delete`、`task_chain`、`task_node_refusal`、`cluster_storage`、`meta_canary` 和 `worker_registrations.cluster_protocol_version`，并把 `worker_heartbeats.version` 改名为 `build_version`。不建触发器，也不建 `binlog_server_kill_trx`。应用自己的任务写入共用一处 `row_generation` 加一。过期 owner 的让出写若对不上 epoch 或世代，就是租约已丢。`cluster.side_kill=auto` 在过程没装上时是 `unavailable`，不要求这次杀才能升级。允许名单上的源错误先重试至少 2 分钟再进入 `FAILED`，期望保持 `RUN`。没有 runner 或没有数据目录的进程写出没有 owner 的 `STARTING`。认领登记 `cluster.storage`，模式不一致或仍有协议低于 11 的活注册时拒绝认领并打开 `MIXED_VERSION`。
+- 嵌入式控制台（`/ui/`）全面升级（#614、#615）：支持系统/浅色/深色 OKLCH 主题、无刷新原地切换中英文、`⌘K / Ctrl+K` 全局命令面板、可拖拽记忆宽度的任务详情抽屉、顶部健康比例条、可选 10s 自动刷新（编辑/切标签自动暂停）、表单自动推导 `cluster_key` / 粘贴 `host:port` 拆填 / 未保存拦截、PITR 自动 `+1s` 与恢复接续一键预填，以及基于统一曲线与 `@starting-style` 的可打断动效体系（完整支持 `prefers-reduced-motion`）。
+- 控制台诊断透出：任务列表与详情抽屉直接展示结构化 `failed_reason`（含中英文原因说明与配置类失败一键编辑入口）、按需拉取并展示任务级 `GET /api/tasks/{id}/findings` 未解除健康告警，并在总览/Worker 页提示集群级 `_cluster` 告警（如 `MIXED_VERSION`、`META_UNREACHABLE`、`META_LOCK_STALLED`）。
 
 ### Changed
 

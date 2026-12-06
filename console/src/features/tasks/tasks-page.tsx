@@ -44,6 +44,7 @@ import {
   REPLICATION_STATUSES,
   TASK_STATES,
   desiredRunLabel,
+  failedReasonLabel,
   formatDelay,
   formatReplicationReason,
   isDesiredMismatch,
@@ -180,6 +181,21 @@ export function TasksPage({ view, children }: { view: 'tasks' | 'alerts'; childr
           <ToneBadge tone={stateTone(row.task.state)} showDot>
             {stateLabel(t, row.task.state)}
           </ToneBadge>
+          {row.task.state === 'FAILED' && row.task.failed_reason && (
+            <ToneBadge
+              tone='danger'
+              data-testid='task-failed-reason-tag'
+              title={row.task.failed_reason}
+              className='font-normal'
+            >
+              {failedReasonLabel(t, row.task.failed_reason)}
+            </ToneBadge>
+          )}
+          {(row.open_findings ?? 0) > 0 && (
+            <ToneBadge tone='warning' data-testid='task-findings-badge'>
+              {t('diagnostics.openFindingsCount', { count: row.open_findings })}
+            </ToneBadge>
+          )}
           {row.task.storage_alert && (
             <ToneBadge tone='danger' data-testid='task-storage-alert-row'>
               {t('detail.storageAlert')}

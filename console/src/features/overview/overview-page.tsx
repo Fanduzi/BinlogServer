@@ -3,6 +3,7 @@
 import { Link } from '@tanstack/react-router'
 import { ArrowRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { ClusterFindingsBanner } from '../cluster/cluster-findings-banner'
 import { ClusterPanel } from '../cluster/cluster-panel'
 import { SourceCoveragePanel } from '../cluster/source-coverage'
 import { useObservation } from '@/context/observation'
@@ -13,6 +14,7 @@ export function OverviewPage() {
   const { overview } = useObservation()
   return (
     <div className='flex min-w-0 flex-col gap-4'>
+      <ClusterFindingsBanner />
       <ClusterPanel>
         <div className='flex flex-wrap items-center justify-between gap-2'>
           <p className='text-muted-foreground text-sm' data-testid='overview-note'>

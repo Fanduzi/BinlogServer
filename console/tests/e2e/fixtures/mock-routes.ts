@@ -31,12 +31,28 @@ export async function registerMockRoutes(page: Page, options: MockRouteOptions) 
       })
     }
 
-    if (options.failFirstStart && method === 'POST' && /^\/api\/tasks\/[^/]+\/start$/.test(path) && !failedFirstStart) {
+    if (
+      options.failFirstStart &&
+      method === 'POST' &&
+      /^\/api\/tasks\/[^/]+\/start$/.test(path) &&
+      !failedFirstStart
+    ) {
       failedFirstStart = true
       return route.fulfill({
         status: 400,
         contentType: 'application/json',
         body: JSON.stringify({ error: 'start failed', code: 'INVALID_REQUEST' }),
+      })
+    }
+
+    if (
+      method === 'GET' &&
+      (path === '/api/findings' || /^\/api\/tasks\/[^/]+\/findings$/.test(path))
+    ) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: '[]',
       })
     }
 
@@ -49,7 +65,8 @@ export async function registerMockRoutes(page: Page, options: MockRouteOptions) 
     const contentType = response.contentType || 'application/json'
     const headers: Record<string, string> = {}
     if (response.filename) {
-      headers['content-disposition'] = `attachment; filename="${String(response.filename).replace(/"/g, '')}"`
+      headers['content-disposition'] =
+        `attachment; filename="${String(response.filename).replace(/"/g, '')}"`
     }
     const body =
       contentType === 'application/json'

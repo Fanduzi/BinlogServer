@@ -79,8 +79,14 @@ import { formatBytes } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import {
   desiredRunLabel,
+  failedReasonHint,
+  failedReasonLabel,
+  findingKindLabel,
+  findingSeverityLabel,
+  findingSeverityTone,
   formatDelay,
   formatReplicationReason,
+  isConfigFixableFailure,
   isDesiredMismatch,
   leaseRiskLabel,
   replicationStatusLabel,
@@ -434,6 +440,13 @@ export function TaskDetailSheet({ taskId, onClose }: { taskId: string; onClose: 
                 {replicationStatusLabel(t, detail.replication.status)}
               </ToneBadge>
             )}
+            {detail && Math.max(Number(task?.open_findings || 0), detail.findings.length) > 0 && (
+              <ToneBadge tone='warning' data-testid='task-drawer-findings-badge'>
+                {t('diagnostics.openFindingsCount', {
+                  count: Math.max(Number(task?.open_findings || 0), detail.findings.length),
+                })}
+              </ToneBadge>
+            )}
             {settling && (
               <span className='motion-surface-in text-muted-foreground inline-flex items-center gap-1 text-xs'>
                 <Loader2 className='size-3 animate-spin' />
@@ -559,6 +572,7 @@ export function TaskDetailSheet({ taskId, onClose }: { taskId: string; onClose: 
             pendingAction={pendingAction}
             downloadingKey={downloadingKey}
             onRetryUpload={onRetryUpload}
+            onEditTask={() => openEdit(task, reload)}
             onCreateFollowUp={createFollowUpFromGtid}
             onCreateForNewPrimary={createForNewPrimary}
             onDownloadFile={(name) =>
@@ -737,6 +751,7 @@ function DetailBody({
   pendingAction,
   downloadingKey,
   onRetryUpload,
+  onEditTask,
   onCreateFollowUp,
   onCreateForNewPrimary,
   onDownloadFile,
@@ -748,6 +763,7 @@ function DetailBody({
   pendingAction: PendingAction
   downloadingKey: string | null
   onRetryUpload: () => void
+  onEditTask: () => void
   onCreateFollowUp: (gtidSet: string) => void
   onCreateForNewPrimary: () => void
   onDownloadFile: (name: string) => void
@@ -755,7 +771,7 @@ function DetailBody({
   onDownloadPitr: (w: { stop: string; start: string; gtid: string; executed: string }) => void
 }) {
   const { t } = useI18n()
-  const { task, replication, lease, checkpoint, files, replay, recovery, events } = detail
+  const { task, replication, lease, checkpoint, files, replay, recovery, events, findings } = detail
   const runs = detail.runs.slice(0, RUN_HISTORY_LIMIT)
   const servers = sourceServers(task)
   const switches = sourceSwitches(task)
@@ -819,6 +835,14 @@ function DetailBody({
       : '--'
   const hasUploadFailures = files.some((f) => f.upload_state === 'UPLOAD_FAILED')
   const desiredMismatch = isDesiredMismatch(task.state, task.desired_run)
+  const failedReason = String(task.failed_reason || '').trim()
+  const showFailedDiagnosis =
+    task.state === 'FAILED' &&
+    Boolean(failedReason) &&
+    !(failedReason === 'STORAGE_INCONSISTENT' && Boolean(task.storage_alert)) &&
+    !(failedReason === 'SOURCE_SWITCHOVER' && stopped)
+  const failedHint = failedReasonHint(t, failedReason)
+  const openFindingCount = Math.max(Number(task.open_findings || 0), findings.length)
 
   async function buildPitr() {
     const stop = pitr.stop.trim()
@@ -878,6 +902,46 @@ function DetailBody({
             <Timestamp value={replication?.last_event_at} relative nowMs={now} />
           </Item>
         </div>
+
+        {showFailedDiagnosis && (
+          <Alert
+            variant='destructive'
+            className='motion-surface-in mt-3'
+            data-testid='task-failed-reason'
+          >
+            <CircleAlert />
+            <AlertTitle className='line-clamp-none flex flex-wrap items-center gap-2'>
+              <span>
+                {t('diagnostics.failedTitle', { reason: failedReasonLabel(t, failedReason) })}
+              </span>
+              <code className='bg-destructive/15 rounded px-1.5 py-0.5 font-mono text-[11px] font-normal'>
+                {failedReason}
+              </code>
+            </AlertTitle>
+            <AlertDescription className='space-y-1.5'>
+              {failedHint && <p>{failedHint}</p>}
+              {task.last_error && (
+                <p className='font-mono text-xs break-all opacity-90' data-testid='task-last-error'>
+                  {task.last_error}
+                </p>
+              )}
+              {isConfigFixableFailure(failedReason) && (
+                <div className='pt-1'>
+                  <Button
+                    size='xs'
+                    variant='outline'
+                    disabled={pendingAction !== null}
+                    data-testid='failed-reason-edit-btn'
+                    className='bg-background text-foreground'
+                    onClick={onEditTask}
+                  >
+                    {t('diagnostics.editConfig')}
+                  </Button>
+                </div>
+              )}
+            </AlertDescription>
+          </Alert>
+        )}
 
         {task.storage_alert && (
           <Alert variant='destructive' className='mt-3' data-testid='task-storage-alert'>
@@ -955,6 +1019,53 @@ function DetailBody({
           </Alert>
         )}
       </section>
+
+      {openFindingCount > 0 && (
+        <SectionPanel
+          icon={<TriangleAlert className='size-4 text-amber-600 dark:text-amber-400' />}
+          title={t('diagnostics.openFindingsTitle', { count: openFindingCount })}
+          data-testid='task-findings'
+        >
+          {findings.length > 0 ? (
+            <ul className='space-y-2'>
+              {findings.map((f, idx) => (
+                <li
+                  key={`${f.kind}-${f.subject || ''}-${idx}`}
+                  data-testid='task-finding-item'
+                  className='bg-muted/35 flex flex-wrap items-start justify-between gap-2 rounded-md border px-3 py-2 text-xs'
+                >
+                  <div className='min-w-0 flex-1 space-y-1'>
+                    <div className='flex flex-wrap items-center gap-1.5'>
+                      <ToneBadge tone={findingSeverityTone(f.severity)} showDot>
+                        {findingSeverityLabel(t, f.severity)}
+                      </ToneBadge>
+                      <span className='font-medium' title={f.kind}>
+                        {findingKindLabel(t, f.kind)}
+                      </span>
+                      {f.subject && (
+                        <code className='bg-muted text-muted-foreground rounded px-1.5 py-0.5 font-mono text-[11px]'>
+                          {f.subject}
+                        </code>
+                      )}
+                    </div>
+                    {f.detail && <p className='text-muted-foreground break-words'>{f.detail}</p>}
+                  </div>
+                  <div className='text-muted-foreground flex shrink-0 items-center gap-2 tabular-nums'>
+                    {f.count != null && f.count > 1 && (
+                      <span>{t('diagnostics.occurrences', { count: f.count })}</span>
+                    )}
+                    {f.last_seen && <Timestamp value={f.last_seen} relative nowMs={now} />}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className='text-muted-foreground text-xs'>
+              {t('diagnostics.findingsFallback', { count: openFindingCount })}
+            </p>
+          )}
+        </SectionPanel>
+      )}
 
       {replication && (
         <SectionPanel

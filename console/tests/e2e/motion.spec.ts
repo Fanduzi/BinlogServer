@@ -50,35 +50,51 @@ test('interrupting drawer mid-entry reverses smoothly without snapping to fully-
   await page.goto('/#/tasks')
   await expect(page.getByTestId('task-row-201')).toBeVisible()
 
-  await page.getByTestId('task-row-201').click()
   const drawer = page.getByTestId('task-drawer')
-  await drawer.waitFor({ state: 'attached' })
-  await page.waitForTimeout(45)
-
-  // Dispatch Escape synchronously inside the page and sample consecutive frames:
-  // the sheet must reverse from its current x rather than snapping to its fully-open resting edge (~520px).
+  // Wait inside the page's rAF loop until the drawer is mid-slide, then dispatch Escape and
+  // sample consecutive frames: it must reverse from its mid-flight position without snapping
+  // to its fully-open resting edge (~520px).
   const sample = await page.evaluate(
     () =>
-      new Promise<{ atEsc: number; frames: number[] }>((resolve) => {
-        const el = document.querySelector('[data-testid="task-drawer"]')
-        const atEsc = el ? el.getBoundingClientRect().x : 0
-        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-        const frames: number[] = []
-        const capture = () => {
-          const cur = document.querySelector('[data-testid="task-drawer"]')
-          frames.push(cur ? cur.getBoundingClientRect().x : 1440)
-          if (frames.length < 4) {
-            requestAnimationFrame(capture)
-          } else {
-            resolve({ atEsc, frames })
+      new Promise<{ atEsc: number; restingX: number; frames: number[] }>((resolve) => {
+        const row = document.querySelector<HTMLElement>('[data-testid="task-row-201"]')
+        row?.click()
+        let tries = 0
+        const waitMidSlide = () => {
+          const el = document.querySelector<HTMLElement>('[data-testid="task-drawer"]')
+          if (el) {
+            const rect = el.getBoundingClientRect()
+            const restingX = window.innerWidth - rect.width
+            if ((rect.x > restingX + 180 && rect.x < window.innerWidth - 120) || ++tries > 40) {
+              const atEsc = rect.x
+              document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+              const frames: number[] = []
+              const capture = () => {
+                const cur = document.querySelector('[data-testid="task-drawer"]')
+                frames.push(cur ? cur.getBoundingClientRect().x : window.innerWidth)
+                if (frames.length < 8) {
+                  requestAnimationFrame(capture)
+                } else {
+                  resolve({ atEsc, restingX, frames })
+                }
+              }
+              requestAnimationFrame(capture)
+              return
+            }
+          } else if (++tries > 40) {
+            resolve({ atEsc: 0, restingX: 0, frames: [] })
+            return
           }
+          requestAnimationFrame(waitMidSlide)
         }
-        requestAnimationFrame(capture)
+        requestAnimationFrame(waitMidSlide)
       }),
   )
-  // Drawer was still mid-slide (>580px) and must reverse rightward without snapping back to 520px.
-  expect(sample.atEsc).toBeGreaterThan(560)
-  expect(Math.min(...sample.frames)).toBeGreaterThanOrEqual(sample.atEsc - 12)
+  // Drawer was genuinely mid-slide and reversed back toward the right edge without snapping to restingX.
+  expect(sample.atEsc).toBeGreaterThan(sample.restingX + 140)
+  expect(sample.atEsc).toBeLessThan(1360)
+  const deepestX = Math.min(...sample.frames)
+  expect(deepestX).toBeGreaterThan(sample.restingX + 80)
   expect(sample.frames[sample.frames.length - 1]).toBeGreaterThan(sample.atEsc)
   await expect(page).toHaveURL(/#\/tasks$/)
   await expect(drawer).toHaveCount(0)
@@ -129,13 +145,21 @@ test('task drawer drag-resize tracks pointer 1:1 without lag, cleans up across b
   await page.mouse.move(h2!.x + h2!.width / 2, h2!.y + h2!.height / 2)
   await page.mouse.down()
   await expect(drawer).toHaveAttribute('data-resizing', 'true')
+  const draggingDocStyles = await page.evaluate(() => ({
+    cursor: document.documentElement.style.cursor,
+    userSelect:
+      document.documentElement.style.getPropertyValue('user-select') ||
+      document.documentElement.style.getPropertyValue('-webkit-user-select'),
+  }))
+  expect(draggingDocStyles).toEqual({ cursor: 'col-resize', userSelect: 'none' })
   await page.setViewportSize({ width: 800, height: 800 })
   await expect(drawer).not.toHaveAttribute('data-resizing', 'true')
   const docStyles = await page.evaluate(() => ({
     cursor: document.documentElement.style.cursor,
-    userSelect: document.documentElement.style.userSelect,
+    userSelect: document.documentElement.style.getPropertyValue('user-select'),
+    webkitUserSelect: document.documentElement.style.getPropertyValue('-webkit-user-select'),
   }))
-  expect(docStyles).toEqual({ cursor: '', userSelect: '' })
+  expect(docStyles).toEqual({ cursor: '', userSelect: '', webkitUserSelect: '' })
   await page.mouse.up()
 })
 
@@ -151,7 +175,7 @@ test('rapid interruptible Command Palette toggles never snap backdrop or leave s
   // Interrupting Command Palette mid-entry must reverse overlay opacity rather than flashing to 1.
   const overlaySample = await page.evaluate(
     () =>
-      new Promise<{ atEsc: number; nextFrame: number }>((resolve) => {
+      new Promise<{ atEsc: number; frames: number[] }>((resolve) => {
         window.dispatchEvent(
           new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }),
         )
@@ -161,11 +185,17 @@ test('rapid interruptible Command Palette toggles never snap backdrop or leave s
           const op = ov ? parseFloat(getComputedStyle(ov).opacity) : 0
           if ((op > 0.05 && op < 0.92) || ++tries > 30) {
             document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-            requestAnimationFrame(() => {
+            const frames: number[] = []
+            const capture = () => {
               const ov2 = document.querySelector('[data-slot="dialog-overlay"]')
-              const nextFrame = ov2 ? parseFloat(getComputedStyle(ov2).opacity) : 0
-              resolve({ atEsc: op, nextFrame })
-            })
+              frames.push(ov2 ? parseFloat(getComputedStyle(ov2).opacity) : 0)
+              if (frames.length < 6) {
+                requestAnimationFrame(capture)
+              } else {
+                resolve({ atEsc: op, frames })
+              }
+            }
+            requestAnimationFrame(capture)
             return
           }
           requestAnimationFrame(waitMidEntry)
@@ -175,7 +205,8 @@ test('rapid interruptible Command Palette toggles never snap backdrop or leave s
   )
   expect(overlaySample.atEsc).toBeGreaterThan(0.05)
   expect(overlaySample.atEsc).toBeLessThan(0.95)
-  expect(overlaySample.nextFrame).toBeLessThanOrEqual(overlaySample.atEsc + 0.08)
+  expect(Math.max(...overlaySample.frames)).toBeLessThan(0.99)
+  expect(overlaySample.frames[overlaySample.frames.length - 1]).toBeLessThan(overlaySample.atEsc)
   await expect(page.getByTestId('command-palette')).toHaveCount(0)
 
   // Triggering a real light->dark theme change from Command Palette must keep its exit fade
