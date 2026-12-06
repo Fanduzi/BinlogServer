@@ -198,6 +198,10 @@ test('mobile viewport renders without horizontal overflow and exposes auto-refre
 test('delayed Stop on one task does not overwrite another task drawer navigated to while pending', async ({
   page,
 }) => {
+  let markStopReached!: () => void
+  const stopReached = new Promise<void>((resolve) => {
+    markStopReached = resolve
+  })
   let releaseStop!: () => void
   const stopGate = new Promise<void>((resolve) => {
     releaseStop = resolve
@@ -205,6 +209,7 @@ test('delayed Stop on one task does not overwrite another task drawer navigated 
 
   await registerMockRoutes(page, { scenario: 'anomaly' })
   await page.route('**/api/tasks/201/stop', async (route) => {
+    markStopReached()
     await stopGate
     await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' })
   })
@@ -212,6 +217,7 @@ test('delayed Stop on one task does not overwrite another task drawer navigated 
   await page.goto('/#/tasks/201')
   await expect(page.getByTestId('task-drawer')).toContainText('task-abnormal')
   await page.getByTestId('task-action-stop').click()
+  await stopReached
 
   // Navigate to task 202 via command palette while task 201's stop request is still pending.
   await page.evaluate(() => {
@@ -234,6 +240,10 @@ test('delayed Stop on one task does not overwrite another task drawer navigated 
 test('delayed Delete from alerts drawer does not close a tasks drawer navigated to while pending', async ({
   page,
 }) => {
+  let markDeleteReached!: () => void
+  const deleteReached = new Promise<void>((resolve) => {
+    markDeleteReached = resolve
+  })
   let releaseDelete!: () => void
   const deleteGate = new Promise<void>((resolve) => {
     releaseDelete = resolve
@@ -242,6 +252,7 @@ test('delayed Delete from alerts drawer does not close a tasks drawer navigated 
   await registerMockRoutes(page, { scenario: 'anomaly' })
   await page.route('**/api/tasks/201', async (route) => {
     if (route.request().method() === 'DELETE') {
+      markDeleteReached()
       await deleteGate
       await route.fulfill({ status: 204, body: '' })
       return
@@ -252,7 +263,11 @@ test('delayed Delete from alerts drawer does not close a tasks drawer navigated 
   await page.goto('/#/alerts/201')
   await expect(page.getByTestId('task-drawer')).toContainText('task-abnormal')
   await page.getByTestId('task-action-delete').click()
-  await page.getByTestId('task-delete-confirm').click()
+  await page
+    .getByTestId('task-delete-confirm')
+    .getByRole('button', { name: /删除|Delete/ })
+    .click()
+  await deleteReached
 
   // Navigate to a different route's drawer (/tasks/202), unmounting the /alerts/201 drawer.
   await page.evaluate(() => {
