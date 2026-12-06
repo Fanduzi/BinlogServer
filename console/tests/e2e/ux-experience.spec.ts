@@ -194,3 +194,39 @@ test('mobile viewport renders without horizontal overflow and exposes auto-refre
   await page.getByTestId('mobile-command-trigger').click()
   await expect(page.getByTestId('command-palette')).toBeVisible()
 })
+
+test('delayed Stop on one task does not overwrite another task drawer navigated to while pending', async ({
+  page,
+}) => {
+  let releaseStop!: () => void
+  const stopGate = new Promise<void>((resolve) => {
+    releaseStop = resolve
+  })
+
+  await registerMockRoutes(page, { scenario: 'anomaly' })
+  await page.route('**/api/tasks/201/stop', async (route) => {
+    await stopGate
+    await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' })
+  })
+
+  await page.goto('/#/tasks/201')
+  await expect(page.getByTestId('task-drawer')).toContainText('task-abnormal')
+  await page.getByTestId('task-action-stop').click()
+
+  // Navigate to task 202 via command palette while task 201's stop request is still pending.
+  await page.evaluate(() => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }))
+  })
+  await expect(page.getByTestId('command-palette')).toBeVisible()
+  await page.getByTestId('command-palette-input').fill('202')
+  await page.keyboard.press('Enter')
+  await expect(page).toHaveURL(/#\/tasks\/202$/)
+  await expect(page.getByTestId('task-drawer')).toContainText('task-delayed')
+
+  // Let task 201's Stop complete; drawer must stay on task 202 and never revert to 201.
+  releaseStop()
+  await page.waitForTimeout(300)
+  await expect(page).toHaveURL(/#\/tasks\/202$/)
+  await expect(page.getByTestId('task-drawer')).toContainText('task-delayed')
+  await expect(page.getByTestId('task-drawer')).not.toContainText('task-abnormal')
+})
