@@ -5,6 +5,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"binlog_server/internal/binlog"
 )
 
 func TestGTIDBacklogTransactions(t *testing.T) {
@@ -165,6 +167,18 @@ func (f *fakeSourceGTIDFetcher) FetchSourceGTID(_ context.Context, src SourceCon
 	return f.byKey[src.Host], nil
 }
 
+type fakeCheckpointLookup struct {
+	mu sync.Mutex
+	cp map[string]binlog.Checkpoint
+}
+
+func (f *fakeCheckpointLookup) LoadCheckpoint(_ context.Context, taskID string) (binlog.Checkpoint, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cp, ok := f.cp[taskID]
+	return cp, ok, nil
+}
+
 func TestScheduler_RunSourceGTIDProbePopulatesControlPlaneAndPrunesRemoved(t *testing.T) {
 	const uA = "edd5a29b-f089-11f1-b28e-aa5da959b20d"
 
@@ -198,7 +212,12 @@ func TestScheduler_RunSourceGTIDProbePopulatesControlPlaneAndPrunesRemoved(t *te
 		}
 	}
 
-	s := NewScheduler(WithStore(store))
+	ckLookup := &fakeCheckpointLookup{
+		cp: map[string]binlog.Checkpoint{
+			"10": {File: "mysql-bin.000010", Pos: 4096, GTIDSet: uA + ":1-7325"},
+		},
+	}
+	s := NewScheduler(WithStore(store), WithCheckpointReader(ckLookup))
 	fetcher := &fakeSourceGTIDFetcher{
 		byKey: map[string]string{
 			"src-running": uA + ":1-8000",
@@ -217,7 +236,7 @@ func TestScheduler_RunSourceGTIDProbePopulatesControlPlaneAndPrunesRemoved(t *te
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		prog, ok, err := s.GetReplicationProgress("10")
-		if err == nil && ok && prog.SourceGTIDSet == uA+":1-8000" {
+		if err == nil && ok && prog.SourceGTIDSet == uA+":1-8000" && prog.SourceGTIDCheckpointSet == uA+":1-7325" {
 			break
 		}
 		if time.Now().After(deadline) {

@@ -141,6 +141,57 @@ func TestMetricsBacklog_ClusterControlPlaneWithoutLocalEventProgressReportsBackl
 	}
 }
 
+func TestMetricsBacklog_PairedProbePreventsNegativeTimeSkewUnderHighThroughput(t *testing.T) {
+	const uA = "edd5a29b-f089-11f1-b28e-aa5da959b20d"
+
+	checkpoints := &mutableCheckpointReader{}
+	scheduler := tasks.NewScheduler(tasks.WithCheckpointReader(checkpoints))
+	task, err := scheduler.CreateTask("high-tps", "high-tps-key")
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	handler := NewServer(scheduler)
+
+	// At t=0 during a post-netem burst (~1,950 TPS), persisted checkpoint is
+	// 675 txns behind the source when the source probe samples both together.
+	checkpoints.set(task.ID, binlog.Checkpoint{
+		File:    "mysql-bin.000100",
+		Pos:     4096,
+		GTIDSet: uA + ":1-100000",
+	})
+	scheduler.ReportSourceGTID(task.ID, uA+":1-100675")
+
+	// Before /metrics scrapes, live checkpoint moves ahead past 100675 while
+	// the true source has also moved ahead (true backlog is still ~675).
+	// Comparing stale SourceGTIDSet (100675) against live checkpoint (101950)
+	// would clamp to 0; using the paired snapshot preserves the real backlog.
+	checkpoints.set(task.ID, binlog.Checkpoint{
+		File:    "mysql-bin.000101",
+		Pos:     8192,
+		GTIDSet: uA + ":1-101950",
+	})
+
+	body := scrapeMetrics(t, handler)
+	want := `binlog_server_replication_backlog_transactions{task_id="` + task.ID + `"} 675`
+	if !strings.Contains(body, want) {
+		t.Fatalf("paired probe backlog collapsed under high-throughput skew; want %s, got:\n%s", want, body)
+	}
+
+	// On the next probe tick after the worker truly catches up, backlog drops to 0.
+	checkpoints.set(task.ID, binlog.Checkpoint{
+		File:    "mysql-bin.000102",
+		Pos:     16384,
+		GTIDSet: uA + ":1-105000",
+	})
+	scheduler.ReportSourceGTID(task.ID, uA+":1-105000")
+
+	body = scrapeMetrics(t, handler)
+	wantZero := `binlog_server_replication_backlog_transactions{task_id="` + task.ID + `"} 0`
+	if !strings.Contains(body, wantZero) {
+		t.Fatalf("expected paired probe to return 0 once caught up; want %s, got:\n%s", wantZero, body)
+	}
+}
+
 func TestMetricsBacklog_SentinelWhenGTIDUnavailable(t *testing.T) {
 	scheduler := tasks.NewScheduler()
 	body := scrapeMetrics(t, NewServer(scheduler))

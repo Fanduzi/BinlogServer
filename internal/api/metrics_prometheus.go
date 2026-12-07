@@ -321,7 +321,11 @@ func (c *apiMetricsCollector) collectReplicationBacklog(
 		if !hasProgress || !hasCheckpoint {
 			continue
 		}
-		backlog, ok := tasks.GTIDBacklogTransactions(progress.SourceGTIDSet, checkpoint.GTIDSet)
+		ckGTID := checkpoint.GTIDSet
+		if strings.TrimSpace(progress.SourceGTIDCheckpointSet) != "" {
+			ckGTID = progress.SourceGTIDCheckpointSet
+		}
+		backlog, ok := tasks.GTIDBacklogTransactions(progress.SourceGTIDSet, ckGTID)
 		if !ok {
 			continue
 		}

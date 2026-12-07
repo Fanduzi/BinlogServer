@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	defaultSourceGTIDProbeInterval = 5 * time.Second
+	defaultSourceGTIDProbeInterval = 2 * time.Second
 	defaultSourceGTIDProbeTimeout  = 5 * time.Second
 )
 
@@ -58,13 +58,30 @@ func GTIDBacklogTransactions(sourceGTIDSet, checkpointGTIDSet string) (int64, bo
 	return backlog, true
 }
 
+func (s *Scheduler) loadObservedCheckpointGTID(ctx context.Context, taskID string) string {
+	if s.checkpointReader == nil {
+		return ""
+	}
+	readCtx, cancel := s.withReadTimeout(ctx)
+	defer cancel()
+	cp, ok, err := s.checkpointReader.LoadCheckpoint(readCtx, taskID)
+	if err != nil || !ok {
+		return ""
+	}
+	return strings.TrimSpace(cp.GTIDSet)
+}
+
 // ReportSourceGTID updates the source's latest observed executed GTID set on
 // the task's replication progress without disturbing event cursor fields.
+// When a checkpoint reader is configured, it also snapshots the persisted
+// checkpoint at the same instant so /metrics computes backlog without
+// time-skew between an older source probe and a faster-advancing checkpoint.
 func (s *Scheduler) ReportSourceGTID(taskID string, sourceGTIDSet string) {
 	sourceGTIDSet = strings.TrimSpace(sourceGTIDSet)
 	if sourceGTIDSet == "" {
 		return
 	}
+	cpGTID := s.loadObservedCheckpointGTID(context.Background(), taskID)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -79,11 +96,12 @@ func (s *Scheduler) ReportSourceGTID(taskID string, sourceGTIDSet string) {
 	progress := s.replica[taskID]
 	progress.TaskID = taskID
 	progress.SourceGTIDSet = sourceGTIDSet
+	progress.SourceGTIDCheckpointSet = cpGTID
 	progress.UpdatedAt = time.Now()
 	s.replica[taskID] = progress
 }
 
-func (s *Scheduler) recordObservedSourceGTID(taskID string, sourceGTIDSet string) {
+func (s *Scheduler) recordObservedSourceGTID(taskID string, sourceGTIDSet string, checkpointGTIDSet string) {
 	sourceGTIDSet = strings.TrimSpace(sourceGTIDSet)
 	if sourceGTIDSet == "" {
 		return
@@ -93,6 +111,7 @@ func (s *Scheduler) recordObservedSourceGTID(taskID string, sourceGTIDSet string
 	progress := s.replica[taskID]
 	progress.TaskID = taskID
 	progress.SourceGTIDSet = sourceGTIDSet
+	progress.SourceGTIDCheckpointSet = strings.TrimSpace(checkpointGTIDSet)
 	progress.UpdatedAt = time.Now()
 	s.replica[taskID] = progress
 }
@@ -145,7 +164,8 @@ func (s *Scheduler) RunSourceGTIDProbe(ctx context.Context, fetcher SourceGTIDFe
 			gtidSet, probeErr := fetcher.FetchSourceGTID(probeCtx, task.Source)
 			probeCancel()
 			if probeErr == nil && strings.TrimSpace(gtidSet) != "" {
-				s.recordObservedSourceGTID(task.ID, gtidSet)
+				cpGTID := s.loadObservedCheckpointGTID(ctx, task.ID)
+				s.recordObservedSourceGTID(task.ID, gtidSet, cpGTID)
 			}
 		}
 		s.pruneObservedSourceGTID(live)

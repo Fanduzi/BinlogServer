@@ -17,7 +17,7 @@ type SourceGTIDReporter interface {
 	ReportSourceGTID(taskID string, sourceGTIDSet string)
 }
 
-var sourceGTIDProbeInterval = 5 * time.Second
+var sourceGTIDProbeInterval = 2 * time.Second
 
 // NewSourceGTIDFetcher returns a SourceGTIDFetcher backed by the runner's
 // bounded connectSource + SHOW BINARY LOG/MASTER STATUS path.

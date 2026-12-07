@@ -8,7 +8,7 @@ import (
 	"binlog_server/internal/tasks"
 )
 
-const controlPlaneSourceGTIDProbeInterval = 5 * time.Second
+const controlPlaneSourceGTIDProbeInterval = 2 * time.Second
 
 // startControlPlaneSourceGTIDProbe starts a background source-GTID poller on
 // control-plane-only cluster nodes so /metrics exposes transaction backlog even
