@@ -385,88 +385,48 @@ func LoadConfigWithEncryption(path string, encryptionKey string) (Config, error)
 		UploadSecretKey:    getString(&loadErr, v, decryptor, "upload.secret_key", "upload_secret_key"),
 		UploadRegion:       getString(&loadErr, v, decryptor, "upload.region", "upload_region"),
 		UploadPrefix:       getString(&loadErr, v, decryptor, "upload.prefix", "upload_prefix"),
-		UploadUseSSL:       getBool(&loadErr, v, "upload.use_ssl", "upload_use_ssl"),
+		UploadUseSSL:       getBool(&loadErr, v, "upload.use_ssl"),
 		UploadCAFile:       getString(&loadErr, v, nil, "upload.tls.ca_file"),
-		UploadGraceSec:     getInt(&loadErr, v, "upload.grace_sec", "upload_grace_sec"),
+		UploadGraceSec:     getInt(&loadErr, v, "upload.grace_sec"),
 		UploadGraceTaskSec: healthTaskOverrides(&loadErr, "upload.grace_task_sec", v.GetStringMap("upload.grace_task_sec")),
 		Log: LogConfig{
 			Level:          getString(&loadErr, v, decryptor, "log.level", "log_level"),
 			Encoding:       getString(&loadErr, v, decryptor, "log.encoding", "log_encoding"),
 			File:           getString(&loadErr, v, decryptor, "log.file", "log_file"),
-			MaxSizeMB:      getInt(&loadErr, v, "log.max_size_mb", "log_max_size_mb"),
-			MaxBackups:     getInt(&loadErr, v, "log.max_backups", "log_max_backups"),
-			MaxAgeDays:     getInt(&loadErr, v, "log.max_age_days", "log_max_age_days"),
-			Compress:       getBool(&loadErr, v, "log.compress", "log_compress"),
+			MaxSizeMB:      getInt(&loadErr, v, "log.max_size_mb"),
+			MaxBackups:     getInt(&loadErr, v, "log.max_backups"),
+			MaxAgeDays:     getInt(&loadErr, v, "log.max_age_days"),
+			Compress:       getBool(&loadErr, v, "log.compress"),
 			RotateInterval: getString(&loadErr, v, decryptor, "log.rotate_interval", "log_rotate_interval"),
 		},
 		API: APIConfig{
 			Auth: APIAuthConfig{
-				Enabled:        getBool(&loadErr, v, "api.auth.enabled", "api_auth_enabled"),
+				Enabled:        getBool(&loadErr, v, "api.auth.enabled"),
 				Mode:           strings.ToLower(getString(&loadErr, v, decryptor, "api.auth.mode", "api_auth_mode")),
 				BearerToken:    getString(&loadErr, v, decryptor, "api.auth.bearer_token", "api_auth_bearer_token"),
 				APIKey:         getString(&loadErr, v, decryptor, "api.auth.api_key", "api_auth_api_key"),
 				APIKeyHeader:   getString(&loadErr, v, decryptor, "api.auth.api_key_header", "api_auth_api_key_header"),
-				ProtectAPI:     getBool(&loadErr, v, "api.auth.protect_api", "api_auth_protect_api"),
-				ProtectMetrics: getBool(&loadErr, v, "api.auth.protect_metrics", "api_auth_protect_metrics"),
+				ProtectAPI:     getBool(&loadErr, v, "api.auth.protect_api"),
+				ProtectMetrics: getBool(&loadErr, v, "api.auth.protect_metrics"),
 			},
 			RateLimit: RateLimitConfig{
-				Enabled:           getBool(&loadErr, v, "api.rate_limit.enabled", "api_rate_limit_enabled"),
-				RequestsPerSecond: getFloat64(&loadErr, v, "api.rate_limit.requests_per_second", "api_rate_limit_requests_per_second"),
-				Burst:             getInt(&loadErr, v, "api.rate_limit.burst", "api_rate_limit_burst"),
+				Enabled:           getBool(&loadErr, v, "api.rate_limit.enabled"),
+				RequestsPerSecond: getFloat64(&loadErr, v, "api.rate_limit.requests_per_second"),
+				Burst:             getInt(&loadErr, v, "api.rate_limit.burst"),
 			},
 		},
 		HTTP: HTTPConfig{
 			ControlPlane: HTTPServerTimeoutConfig{
-				ReadHeaderTimeoutSec: getInt(
-					&loadErr,
-					v,
-					"http.control_plane.read_header_timeout_sec",
-					"http_control_plane_read_header_timeout_sec",
-				),
-				ReadTimeoutSec: getInt(
-					&loadErr,
-					v,
-					"http.control_plane.read_timeout_sec",
-					"http_control_plane_read_timeout_sec",
-				),
-				WriteTimeoutSec: getInt(
-					&loadErr,
-					v,
-					"http.control_plane.write_timeout_sec",
-					"http_control_plane_write_timeout_sec",
-				),
-				IdleTimeoutSec: getInt(
-					&loadErr,
-					v,
-					"http.control_plane.idle_timeout_sec",
-					"http_control_plane_idle_timeout_sec",
-				),
+				ReadHeaderTimeoutSec: getInt(&loadErr, v, "http.control_plane.read_header_timeout_sec"),
+				ReadTimeoutSec:       getInt(&loadErr, v, "http.control_plane.read_timeout_sec"),
+				WriteTimeoutSec:      getInt(&loadErr, v, "http.control_plane.write_timeout_sec"),
+				IdleTimeoutSec:       getInt(&loadErr, v, "http.control_plane.idle_timeout_sec"),
 			},
 			WorkerHealth: HTTPServerTimeoutConfig{
-				ReadHeaderTimeoutSec: getInt(
-					&loadErr,
-					v,
-					"http.worker_health.read_header_timeout_sec",
-					"http_worker_health_read_header_timeout_sec",
-				),
-				ReadTimeoutSec: getInt(
-					&loadErr,
-					v,
-					"http.worker_health.read_timeout_sec",
-					"http_worker_health_read_timeout_sec",
-				),
-				WriteTimeoutSec: getInt(
-					&loadErr,
-					v,
-					"http.worker_health.write_timeout_sec",
-					"http_worker_health_write_timeout_sec",
-				),
-				IdleTimeoutSec: getInt(
-					&loadErr,
-					v,
-					"http.worker_health.idle_timeout_sec",
-					"http_worker_health_idle_timeout_sec",
-				),
+				ReadHeaderTimeoutSec: getInt(&loadErr, v, "http.worker_health.read_header_timeout_sec"),
+				ReadTimeoutSec:       getInt(&loadErr, v, "http.worker_health.read_timeout_sec"),
+				WriteTimeoutSec:      getInt(&loadErr, v, "http.worker_health.write_timeout_sec"),
+				IdleTimeoutSec:       getInt(&loadErr, v, "http.worker_health.idle_timeout_sec"),
 			},
 		},
 		Meta: MetaConfig{
@@ -478,54 +438,44 @@ func LoadConfigWithEncryption(path string, encryptionKey string) (Config, error)
 				ServerName: getString(&loadErr, v, nil, "meta.tls.server_name"),
 			},
 			Timeout: MetaTimeoutConfig{
-				ReadSec: getInt(&loadErr, v, "meta.timeout.read_sec", "meta_timeout_read_sec"),
-				WriteSec: getInt(
-					&loadErr,
-					v,
-					"meta.timeout.write_sec",
-					"meta_timeout_write_sec",
-				),
-				LeaseSec: getInt(&loadErr, v, "meta.timeout.lease_sec", "meta_timeout_lease_sec"),
-				UploadSec: getInt(
-					&loadErr,
-					v,
-					"meta.timeout.upload_sec",
-					"meta_timeout_upload_sec",
-				),
+				ReadSec:   getInt(&loadErr, v, "meta.timeout.read_sec"),
+				WriteSec:  getInt(&loadErr, v, "meta.timeout.write_sec"),
+				LeaseSec:  getInt(&loadErr, v, "meta.timeout.lease_sec"),
+				UploadSec: getInt(&loadErr, v, "meta.timeout.upload_sec"),
 			},
 		},
 		Health: HealthConfig{
-			SweepIntervalSec:               getInt(&loadErr, v, "health.sweep_interval_sec", "health_sweep_interval_sec"),
-			RehashBytesPerSec:              int64(getInt(&loadErr, v, "health.rehash_bytes_per_sec", "health_rehash_bytes_per_sec")),
-			UnreachableAfterSec:            getInt(&loadErr, v, "health.unreachable_after_sec", "health_unreachable_after_sec"),
+			SweepIntervalSec:               getInt(&loadErr, v, "health.sweep_interval_sec"),
+			RehashBytesPerSec:              int64(getInt(&loadErr, v, "health.rehash_bytes_per_sec")),
+			UnreachableAfterSec:            getInt(&loadErr, v, "health.unreachable_after_sec"),
 			UnreachableAfterTaskSec:        healthTaskOverrides(&loadErr, "health.unreachable_after_task_sec", v.GetStringMap("health.unreachable_after_task_sec")),
-			NoProgressAfterSec:             getInt(&loadErr, v, "health.no_progress_after_sec", "health_no_progress_after_sec"),
-			StaleAfterSec:                  getInt(&loadErr, v, "health.stale_after_sec", "health_stale_after_sec"),
-			NodeGoneAfterSec:               getInt(&loadErr, v, "health.node_gone_after_sec", "health_node_gone_after_sec"),
-			RefusalRetryCapSec:             getInt(&loadErr, v, "health.refusal_retry_cap_sec", "health_refusal_retry_cap_sec"),
-			SignalStaleAfterSec:            getInt(&loadErr, v, "health.signal_stale_after_sec", "health_signal_stale_after_sec"),
-			UploadLateCriticalAfterSec:     getInt(&loadErr, v, "health.upload_late_critical_after_sec", "health_upload_late_critical_after_sec"),
+			NoProgressAfterSec:             getInt(&loadErr, v, "health.no_progress_after_sec"),
+			StaleAfterSec:                  getInt(&loadErr, v, "health.stale_after_sec"),
+			NodeGoneAfterSec:               getInt(&loadErr, v, "health.node_gone_after_sec"),
+			RefusalRetryCapSec:             getInt(&loadErr, v, "health.refusal_retry_cap_sec"),
+			SignalStaleAfterSec:            getInt(&loadErr, v, "health.signal_stale_after_sec"),
+			UploadLateCriticalAfterSec:     getInt(&loadErr, v, "health.upload_late_critical_after_sec"),
 			UploadLateCriticalAfterTaskSec: healthTaskOverrides(&loadErr, "health.upload_late_critical_after_task_sec", v.GetStringMap("health.upload_late_critical_after_task_sec")),
-			ObjectListIntervalSec:          getInt(&loadErr, v, "health.object_list_interval_sec", "health_object_list_interval_sec"),
-			ObjectListLimit:                getInt(&loadErr, v, "health.object_list_limit", "health_object_list_limit"),
+			ObjectListIntervalSec:          getInt(&loadErr, v, "health.object_list_interval_sec"),
+			ObjectListLimit:                getInt(&loadErr, v, "health.object_list_limit"),
 		},
 		Notify: NotifyConfig{
 			WebhookURL:   getString(&loadErr, v, decryptor, "notify.webhook_url"),
 			WebhookToken: getString(&loadErr, v, decryptor, "notify.webhook_token"),
-			TimeoutSec:   getInt(&loadErr, v, "notify.timeout_sec", "notify_timeout_sec"),
-			Attempts:     getInt(&loadErr, v, "notify.attempts", "notify_attempts"),
-			BackoffMs:    getInt(&loadErr, v, "notify.backoff_ms", "notify_backoff_ms"),
+			TimeoutSec:   getInt(&loadErr, v, "notify.timeout_sec"),
+			Attempts:     getInt(&loadErr, v, "notify.attempts"),
+			BackoffMs:    getInt(&loadErr, v, "notify.backoff_ms"),
 		},
 		Verify: VerifyConfig{
-			EverySec:           getInt(&loadErr, v, "verify.every_sec", "verify_every_sec"),
-			BudgetBytesPerSec:  int64(getInt(&loadErr, v, "verify.budget_bytes_per_sec", "verify_budget_bytes_per_sec")),
-			RotationPeriods:    getInt(&loadErr, v, "verify.rotation_periods", "verify_rotation_periods"),
-			RecentSharePercent: getInt(&loadErr, v, "verify.recent_share_percent", "verify_recent_share_percent"),
-			PassDeadlineSec:    getInt(&loadErr, v, "verify.pass_deadline_sec", "verify_pass_deadline_sec"),
-			PassMaxBytes:       int64(getInt(&loadErr, v, "verify.pass_max_bytes", "verify_pass_max_bytes")),
-			ObjectRecentSec:    getInt(&loadErr, v, "verify.object_recent_sec", "verify_object_recent_sec"),
+			EverySec:           getInt(&loadErr, v, "verify.every_sec"),
+			BudgetBytesPerSec:  int64(getInt(&loadErr, v, "verify.budget_bytes_per_sec")),
+			RotationPeriods:    getInt(&loadErr, v, "verify.rotation_periods"),
+			RecentSharePercent: getInt(&loadErr, v, "verify.recent_share_percent"),
+			PassDeadlineSec:    getInt(&loadErr, v, "verify.pass_deadline_sec"),
+			PassMaxBytes:       int64(getInt(&loadErr, v, "verify.pass_max_bytes")),
+			ObjectRecentSec:    getInt(&loadErr, v, "verify.object_recent_sec"),
 			DrillDSN:           getString(&loadErr, v, decryptor, "verify.drill_dsn", "verify_drill_dsn"),
-			DrillEverySec:      getInt(&loadErr, v, "verify.drill_every_sec", "verify_drill_every_sec"),
+			DrillEverySec:      getInt(&loadErr, v, "verify.drill_every_sec"),
 			DrillCheckSQL:      getString(&loadErr, v, decryptor, "verify.drill_check_sql", "verify_drill_check_sql"),
 		},
 		Standalone: StandaloneConfig{
@@ -534,10 +484,10 @@ func LoadConfigWithEncryption(path string, encryptionKey string) (Config, error)
 			TaskKeyPreviousFile: getString(&loadErr, v, nil, "standalone.task_key_previous_file"),
 		},
 		Tracing: TracingConfig{
-			Enabled:     getBool(&loadErr, v, "tracing.enabled", "tracing_enabled"),
+			Enabled:     getBool(&loadErr, v, "tracing.enabled"),
 			Exporter:    strings.ToLower(getString(&loadErr, v, decryptor, "tracing.exporter", "tracing_exporter")),
 			Endpoint:    getString(&loadErr, v, decryptor, "tracing.endpoint", "tracing_endpoint"),
-			SampleRatio: getFloat64(&loadErr, v, "tracing.sample_ratio", "tracing_sample_ratio"),
+			SampleRatio: getFloat64(&loadErr, v, "tracing.sample_ratio"),
 			ServiceName: getString(&loadErr, v, decryptor, "tracing.service_name", "tracing_service_name"),
 		},
 		EncryptionKey: encryptionKey,
@@ -907,6 +857,9 @@ func validateUploadEndpoint(cfg Config) error {
 }
 
 func validateConfig(cfg Config) error {
+	if err := validateModeAndRole(cfg); err != nil {
+		return err
+	}
 	if err := validateHTTPTimeoutConfig("http.control_plane", cfg.HTTP.ControlPlane); err != nil {
 		return err
 	}
@@ -930,6 +883,20 @@ func validateConfig(cfg Config) error {
 	}
 	if err := validateOwnershipBounds(cfg); err != nil {
 		return err
+	}
+	return nil
+}
+
+func validateModeAndRole(cfg Config) error {
+	switch strings.ToLower(strings.TrimSpace(cfg.Mode)) {
+	case "", "standalone", "cluster":
+	default:
+		return fmt.Errorf("mode must be standalone or cluster, got %q", cfg.Mode)
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.Cluster.Role)) {
+	case "", "all-in-one", "control-plane", "worker":
+	default:
+		return fmt.Errorf("cluster.role must be one of all-in-one|control-plane|worker, got %q", cfg.Cluster.Role)
 	}
 	return nil
 }

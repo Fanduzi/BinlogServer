@@ -38,11 +38,6 @@ const (
 	FailOther             = "OTHER"
 )
 
-// FailureClasses lists every TASK_FAILED subject.
-func FailureClasses() []string {
-	return []string{FailStreamRegression, FailSourceError1236, FailPermissionDenied, FailStorage, FailSourceSwitchover, FailSourceUnreachable, FailConfig, FailOther}
-}
-
 // ClassifyFailure maps a task's last_error ("CODE: message") to its
 // TASK_FAILED subject: #362 STREAM_REGRESSION, #354 MySQL 1236, #338
 // permission denied, and the other permanent codes; unknown is OTHER.
@@ -109,10 +104,6 @@ func signalCleared(kind Kind) func(f *Facts, key Key) bool {
 }
 
 func desiresRun(t *TaskFacts) bool { return t != nil && t.Desired == desiredRun }
-
-func deliberatelyStopped(t *TaskFacts) bool {
-	return t != nil && t.Desired == desiredStop && t.State == stateStopped
-}
 
 // liveness is the task's clock when this node drives the task with desired
 // RUN; nil otherwise (stopped, FAILED, owned elsewhere, or no clock).

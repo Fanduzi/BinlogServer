@@ -356,14 +356,3 @@ func (e *Evaluator) openAndProbes(ctx context.Context, taskID string, open []hea
 		}
 	}
 }
-
-// signalTasks is every task id with a signal in the book.
-func (e *Evaluator) signalTasks() map[string]bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	out := map[string]bool{}
-	for id := range e.signals {
-		out[id] = true
-	}
-	return out
-}

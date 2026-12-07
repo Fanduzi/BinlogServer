@@ -19,12 +19,6 @@ type FileStamp struct {
 // count is the same WalkOps counter as Stat, Open and ReadDir.
 func NoteSegmentTouch() { noteWalk() }
 
-// SegmentTouches is WalkOps: stamps plus the filesystem calls of the walk.
-func SegmentTouches() int64 { return WalkOps() }
-
-// ResetSegmentTouches zeroes the walk counter.
-func ResetSegmentTouches() { ResetWalkOps() }
-
 // StampOf is the stamp of info. Each call counts as one segment visit.
 func StampOf(info os.FileInfo) FileStamp {
 	NoteSegmentTouch()

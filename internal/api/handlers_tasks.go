@@ -1240,10 +1240,6 @@ func parseTaskState(raw string) (tasks.State, error) {
 	}
 }
 
-func filterTasksByQuery(items []tasks.Task, query taskListQuery) []tasks.Task {
-	return tasks.FilterTasks(items, query.toFilter())
-}
-
 // sortTasksByID keeps API pages aligned with the metadata store's
 // ORDER BY CAST(id AS UNSIGNED), id convention: numeric ids ascending,
 // then non-numeric ids by string.
@@ -1581,15 +1577,6 @@ func sanitizeTask(task tasks.Task) tasks.Task {
 		task.PendingDumpCleanup = nil
 	}
 	return task
-}
-
-// sanitizeTaskList 对任务列表执行批量脱敏。
-func sanitizeTaskList(items []tasks.Task) []tasks.Task {
-	out := make([]tasks.Task, len(items))
-	for i := range items {
-		out[i] = sanitizeTask(items[i])
-	}
-	return out
 }
 
 // checkpointResponse is GET /checkpoint. updated_at is left out when no

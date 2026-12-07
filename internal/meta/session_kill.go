@@ -69,20 +69,6 @@ func (st *sessionState) kill() string {
 	return st.armed
 }
 
-func (st *sessionState) noteTimeout(got int) {
-	st.noteNamed("wait_timeout", got)
-}
-
-func (st *sessionState) noteNamed(name string, got int) {
-	if st == nil || st.expectSec <= 0 {
-		return
-	}
-	st.noteExact(name, got, st.expectSec)
-	if got == st.expectSec {
-		st.noteAllMatch()
-	}
-}
-
 func (st *sessionState) noteExact(name string, got, want int) {
 	if st == nil {
 		return
@@ -495,18 +481,6 @@ func (s *MySQLTaskStore) queryErr(ctx context.Context, q string) error {
 func accessDenied(err error) bool {
 	var me *mysqlDriver.MySQLError
 	return errors.As(err, &me) && (me.Number == 1227 || me.Number == 1142)
-}
-
-func (s *MySQLTaskStore) queryOK(ctx context.Context, q string) bool {
-	if s == nil || s.db == nil {
-		return false
-	}
-	rows, err := s.db.QueryContext(ctx, q)
-	if err != nil {
-		return false
-	}
-	_ = rows.Close()
-	return true
 }
 
 // HoldLeaseForUpdate locks one task_leases row through this pool and blocks.

@@ -19,6 +19,7 @@ tmp/e2e/data/
 /*.pen
 /.codex/
 /.playwright-mcp/
+/.scratch/
 frontend/test-results/
 test-results/
 /migrate

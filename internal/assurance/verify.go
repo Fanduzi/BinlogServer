@@ -1729,14 +1729,6 @@ func (b *budgetReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func hashReader(ctx context.Context, r io.Reader, budget *ByteBudget, n *int64) (string, error) {
-	h := sha256.New()
-	if _, err := io.Copy(h, &budgetReader{ctx: ctx, r: r, b: budget, n: n}); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
 // spanTracker is binlog.EventSpan computed from the bytes as they stream
 // past, so checking positions does not read the file a second time. size is
 // the file size EventSpan would stat.

@@ -90,12 +90,6 @@ func (s *Scheduler) StartTask(id string) error {
 	return err
 }
 
-// resumeHeldTask starts one run at the epoch this worker already holds.
-// It does not call Acquire, so a claim loop on an owned task does not bump epoch.
-func (s *Scheduler) resumeHeldTask(id string) error {
-	return s.startTask(id, taskStart{resetBudget: false, acquireLease: false})
-}
-
 // startTask 启动任务。resetBudget 仅操作员 Start 为真，计数器归零。
 // 认领续跑读 backup_tasks 上的计数，不归零。
 func (s *Scheduler) startTask(id string, opts taskStart) error {

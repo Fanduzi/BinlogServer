@@ -119,24 +119,3 @@ func (d *Decryptor) Encrypt(plaintext string) (string, error) {
 
 	return EncryptionPrefix + encoded, nil
 }
-
-// HasEncryptedValues 检查配置中是否有加密值。
-func HasEncryptedValues(v interface{}) bool {
-	switch val := v.(type) {
-	case string:
-		return strings.HasPrefix(val, EncryptionPrefix)
-	case map[string]interface{}:
-		for _, v := range val {
-			if HasEncryptedValues(v) {
-				return true
-			}
-		}
-	case []interface{}:
-		for _, v := range val {
-			if HasEncryptedValues(v) {
-				return true
-			}
-		}
-	}
-	return false
-}

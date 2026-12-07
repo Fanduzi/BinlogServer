@@ -33,24 +33,6 @@ func TestClusterOwnershipPR4(t *testing.T) {
 	}
 }
 
-func TestClusterOwnershipPR4UnrunCells(t *testing.T) {
-	t.Run("per-node-sigstop", func(t *testing.T) {
-		t.Skip("needs a live dump process to SIGSTOP and SIGCONT; this harness has no source server")
-	})
-	t.Run("self-recovery-directory-present", func(t *testing.T) {
-		t.Skip("needs the same stopped dump and a directory that stays in place; not runnable without a source server")
-	})
-	t.Run("failed-heartbeat-only", func(t *testing.T) {
-		t.Skip("needs a FAILED row whose only writer is heartbeat; not runnable without a source server")
-	})
-	t.Run("start-after-copy-directory", func(t *testing.T) {
-		t.Skip("needs a copied task directory and a source the new node can dump; not runnable here")
-	})
-	t.Run("stop-delete-after-kill-9", func(t *testing.T) {
-		t.Skip("needs kill -9 of a live holder; the expired-lease cell covers StopExpired without that process")
-	})
-}
-
 func openOwnershipScratch(t *testing.T, root string) *MySQLTaskStore {
 	t.Helper()
 	name := fmt.Sprintf("binlog_own_%d", time.Now().UnixNano())

@@ -939,3 +939,23 @@ func TestUploadCAFile(t *testing.T) {
 		t.Fatalf("error = %v", err)
 	}
 }
+
+func TestLoadConfig_RejectsInvalidModeAndClusterRole(t *testing.T) {
+	setRequiredAuthEnv(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+
+	if err := os.WriteFile(path, []byte("mode: clustr\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfig(path); err == nil || !strings.Contains(err.Error(), "mode must be standalone or cluster") {
+		t.Fatalf("expected invalid mode error, got %v", err)
+	}
+
+	if err := os.WriteFile(path, []byte("mode: cluster\ncluster:\n  role: workr\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfig(path); err == nil || !strings.Contains(err.Error(), "cluster.role must be one of") {
+		t.Fatalf("expected invalid cluster.role error, got %v", err)
+	}
+}

@@ -17,13 +17,13 @@ import (
 
 func TestSessionTimeoutMismatchIsDegraded(t *testing.T) {
 	st := &sessionState{expectSec: 5}
-	st.noteTimeout(28800)
+	st.noteExact("wait_timeout", 28800, 5)
 	store := &MySQLTaskStore{session: st}
 	ok, detail := store.SessionDegraded()
 	if !ok || !strings.Contains(detail, "28800") {
 		t.Fatalf("degraded %v %q", ok, detail)
 	}
-	st.noteTimeout(5)
+	st.noteAllMatch()
 	ok, detail = store.SessionDegraded()
 	if ok || detail != "" {
 		t.Fatalf("match stayed degraded %v %q", ok, detail)

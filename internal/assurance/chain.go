@@ -16,12 +16,6 @@ import (
 // when it stats, opens or stamps.
 func noteChainStep() { binlog.NoteSegmentTouch() }
 
-// ChainSteps is the number of segment visits since the last reset.
-func ChainSteps() int64 { return binlog.SegmentTouches() }
-
-// ResetChainSteps zeroes the visit counter.
-func ResetChainSteps() { binlog.ResetSegmentTouches() }
-
 // Checkpoint is the task's checkpoint (C in ADR 0009).
 type Checkpoint struct {
 	GTIDSet string

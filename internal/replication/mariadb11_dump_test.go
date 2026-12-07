@@ -23,6 +23,9 @@ import (
 // store row events, and write a segment whose end_log_pos values chain
 // (end - size == previous end). Issues 359 and the #362 QA regression.
 func TestMariaDBDumpMatrix(t *testing.T) {
+	if os.Getenv("BINLOG_TEST_MARIADB") != "1" {
+		t.Skip("set BINLOG_TEST_MARIADB=1 to run MariaDB Docker dump matrix")
+	}
 	if testing.Short() {
 		t.Skip("docker")
 	}
