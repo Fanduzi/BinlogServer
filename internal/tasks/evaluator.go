@@ -1413,7 +1413,11 @@ func (e *Evaluator) WaiveGTIDHole(ctx context.Context, taskID, subject, evidence
 	if !spec.Waivable || !spec.Managed {
 		return errors.New("GTID_HOLE is not waivable")
 	}
-	fence, ok := e.fenceFor(Task{ID: taskID})
+	task, err := e.s.GetTask(taskID)
+	if err != nil {
+		return err
+	}
+	fence, ok := e.fenceFor(task)
 	if !ok {
 		return errNotResponsible
 	}
@@ -1437,7 +1441,11 @@ func (e *Evaluator) UnwaiveGTIDHole(ctx context.Context, taskID, subject string)
 	if !ok {
 		return errors.New("health store does not support waivers")
 	}
-	fence, ok := e.fenceFor(Task{ID: taskID})
+	task, err := e.s.GetTask(taskID)
+	if err != nil {
+		return err
+	}
+	fence, ok := e.fenceFor(task)
 	if !ok {
 		return errNotResponsible
 	}

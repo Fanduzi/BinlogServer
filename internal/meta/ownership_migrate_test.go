@@ -153,10 +153,13 @@ func TestBackupTaskUpdatesShareGenerationBump(t *testing.T) {
 	if strings.Count(src, "row_generation = row_generation + 1") != 1 {
 		t.Fatal("bump literal must live only in rowGenerationBump")
 	}
-	for _, name := range []string{"savePendingDumpSQL", "upsertTaskSQL", "reconcileLegacyDesiredRunSQL", "commitYieldSQL"} {
+	for _, name := range []string{"savePendingDumpSQL", "reconcileLegacyDesiredRunSQL", "commitYieldSQL"} {
 		if !constUsesBump(src, name) {
 			t.Fatalf("%s must use rowGenerationBump", name)
 		}
+	}
+	if !constUsesToken(src, "upsertTaskSQL", "upsertRowGenerationBump") {
+		t.Fatal("upsertTaskSQL must guard row_generation via upsertRowGenerationBump")
 	}
 	if strings.Contains(string(gate), "OR ? = 0") {
 		t.Fatal("commitYieldSQL must not treat generation 0 as unread")
@@ -164,6 +167,10 @@ func TestBackupTaskUpdatesShareGenerationBump(t *testing.T) {
 }
 
 func constUsesBump(src, name string) bool {
+	return constUsesToken(src, name, "rowGenerationBump")
+}
+
+func constUsesToken(src, name, token string) bool {
 	marker := "const " + name
 	i := strings.Index(src, marker)
 	if i < 0 {
@@ -177,7 +184,7 @@ func constUsesBump(src, name string) bool {
 	if n := strings.Index(rest, "\nfunc "); n >= 0 && n < end {
 		end = n
 	}
-	return strings.Contains(rest[:end], "rowGenerationBump")
+	return strings.Contains(rest[:end], token)
 }
 
 func TestCheckLongTransactions(t *testing.T) {

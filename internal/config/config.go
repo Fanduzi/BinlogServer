@@ -254,6 +254,9 @@ func LoadConfig(path string) (Config, error) {
 // LoadConfigWithEncryption 按"默认值 < 配置文件 < 环境变量"顺序加载配置。
 // encryptionKey 用于解密以 enc:aes256: 为前缀的配置值。
 func LoadConfigWithEncryption(path string, encryptionKey string) (Config, error) {
+	if encryptionKey == "" {
+		encryptionKey = os.Getenv("BINLOG_SERVER_ENCRYPTION_KEY")
+	}
 	var decryptor *Decryptor
 	if encryptionKey != "" {
 		var err error
@@ -361,59 +364,50 @@ func LoadConfigWithEncryption(path string, encryptionKey string) (Config, error)
 
 	var loadErr error
 	cfg := Config{
-		ListenAddr: getString(v, decryptor, "listen_addr"),
-		DataDir:    getString(v, decryptor, "data_dir"),
-		MetaDSN:    getString(v, decryptor, "meta_dsn"),
-		Mode:       getString(v, decryptor, "mode"),
+		ListenAddr: getString(&loadErr, v, decryptor, "listen_addr"),
+		DataDir:    getString(&loadErr, v, decryptor, "data_dir"),
+		MetaDSN:    getString(&loadErr, v, decryptor, "meta_dsn"),
+		Mode:       getString(&loadErr, v, decryptor, "mode"),
 		Cluster: ClusterConfig{
-			Role:                   getString(v, decryptor, "cluster.role"),
-			WorkerID:               getString(v, decryptor, "cluster.worker_id"),
-			WorkerHealthListenAddr: getString(v, decryptor, "cluster.worker_health_listen_addr"),
+			Role:                   getString(&loadErr, v, decryptor, "cluster.role"),
+			WorkerID:               getString(&loadErr, v, decryptor, "cluster.worker_id"),
+			WorkerHealthListenAddr: getString(&loadErr, v, decryptor, "cluster.worker_health_listen_addr"),
 			LeaseTTLSec:            getInt(&loadErr, v, "cluster.lease_ttl_sec"),
 			LeaseRenewIntervalSec:  getInt(&loadErr, v, "cluster.lease_renew_interval_sec"),
 			LeaseGraceSec:          getInt(&loadErr, v, "cluster.lease_grace_sec"),
-			FailoverPolicy:         getString(v, decryptor, "cluster.failover_policy"),
-			SideKill:               getString(v, decryptor, "cluster.side_kill"),
-			Storage:                getString(v, decryptor, "cluster.storage"),
+			FailoverPolicy:         getString(&loadErr, v, decryptor, "cluster.failover_policy"),
+			SideKill:               getString(&loadErr, v, decryptor, "cluster.side_kill"),
+			Storage:                getString(&loadErr, v, decryptor, "cluster.storage"),
 		},
-		UploadEndpoint: getString(v, decryptor, "upload.endpoint", "upload_endpoint"),
-		UploadBucket:   getString(v, decryptor, "upload.bucket", "upload_bucket"),
-		UploadAccessKey: getString(v, decryptor,
-			"upload.access_key",
-			"upload_access_key",
-		),
-		UploadSecretKey: getString(v, decryptor,
-			"upload.secret_key",
-			"upload_secret_key",
-		),
-		UploadRegion:       getString(v, decryptor, "upload.region", "upload_region"),
-		UploadPrefix:       getString(v, decryptor, "upload.prefix", "upload_prefix"),
+		UploadEndpoint:     getString(&loadErr, v, decryptor, "upload.endpoint", "upload_endpoint"),
+		UploadBucket:       getString(&loadErr, v, decryptor, "upload.bucket", "upload_bucket"),
+		UploadAccessKey:    getString(&loadErr, v, decryptor, "upload.access_key", "upload_access_key"),
+		UploadSecretKey:    getString(&loadErr, v, decryptor, "upload.secret_key", "upload_secret_key"),
+		UploadRegion:       getString(&loadErr, v, decryptor, "upload.region", "upload_region"),
+		UploadPrefix:       getString(&loadErr, v, decryptor, "upload.prefix", "upload_prefix"),
 		UploadUseSSL:       getBool(&loadErr, v, "upload.use_ssl", "upload_use_ssl"),
-		UploadCAFile:       getString(v, nil, "upload.tls.ca_file"),
+		UploadCAFile:       getString(&loadErr, v, nil, "upload.tls.ca_file"),
 		UploadGraceSec:     getInt(&loadErr, v, "upload.grace_sec", "upload_grace_sec"),
 		UploadGraceTaskSec: healthTaskOverrides(&loadErr, "upload.grace_task_sec", v.GetStringMap("upload.grace_task_sec")),
 		Log: LogConfig{
-			Level:          getString(v, decryptor, "log.level", "log_level"),
-			Encoding:       getString(v, decryptor, "log.encoding", "log_encoding"),
-			File:           getString(v, decryptor, "log.file", "log_file"),
+			Level:          getString(&loadErr, v, decryptor, "log.level", "log_level"),
+			Encoding:       getString(&loadErr, v, decryptor, "log.encoding", "log_encoding"),
+			File:           getString(&loadErr, v, decryptor, "log.file", "log_file"),
 			MaxSizeMB:      getInt(&loadErr, v, "log.max_size_mb", "log_max_size_mb"),
 			MaxBackups:     getInt(&loadErr, v, "log.max_backups", "log_max_backups"),
 			MaxAgeDays:     getInt(&loadErr, v, "log.max_age_days", "log_max_age_days"),
 			Compress:       getBool(&loadErr, v, "log.compress", "log_compress"),
-			RotateInterval: getString(v, decryptor, "log.rotate_interval", "log_rotate_interval"),
+			RotateInterval: getString(&loadErr, v, decryptor, "log.rotate_interval", "log_rotate_interval"),
 		},
 		API: APIConfig{
 			Auth: APIAuthConfig{
-				Enabled:      getBool(&loadErr, v, "api.auth.enabled", "api_auth_enabled"),
-				Mode:         strings.ToLower(getString(v, decryptor, "api.auth.mode", "api_auth_mode")),
-				BearerToken:  getString(v, decryptor, "api.auth.bearer_token", "api_auth_bearer_token"),
-				APIKey:       getString(v, decryptor, "api.auth.api_key", "api_auth_api_key"),
-				APIKeyHeader: getString(v, decryptor, "api.auth.api_key_header", "api_auth_api_key_header"),
-				ProtectAPI:   getBool(&loadErr, v, "api.auth.protect_api", "api_auth_protect_api"),
-				ProtectMetrics: getBool(&loadErr, v,
-					"api.auth.protect_metrics",
-					"api_auth_protect_metrics",
-				),
+				Enabled:        getBool(&loadErr, v, "api.auth.enabled", "api_auth_enabled"),
+				Mode:           strings.ToLower(getString(&loadErr, v, decryptor, "api.auth.mode", "api_auth_mode")),
+				BearerToken:    getString(&loadErr, v, decryptor, "api.auth.bearer_token", "api_auth_bearer_token"),
+				APIKey:         getString(&loadErr, v, decryptor, "api.auth.api_key", "api_auth_api_key"),
+				APIKeyHeader:   getString(&loadErr, v, decryptor, "api.auth.api_key_header", "api_auth_api_key_header"),
+				ProtectAPI:     getBool(&loadErr, v, "api.auth.protect_api", "api_auth_protect_api"),
+				ProtectMetrics: getBool(&loadErr, v, "api.auth.protect_metrics", "api_auth_protect_metrics"),
 			},
 			RateLimit: RateLimitConfig{
 				Enabled:           getBool(&loadErr, v, "api.rate_limit.enabled", "api_rate_limit_enabled"),
@@ -477,11 +471,11 @@ func LoadConfigWithEncryption(path string, encryptionKey string) (Config, error)
 		},
 		Meta: MetaConfig{
 			TLS: mysqltls.Config{
-				Mode:       getString(v, nil, "meta.tls.mode"),
-				CA:         getString(v, nil, "meta.tls.ca"),
-				Cert:       getString(v, nil, "meta.tls.cert"),
-				Key:        getString(v, nil, "meta.tls.key"),
-				ServerName: getString(v, nil, "meta.tls.server_name"),
+				Mode:       getString(&loadErr, v, nil, "meta.tls.mode"),
+				CA:         getString(&loadErr, v, nil, "meta.tls.ca"),
+				Cert:       getString(&loadErr, v, nil, "meta.tls.cert"),
+				Key:        getString(&loadErr, v, nil, "meta.tls.key"),
+				ServerName: getString(&loadErr, v, nil, "meta.tls.server_name"),
 			},
 			Timeout: MetaTimeoutConfig{
 				ReadSec: getInt(&loadErr, v, "meta.timeout.read_sec", "meta_timeout_read_sec"),
@@ -516,8 +510,8 @@ func LoadConfigWithEncryption(path string, encryptionKey string) (Config, error)
 			ObjectListLimit:                getInt(&loadErr, v, "health.object_list_limit", "health_object_list_limit"),
 		},
 		Notify: NotifyConfig{
-			WebhookURL:   getString(v, decryptor, "notify.webhook_url"),
-			WebhookToken: getString(v, decryptor, "notify.webhook_token"),
+			WebhookURL:   getString(&loadErr, v, decryptor, "notify.webhook_url"),
+			WebhookToken: getString(&loadErr, v, decryptor, "notify.webhook_token"),
 			TimeoutSec:   getInt(&loadErr, v, "notify.timeout_sec", "notify_timeout_sec"),
 			Attempts:     getInt(&loadErr, v, "notify.attempts", "notify_attempts"),
 			BackoffMs:    getInt(&loadErr, v, "notify.backoff_ms", "notify_backoff_ms"),
@@ -530,21 +524,21 @@ func LoadConfigWithEncryption(path string, encryptionKey string) (Config, error)
 			PassDeadlineSec:    getInt(&loadErr, v, "verify.pass_deadline_sec", "verify_pass_deadline_sec"),
 			PassMaxBytes:       int64(getInt(&loadErr, v, "verify.pass_max_bytes", "verify_pass_max_bytes")),
 			ObjectRecentSec:    getInt(&loadErr, v, "verify.object_recent_sec", "verify_object_recent_sec"),
-			DrillDSN:           getString(v, decryptor, "verify.drill_dsn", "verify_drill_dsn"),
+			DrillDSN:           getString(&loadErr, v, decryptor, "verify.drill_dsn", "verify_drill_dsn"),
 			DrillEverySec:      getInt(&loadErr, v, "verify.drill_every_sec", "verify_drill_every_sec"),
-			DrillCheckSQL:      getString(v, decryptor, "verify.drill_check_sql", "verify_drill_check_sql"),
+			DrillCheckSQL:      getString(&loadErr, v, decryptor, "verify.drill_check_sql", "verify_drill_check_sql"),
 		},
 		Standalone: StandaloneConfig{
-			TaskRecords:         strings.ToLower(strings.TrimSpace(v.GetString("standalone.task_records"))),
-			TaskKeyFile:         strings.TrimSpace(v.GetString("standalone.task_key_file")),
-			TaskKeyPreviousFile: strings.TrimSpace(v.GetString("standalone.task_key_previous_file")),
+			TaskRecords:         strings.ToLower(getString(&loadErr, v, nil, "standalone.task_records")),
+			TaskKeyFile:         getString(&loadErr, v, nil, "standalone.task_key_file"),
+			TaskKeyPreviousFile: getString(&loadErr, v, nil, "standalone.task_key_previous_file"),
 		},
 		Tracing: TracingConfig{
 			Enabled:     getBool(&loadErr, v, "tracing.enabled", "tracing_enabled"),
-			Exporter:    strings.ToLower(getString(v, decryptor, "tracing.exporter", "tracing_exporter")),
-			Endpoint:    getString(v, decryptor, "tracing.endpoint", "tracing_endpoint"),
+			Exporter:    strings.ToLower(getString(&loadErr, v, decryptor, "tracing.exporter", "tracing_exporter")),
+			Endpoint:    getString(&loadErr, v, decryptor, "tracing.endpoint", "tracing_endpoint"),
 			SampleRatio: getFloat64(&loadErr, v, "tracing.sample_ratio", "tracing_sample_ratio"),
-			ServiceName: getString(v, decryptor, "tracing.service_name", "tracing_service_name"),
+			ServiceName: getString(&loadErr, v, decryptor, "tracing.service_name", "tracing_service_name"),
 		},
 		EncryptionKey: encryptionKey,
 	}
@@ -590,16 +584,20 @@ func LoadConfigWithEncryption(path string, encryptionKey string) (Config, error)
 }
 
 // getString 返回首个非空配置值（按 keys 顺序）。
-// 支持 enc:aes256: 前缀的解密。
-func getString(v *viper.Viper, decryptor *Decryptor, keys ...string) string {
+// 遇到 enc:aes256: 前缀时必须成功解密；缺失密钥或解密失败将记入 errp（绝不静默放行密文或空值）。
+func getString(errp *error, v *viper.Viper, decryptor *Decryptor, keys ...string) string {
 	for _, key := range keys {
 		if val := strings.TrimSpace(v.GetString(key)); val != "" {
 			val = expandEnvPlaceholders(val)
-			if decryptor != nil {
+			if strings.HasPrefix(val, EncryptionPrefix) {
+				if decryptor == nil {
+					noteLoadErr(errp, fmt.Errorf("config key %q is encrypted: %w", key, ErrEncryptionKeyRequired))
+					return ""
+				}
 				decrypted, err := decryptor.DecryptIfEncrypted(val)
 				if err != nil {
-					log.Printf("config warning: failed to decrypt key %q: %v", key, err)
-					continue
+					noteLoadErr(errp, fmt.Errorf("config key %q decrypt failed: %w", key, err))
+					return ""
 				}
 				val = decrypted
 			}
@@ -863,7 +861,7 @@ func warnSensitivePlaintextInConfig(v *viper.Viper) {
 		if raw == "" {
 			continue
 		}
-		if envPlaceholderPattern.MatchString(raw) {
+		if envPlaceholderPattern.MatchString(raw) || strings.HasPrefix(raw, EncryptionPrefix) {
 			continue
 		}
 		log.Printf("config warning: key %q appears to contain plaintext sensitive value; prefer ${ENV_VAR} or environment injection", key)

@@ -224,10 +224,13 @@ func (s *Store) Load() ([]byte, LoadInfo, error) {
 	if s.key == nil {
 		return nil, LoadInfo{KeyID: env.KeyID}, ErrKeyMissing
 	}
+	if env.KeyID == "" {
+		return nil, LoadInfo{}, fmt.Errorf("%w: %s missing key_id", ErrCorrupt, s.Path())
+	}
 	key, previous := s.key, false
-	switch env.KeyID {
-	case s.key.id:
-	case s.prev.ID():
+	switch {
+	case env.KeyID == s.key.id:
+	case s.prev != nil && env.KeyID == s.prev.id:
 		key, previous = s.prev, true
 	default:
 		return nil, LoadInfo{KeyID: env.KeyID}, fmt.Errorf("%w: file key id %s, configured key id %s", ErrWrongKey, env.KeyID, s.key.id)

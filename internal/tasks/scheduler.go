@@ -591,7 +591,10 @@ func (s *Scheduler) persistTaskLocked(task Task) error {
 			return err
 		}
 		s.notePersistedLocked(task.ID)
-		latest := s.persisted[task.ID]
+		latest, ok := s.persisted[task.ID]
+		if !ok {
+			return nil
+		}
 		if latest.gen == gen {
 			latest.published = gen
 			latest.task.RowGeneration = snapshot.RowGeneration

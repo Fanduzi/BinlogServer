@@ -189,7 +189,7 @@ ON DUPLICATE KEY UPDATE
   retry_attempt = IF(spec_revision > VALUES(spec_revision), retry_attempt, VALUES(retry_attempt)),
   consecutive_source_failures = IF(spec_revision > VALUES(spec_revision), consecutive_source_failures, VALUES(consecutive_source_failures)),
   pending_delete = IF(spec_revision > VALUES(spec_revision), pending_delete, VALUES(pending_delete)),
-  ` + rowGenerationBump + `,
+  ` + upsertRowGenerationBump + `,
   spec_revision = IF(spec_revision > VALUES(spec_revision), spec_revision, VALUES(spec_revision));
 `
 

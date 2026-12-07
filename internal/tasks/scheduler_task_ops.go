@@ -105,7 +105,6 @@ func (s *Scheduler) createTask(name, clusterKey string, source *SourceConfig, st
 		UpdatedAt:  now,
 	}
 	if err := s.commitTransitionLocked(task, StateCreated, transitionRecord{Action: "create", Type: "TASK_CREATED", Message: "task created"}); err != nil {
-		s.seq--
 		return Task{}, err
 	}
 	return s.tasks[id], nil

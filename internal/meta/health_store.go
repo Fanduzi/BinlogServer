@@ -350,57 +350,61 @@ LIMIT 1`, thread).Scan(&id)
 	return ""
 }
 
-// armLockWatch polls for a lock wait while a lock statement runs. The
-// returned function stops the poll and reports whether a wait was visible.
+// armLockWatch polls for a lock wait while a lock statement runs. Waiting for
+// the first tick avoids issuing extra performance_schema/information_schema
+// queries on fast uncontended writes; stop cancels and joins the goroutine.
 func (s *MySQLTaskStore) armLockWatch(thread int64, mark *stmtMark) func() bool {
 	var seen atomic.Bool
-	done := make(chan struct{})
+	watchCtx, cancel := context.WithCancel(context.Background())
+	exited := make(chan struct{})
 	go func() {
-		t := time.NewTicker(100 * time.Millisecond)
+		defer close(exited)
+		t := time.NewTicker(200 * time.Millisecond)
 		defer t.Stop()
 		for {
-			if s.sawLockWait(thread) {
+			select {
+			case <-watchCtx.Done():
+				return
+			case <-t.C:
+			}
+			if s.sawLockWaitCtx(watchCtx, thread) {
 				seen.Store(true)
 				if mark != nil {
 					mark.confirmed.Store(true)
 				}
 				return
 			}
-			select {
-			case <-done:
-				return
-			case <-t.C:
-			}
 		}
 	}()
 	return func() bool {
-		select {
-		case <-done:
-		default:
-			close(done)
-		}
+		cancel()
+		<-exited
 		return seen.Load()
 	}
 }
 
 func (s *MySQLTaskStore) sawLockWait(thread int64) bool {
+	return s.sawLockWaitCtx(context.Background(), thread)
+}
+
+func (s *MySQLTaskStore) sawLockWaitCtx(parent context.Context, thread int64) bool {
 	if s == nil || thread <= 0 {
 		return false
 	}
 	if s.lockWaitSeen != nil {
 		return s.lockWaitSeen(thread)
 	}
-	return s.connectionWaiting(thread)
+	return s.connectionWaiting(parent, thread)
 }
 
 // connectionWaiting is true when this server thread is in a lock wait.
 // performance_schema.data_lock_waits is preferred; information_schema.innodb_trx
 // covers servers without that view, including MariaDB.
-func (s *MySQLTaskStore) connectionWaiting(thread int64) bool {
+func (s *MySQLTaskStore) connectionWaiting(parent context.Context, thread int64) bool {
 	if s == nil || s.db == nil || thread <= 0 {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	ctx, cancel := context.WithTimeout(parent, 200*time.Millisecond)
 	defer cancel()
 	var n int
 	err := s.db.QueryRowContext(ctx, `

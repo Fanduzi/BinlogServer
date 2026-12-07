@@ -71,6 +71,9 @@ func (s *MySQLTaskStore) CommitYield(ctx context.Context, row tasks.YieldCommit)
 	if err != nil {
 		return 0, err
 	}
+	if epoch != row.ExpectEpoch {
+		return 0, nil
+	}
 	var failedAt any
 	if !row.FailedAt.IsZero() {
 		failedAt = row.FailedAt.UTC()
@@ -147,6 +150,10 @@ func (s *MySQLTaskStore) DeleteTaskRefusals(ctx context.Context, taskID string) 
 // Every store UPDATE that changes a task row includes it. CommitYield also
 // requires the previous generation, so a stale owner misses the predicate.
 const rowGenerationBump = "row_generation = row_generation + 1"
+
+// upsertRowGenerationBump guards the generation increment in upsertTaskSQL so
+// a rejected stale-spec_revision upsert does not advance row_generation.
+const upsertRowGenerationBump = "row_generation = IF(spec_revision > VALUES(spec_revision), row_generation, row_generation + 1)"
 
 // reconcileLegacyDesiredRunSQL rewrites desired_run for rows no step-4 writer
 // has touched. spec_revision stays 0. FAILED is RUN: a historical FAILED row

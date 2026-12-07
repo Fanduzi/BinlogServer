@@ -336,8 +336,13 @@ func (s *Scheduler) commitYieldLocked(id string, kind ownership.Kind, res owners
 	cancel()
 	s.mu.Lock()
 	if err != nil {
+		state := State(row.State)
+		if cur, ok := s.tasks[id]; ok {
+			state = cur.State
+		}
+		s.notePersistFailureLocked(id, state, err)
 		log.Printf("yield commit failed task=%s err=%v", id, err)
-		return true
+		return false
 	}
 	return n > 0
 }

@@ -206,3 +206,15 @@ func TestResolveMigrateDSN(t *testing.T) {
 		t.Fatalf("missing dsn error = %v", err)
 	}
 }
+
+func TestDownTargetVersionClampsUnderflow(t *testing.T) {
+	if got := downTargetVersion(11, 12); got != 0 {
+		t.Fatalf("downTargetVersion(11, 12) = %d, want 0 (no uint underflow)", got)
+	}
+	if got := downTargetVersion(11, 1); got != 10 {
+		t.Fatalf("downTargetVersion(11, 1) = %d, want 10", got)
+	}
+	if got := downTargetVersion(0, 1); got != 0 {
+		t.Fatalf("downTargetVersion(0, 1) = %d, want 0", got)
+	}
+}

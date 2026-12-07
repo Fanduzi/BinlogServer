@@ -46,6 +46,19 @@ func TestUnreachableBudgetIsTerminal(t *testing.T) {
 	}
 }
 
+func TestStorageInconsistentFailedPassesInvariantCheck(t *testing.T) {
+	s := boot(t, "n1", t0, nil)
+	e := Held(s, EventTerminalError, "n1")
+	e.Cause = CauseStorageInconsistent
+	s = applied(t, s, e, t0)
+	if s.Phase != PhaseFailed || s.FailedReason != ReasonStorageInconsistent {
+		t.Fatalf("phase=%s reason=%s", s.Phase, s.FailedReason)
+	}
+	if v := Check(s, t0); len(v) > 0 {
+		t.Fatalf("STORAGE_INCONSISTENT failed Check: %+v", v)
+	}
+}
+
 func TestStepDoesNotMutateInput(t *testing.T) {
 	s := New()
 	s.Nodes = []Node{peer("n1", true, t0)}

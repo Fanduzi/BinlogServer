@@ -298,3 +298,19 @@ func TestLoadKey_FileModeAndEnvPrecedence(t *testing.T) {
 		t.Fatalf("empty file: %v", err)
 	}
 }
+
+func TestLoadEmptyKeyIDWithoutPreviousKeyReturnsCorruptNotPanic(t *testing.T) {
+	dir := t.TempDir()
+	k, err := ParseKey(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{3}, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := Open(dir, k, nil)
+	malformed := `{"format":"binlog-server.tasks","version":1,"key_id":"","nonce":"AAAAAAAAAAAAAAAA","ciphertext":"AAAA"}`
+	if err := os.WriteFile(st.Path(), []byte(malformed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.Load(); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("expected ErrCorrupt for empty key_id when prev is nil, got %v", err)
+	}
+}

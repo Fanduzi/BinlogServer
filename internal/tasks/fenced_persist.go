@@ -80,18 +80,43 @@ func (s *Scheduler) persistTaskFencedLocked(task Task, owner string, epoch int64
 		s.writeEventBatch(batch)
 		ctx, cancel := s.withWriteTimeout(context.Background())
 		err := fs.UpsertTaskFenced(ctx, snapshot, fenceOwner, fenceEpoch)
+		var rowGen int64
+		rowGenOK := false
+		if err == nil {
+			if reader, ok := s.store.(rowGenerationReader); ok {
+				if g, gerr := reader.TaskRowGeneration(ctx, snapshot.ID); gerr == nil {
+					rowGen = g
+					rowGenOK = true
+				}
+			}
+		}
 		cancel()
 		s.mu.Lock()
+		if rowGenOK {
+			snapshot.RowGeneration = rowGen
+			snapshot.RowGenerationKnown = true
+		}
 		if err != nil {
 			s.notePersistFailureLocked(task.ID, snapshot.State, err)
 			return err
 		}
 		s.notePersistedLocked(task.ID)
-		latest := s.persisted[task.ID]
+		latest, ok := s.persisted[task.ID]
+		if !ok {
+			return nil
+		}
 		if latest.gen == gen {
 			latest.published = gen
+			latest.task.RowGeneration = snapshot.RowGeneration
+			latest.task.RowGenerationKnown = snapshot.RowGenerationKnown
 			s.persisted[task.ID] = latest
 			s.restorePublishedTaskLocked(snapshot)
+			if rowGenOK {
+				s.noteRowGenerationLocked(snapshot.ID, rowGen)
+			}
+			return nil
+		}
+		if latest.task.Epoch > 0 && latest.task.Epoch != fenceEpoch {
 			return nil
 		}
 		gen = latest.gen

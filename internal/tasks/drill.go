@@ -87,6 +87,9 @@ type drillOps struct {
 	// run executes name args in dir with env appended to the process env and
 	// returns an error that includes trimmed combined output.
 	run func(ctx context.Context, dir string, env []string, name string, args ...string) error
+	// runPipe pipes left command stdout directly into right command stdin and
+	// requires both commands to exit 0 (never relying on POSIX sh pipefail).
+	runPipe func(ctx context.Context, dir string, leftEnv []string, leftName string, leftArgs []string, rightEnv []string, rightName string, rightArgs []string) error
 	// openDSN dials the drill instance. The drill DSN is the only address it
 	// ever sees (design decision 8).
 	openDSN func(dsn string) (drillDB, error)
@@ -113,6 +116,7 @@ var drillExec = drillOps{
 		}
 		return fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
 	},
+	runPipe: execDrillPipe,
 	openDSN: func(dsn string) (drillDB, error) {
 		db, err := sql.Open("mysql", dsn)
 		if err != nil {
@@ -313,7 +317,21 @@ func (v *Verifier) drillReplay(ctx context.Context, task Task, dc *driver.Config
 	if _, err := drillExec.lookPath(mysqlBin); err != nil {
 		return fmt.Errorf("client %s not on PATH: %w", mysqlBin, err)
 	}
-	apply := FormatPITRCommand(client, paths, nil, point.UTC().Truncate(time.Second).Add(time.Second))
+	stopAt := point.UTC().Truncate(time.Second).Add(time.Second)
+	if drillExec.runPipe != nil {
+		clientArgs := make([]string, 0, len(paths)+4)
+		if client == "mariadb-binlog" {
+			clientArgs = append(clientArgs, "--skip-gtid-strict-mode")
+		}
+		clientArgs = append(clientArgs, "--verify-binlog-checksum", "--stop-datetime="+stopAt.Format("2006-01-02 15:04:05"))
+		clientArgs = append(clientArgs, paths...)
+		mysqlArgs := []string{"--protocol=tcp", "-h" + host, "-P" + strconv.Itoa(port), "-u" + dc.User}
+		if err := drillExec.runPipe(ctx, dir, []string{"TZ=UTC"}, client, clientArgs, []string{"MYSQL_PWD=" + dc.Passwd}, mysqlBin, mysqlArgs); err != nil {
+			return fmt.Errorf("replay at %s: %w", point.UTC().Format(time.RFC3339), err)
+		}
+		return nil
+	}
+	apply := FormatPITRCommand(client, paths, nil, stopAt)
 	if apply == "" {
 		return fmt.Errorf("empty apply command at %s", point.UTC().Format(time.RFC3339))
 	}
@@ -323,6 +341,47 @@ func (v *Verifier) drillReplay(ctx context.Context, task Task, dc *driver.Config
 		return fmt.Errorf("replay at %s: %w", point.UTC().Format(time.RFC3339), err)
 	}
 	return nil
+}
+
+func execDrillPipe(ctx context.Context, dir string, leftEnv []string, leftName string, leftArgs []string, rightEnv []string, rightName string, rightArgs []string) error {
+	left := exec.CommandContext(ctx, leftName, leftArgs...)
+	left.Dir = dir
+	left.Env = append(os.Environ(), leftEnv...)
+	right := exec.CommandContext(ctx, rightName, rightArgs...)
+	right.Dir = dir
+	right.Env = append(os.Environ(), rightEnv...)
+	pipeOut, err := left.StdoutPipe()
+	if err != nil {
+		return fmt.Errorf("%s stdout pipe: %w", leftName, err)
+	}
+	right.Stdin = pipeOut
+	var leftErrBuf, rightOutBuf strings.Builder
+	left.Stderr = &leftErrBuf
+	right.Stdout = &rightOutBuf
+	right.Stderr = &rightOutBuf
+	if err := right.Start(); err != nil {
+		return fmt.Errorf("%s start: %w", rightName, err)
+	}
+	if err := left.Start(); err != nil {
+		return errors.Join(fmt.Errorf("%s start: %w", leftName, err), pipeOut.Close(), right.Wait())
+	}
+	leftErr := left.Wait()
+	rightErr := right.Wait()
+	if leftErr != nil {
+		return fmt.Errorf("%s: %w: %s", leftName, leftErr, clipTail(leftErrBuf.String(), 400))
+	}
+	if rightErr != nil {
+		return fmt.Errorf("%s: %w: %s", rightName, rightErr, clipTail(rightOutBuf.String(), 400))
+	}
+	return nil
+}
+
+func clipTail(s string, max int) string {
+	s = strings.TrimSpace(s)
+	if len(s) > max {
+		return s[len(s)-max:]
+	}
+	return s
 }
 
 // drillCheck dials the drill instance and requires its executed GTID set to

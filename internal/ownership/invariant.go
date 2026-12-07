@@ -145,12 +145,12 @@ func Check(s State, now time.Time) []Violation {
 	}
 	if s.Phase == PhaseFailed {
 		switch s.FailedReason {
-		case ReasonSourceAuth, ReasonLogBinOff, ReasonSourceSwitchover, ReasonSourceUnreachable, ReasonChainOwnerGone, ReasonLegacyUnknown:
+		case ReasonSourceAuth, ReasonLogBinOff, ReasonSourceSwitchover, ReasonSourceUnreachable, ReasonStorageInconsistent, ReasonChainOwnerGone, ReasonLegacyUnknown:
 		default:
 			v = add(v, "2", "FAILED reason "+s.FailedReason+" is outside the allowlist")
 		}
 		switch s.FailedReason {
-		case ReasonSourceAuth, ReasonLogBinOff, ReasonSourceSwitchover, ReasonSourceUnreachable, ReasonLegacyUnknown:
+		case ReasonSourceAuth, ReasonLogBinOff, ReasonSourceSwitchover, ReasonSourceUnreachable, ReasonStorageInconsistent, ReasonLegacyUnknown:
 			// spec_revision > failed_spec_revision is the claim-pull shape and
 			// still FAILED. Zero, or a revision above the row, means the
 			// terminal write was dropped.

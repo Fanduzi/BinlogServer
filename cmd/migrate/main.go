@@ -144,7 +144,7 @@ func newDownCommand(opts *migrateOptions) *cobra.Command {
 				return errors.New("--steps must be > 0")
 			}
 			version, _, verr := m.Version()
-			if err := liveRegistrationGate(opts, version, verr, version-uint(steps)); err != nil {
+			if err := liveRegistrationGate(opts, version, verr, downTargetVersion(version, steps)); err != nil {
 				return err
 			}
 			if err := m.Steps(-steps); err != nil {
@@ -221,6 +221,13 @@ func newForceCommand(opts *migrateOptions) *cobra.Command {
 	}
 }
 
+func downTargetVersion(current uint, steps int) uint {
+	if steps <= 0 || uint(steps) >= current {
+		return 0
+	}
+	return current - uint(steps)
+}
+
 func newGotoCommand(opts *migrateOptions) *cobra.Command {
 	return &cobra.Command{
 		Use:   "goto <version>",
@@ -240,6 +247,11 @@ func newGotoCommand(opts *migrateOptions) *cobra.Command {
 			}
 			defer closeMigrator(m)
 			current, _, verr := m.Version()
+			if (verr == nil && uint(version) < current) || version == 0 {
+				if err := guardDestructive(opts); err != nil {
+					return err
+				}
+			}
 			if err := warnLongTransactions(opts, current, verr, uint(version)); err != nil {
 				return err
 			}
