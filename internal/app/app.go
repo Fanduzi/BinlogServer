@@ -1485,6 +1485,7 @@ func startHealthEvaluator(ctx context.Context, cfg config.Config, scheduler *tas
 	// The source liveness clock keeps running while the task is out of
 	// RUNNING: a silent source is probed (P2-4, design §18).
 	spawn(func() { scheduler.RunSourceLiveness(ctx) })
+	startControlPlaneSourceGTIDProbe(ctx, ecfg.ControlPlaneOnly, scheduler, spawn)
 	rehasher := tasks.NewRehasher(e, cfg.Health.RehashBytesPerSec)
 	spawn(func() { rehasher.Run(ctx) })
 	log.Printf("health evaluator on (sweep %s, rehash %d B/s, node %s, control-plane only %v)", ecfg.Sweep, cfg.Health.RehashBytesPerSec, ecfg.NodeID, ecfg.ControlPlaneOnly)

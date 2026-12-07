@@ -112,7 +112,13 @@ func (c connStatusSQL) queryRow(stmt string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []string{file, strconv.FormatUint(pos, 10)}, nil
+	row := []string{file, strconv.FormatUint(pos, 10)}
+	if result.ColumnNumber() >= 5 {
+		if gtid, gerr := result.GetString(0, 4); gerr == nil {
+			row = append(row, strings.TrimSpace(gtid))
+		}
+	}
+	return row, nil
 }
 
 // binaryLogStatusCache remembers which statement worked for a host:port so
@@ -192,7 +198,11 @@ func readBinaryLogStatus(q statusSQL, stmt string) (MasterStatus, error) {
 	if err != nil {
 		return MasterStatus{}, err
 	}
-	return MasterStatus{File: cols[0], Pos: uint32(pos)}, nil
+	status := MasterStatus{File: cols[0], Pos: uint32(pos)}
+	if len(cols) >= 3 {
+		status.ExecutedGTIDSet = strings.TrimSpace(cols[2])
+	}
+	return status, nil
 }
 
 // sourceBinlogStatus is the process-wide statement cache used by FetchMasterStatus.

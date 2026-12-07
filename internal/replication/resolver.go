@@ -16,6 +16,8 @@ type MasterStatus struct {
 	// File/Pos 是当前 binlog 文件和位点。
 	File string
 	Pos  uint32
+	// ExecutedGTIDSet 是 SHOW MASTER/BINARY LOG STATUS 第 5 列的 Executed_Gtid_Set（MariaDB 为空）。
+	ExecutedGTIDSet string
 }
 
 // MasterStatusFetcher 定义读取主库位点的能力。

@@ -454,6 +454,7 @@ type ReplicationProgress struct {
 	LastEventAt   time.Time `json:"last_event_at"`
 	LastEventFile string    `json:"last_event_file"`
 	LastEventPos  uint32    `json:"last_event_pos"`
+	SourceGTIDSet string    `json:"source_gtid_set,omitempty"`
 	UpdatedAt     time.Time `json:"updated_at"`
 	// AtTip is true when the dump is at the source's current file/pos.
 	// Delay/status must not treat last-event header age as lag in that case.

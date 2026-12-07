@@ -52,6 +52,9 @@ func (s *Scheduler) GetReplicationProgress(taskID string) (ReplicationProgress, 
 
 	if !ok {
 		if store != nil {
+			if hasProgress {
+				return progress, true, nil
+			}
 			return ReplicationProgress{}, false, ErrTaskNotFound
 		}
 		_, found, err := lookupDiskBackupTask(dataDir, taskID)

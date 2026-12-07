@@ -234,6 +234,8 @@ func (l *runLoop) reopenAfterSwitch() error {
 // own goroutine hands events to handleEvent and this only waits for an
 // error or cancellation.
 func (l *runLoop) pump(handle bool) error {
+	stopProbe := l.startSourceGTIDProbe()
+	defer stopProbe()
 	for {
 		event, err := l.readEvent()
 		if errors.Is(err, errSwitchRestart) {

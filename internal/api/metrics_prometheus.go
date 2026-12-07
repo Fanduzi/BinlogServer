@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"binlog_server/internal/binlog"
 	"binlog_server/internal/tasks"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -41,6 +42,7 @@ type apiMetricsCollector struct {
 
 	taskStateCountDesc      *prometheus.Desc
 	replicationLagSeconds   *prometheus.Desc
+	replicationBacklogTxns  *prometheus.Desc
 	checkpointAgeSeconds    *prometheus.Desc
 	workerOnlineDesc        *prometheus.Desc
 	uploadFailuresTotalDesc *prometheus.Desc
@@ -73,6 +75,12 @@ func newAPIMetricsCollector(taskSvc taskService, observation []tasks.Task) *apiM
 		replicationLagSeconds: prometheus.NewDesc(
 			"binlog_server_replication_lag_seconds",
 			"Replication lag seconds by task.",
+			[]string{"task_id"},
+			nil,
+		),
+		replicationBacklogTxns: prometheus.NewDesc(
+			"binlog_server_replication_backlog_transactions",
+			"Replication backlog in transactions (source GTID max seqno minus persisted checkpoint max seqno) by task.",
 			[]string{"task_id"},
 			nil,
 		),
@@ -142,6 +150,7 @@ func newAPIMetricsCollector(taskSvc taskService, observation []tasks.Task) *apiM
 func (c *apiMetricsCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.taskStateCountDesc
 	ch <- c.replicationLagSeconds
+	ch <- c.replicationBacklogTxns
 	ch <- c.checkpointAgeSeconds
 	ch <- c.workerOnlineDesc
 	ch <- c.uploadFailuresTotalDesc
@@ -205,10 +214,15 @@ func (c *apiMetricsCollector) Collect(ch chan<- prometheus.Metric) {
 	}
 
 	ch <- prometheus.MustNewConstMetric(c.sourceUpDesc, prometheus.GaugeValue, 1, "", "")
+	progressByTask := make(map[string]tasks.ReplicationProgress, len(items))
 	replicationLagEmitted := false
 	for _, task := range items {
 		progress, ok, err := c.tasks.GetReplicationProgress(task.ID)
-		if !c.sourceRead(ch, task.ID, "progress", err) || !ok || progress.LastEventAt.IsZero() {
+		if !c.sourceRead(ch, task.ID, "progress", err) || !ok {
+			continue
+		}
+		progressByTask[task.ID] = progress
+		if progress.LastEventAt.IsZero() {
 			continue
 		}
 		lag := now.Sub(progress.LastEventAt).Seconds()
@@ -222,10 +236,15 @@ func (c *apiMetricsCollector) Collect(ch chan<- prometheus.Metric) {
 		ch <- prometheus.MustNewConstMetric(c.replicationLagSeconds, prometheus.GaugeValue, 0, "")
 	}
 
+	checkpointByTask := make(map[string]binlog.Checkpoint, len(items))
 	checkpointAgeEmitted := false
 	for _, task := range items {
 		checkpoint, ok, err := c.tasks.GetCheckpoint(context.Background(), task.ID)
-		if !c.sourceRead(ch, task.ID, "checkpoint", err) || !ok || checkpoint.UpdatedAt.IsZero() {
+		if !c.sourceRead(ch, task.ID, "checkpoint", err) || !ok {
+			continue
+		}
+		checkpointByTask[task.ID] = checkpoint
+		if checkpoint.UpdatedAt.IsZero() {
 			continue
 		}
 		age := now.Sub(checkpoint.UpdatedAt).Seconds()
@@ -238,6 +257,7 @@ func (c *apiMetricsCollector) Collect(ch chan<- prometheus.Metric) {
 	if !checkpointAgeEmitted {
 		ch <- prometheus.MustNewConstMetric(c.checkpointAgeSeconds, prometheus.GaugeValue, 0, "")
 	}
+	c.collectReplicationBacklog(ch, items, progressByTask, checkpointByTask)
 
 	heartbeats, err := c.tasks.ListWorkerHeartbeats(200)
 	if c.sourceRead(ch, tasks.ClusterFindingTask, "worker_heartbeats", err) {
@@ -286,6 +306,31 @@ func (c *apiMetricsCollector) Collect(ch chan<- prometheus.Metric) {
 	}
 	c.collectRecovery(ch, items, now)
 	c.collectSourceSwitchovers(ch, items)
+}
+
+func (c *apiMetricsCollector) collectReplicationBacklog(
+	ch chan<- prometheus.Metric,
+	items []tasks.Task,
+	progressByTask map[string]tasks.ReplicationProgress,
+	checkpointByTask map[string]binlog.Checkpoint,
+) {
+	emitted := false
+	for _, task := range items {
+		progress, hasProgress := progressByTask[task.ID]
+		checkpoint, hasCheckpoint := checkpointByTask[task.ID]
+		if !hasProgress || !hasCheckpoint {
+			continue
+		}
+		backlog, ok := tasks.GTIDBacklogTransactions(progress.SourceGTIDSet, checkpoint.GTIDSet)
+		if !ok {
+			continue
+		}
+		ch <- prometheus.MustNewConstMetric(c.replicationBacklogTxns, prometheus.GaugeValue, float64(backlog), task.ID)
+		emitted = true
+	}
+	if !emitted {
+		ch <- prometheus.MustNewConstMetric(c.replicationBacklogTxns, prometheus.GaugeValue, 0, "")
+	}
 }
 
 func (c *apiMetricsCollector) collectRecovery(ch chan<- prometheus.Metric, items []tasks.Task, now time.Time) {

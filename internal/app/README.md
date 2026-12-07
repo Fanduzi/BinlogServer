@@ -7,6 +7,7 @@
 - `app.go` / `standaloneTaskRecords`（ADR 0010）: 没有 `meta_dsn` 且 `standalone.task_records=on`（默认）时装配 `{data_dir}/.tasks.enc`，密钥取 `BINLOG_SERVER_TASK_KEY` 或 `standalone.task_key_file`（上一把密钥用于轮换）；Restore 和认领之后调用 `ResumeRecordedTasks`。off 或设了 `meta_dsn` 而文件存在时只记日志。
 - `datadir_lock_unix.go` / `datadir_lock_other.go`: standalone 启动时对 `{data_dir}/.tasks.lock` 取 flock（写入 pid），取不到报错退出；非 unix 为空操作。
 - `meta_open_retry.go`: `openMetaStoreForRun`——启动期打开 meta 池的瞬时错误退避重试（90s 调度预算，步长 1s 递增封顶 5s），到期不再发起新尝试；ctx 取消打断退避，已在途的打开不受 ctx 直接中断，返回后若已取消则关闭新池；`metaStoreRunOptions` 把打开的池同时接进调度器与 runner，集群模式下挂租约运行时。
+- `source_gtid_probe.go`: `startControlPlaneSourceGTIDProbe`——在集群 `control-plane` 角色下启动后台源 GTID 周期探测（复用 `replication.NewSourceGTIDFetcher`），使不运行本地 runner 的控制面 `/metrics` 也能输出 `binlog_server_replication_backlog_transactions`。
 - `task_records_test.go`: 同一 data_dir 第二个 standalone 进程启动失败、密钥环境变量加载后被 unset；standalone 进程重启后任务自动恢复；`standalone.task_records=off` 时重启不恢复任何任务。
 - `health_evaluator_test.go`: standalone 下评估器持久化 node id。`TestHealthEvaluatorIdentity`：control-plane 无 worker_id 时拿到稳定非空 id。
 - `uploaded_takeover_test.go`: 走 `Run` 的启动接线。checkpoint 只在已上传对象里、本地文件不在时，不报 `SEGMENT_NOT_ON_WORKER`。worker 启动会删掉崩溃留下的 `.takeover-*`，其它名字留下。
