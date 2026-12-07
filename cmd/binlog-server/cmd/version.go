@@ -60,6 +60,7 @@ func defaultRunRootApp(configPath, encryptionKey string) error {
 	}
 	defer cleanupLogger()
 
+	app.SetBuildVersion(effectiveVersionInfo().Version)
 	if err := app.New(cfg).Run(ctx); err != nil {
 		wrapped := fmt.Errorf("run app: %w", err)
 		// cleanupLogger undoes the std-log redirect. Log while zap still owns the file.

@@ -246,16 +246,15 @@ func TestMySQLTaskStore_GetTaskReadsRowGeneration(t *testing.T) {
 	defer func() { _ = db.Close() }()
 
 	store := newMySQLTaskStoreFromDB(db, 5*time.Second)
-	store.hasOwnershipCols = true
 	now := time.Now()
-	rows := sqlmock.NewRows(append(taskRowColumns(), "pending_delete", "row_generation")).AddRow(
+	rows := sqlmock.NewRows(taskRowColumns()).AddRow(
 		"7", "gen", "gen-key", "RUNNING", "SOURCE_UNREACHABLE: dial", "worker-a", int64(2), "run",
 		`{"host":"127.0.0.1","port":3306,"user":"repl","flavor":"mysql","server_id":200001}`,
 		`{"mode":"LATEST"}`, `{"dir":"./data"}`, now,
 		"RUN", int64(1), int64(1), int64(0), int64(3), int64(3),
-		0, int64(4),
+		"", 0, int64(4),
 	)
-	mock.ExpectQuery(regexp.QuoteMeta(store.withPendingColumn(getTaskSQL))).
+	mock.ExpectQuery(regexp.QuoteMeta(getTaskSQL)).
 		WithArgs("7").
 		WillReturnRows(rows)
 	got, err := store.GetTask(context.Background(), "7")

@@ -974,16 +974,28 @@ func effectiveHostname(fallback string) string {
 	return host
 }
 
+var injectedBuildVersion atomic.Value
+
+// SetBuildVersion records the release version injected via cmd ldflags so
+// cluster heartbeats report the real binary version instead of "(devel)".
+func SetBuildVersion(v string) {
+	injectedBuildVersion.Store(strings.TrimSpace(v))
+}
+
 // effectiveBinaryVersion 返回当前二进制版本，无法读取时回退为 "devel"。
 func effectiveBinaryVersion() string {
+	if v, ok := injectedBuildVersion.Load().(string); ok && v != "" && v != "(devel)" {
+		return v
+	}
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
 		return "devel"
 	}
-	if info.Main.Version == "" {
+	v := strings.TrimSpace(info.Main.Version)
+	if v == "" || v == "(devel)" {
 		return "devel"
 	}
-	return info.Main.Version
+	return v
 }
 
 type workerHeartbeatSink interface {

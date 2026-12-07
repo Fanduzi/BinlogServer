@@ -155,9 +155,6 @@ jobs:
       - name: E2E Topology Contract
         run: make e2e-topology-check
 
-      - name: sqlc Verify
-        run: make sqlc-verify
-
       - name: E2E Suite
         env:
           E2E_MYSQL57_PORT: 23306

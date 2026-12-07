@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -14,7 +13,6 @@ import (
 
 	"binlog_server/internal/binlog"
 	"binlog_server/internal/config"
-	"binlog_server/internal/meta/sqlcgen"
 	"binlog_server/internal/tasks"
 
 	mysqlDriver "github.com/go-sql-driver/mysql"
@@ -34,27 +32,22 @@ FROM schema_migrations
 LIMIT 1;
 `
 
-const hasTableSQL = `
-SELECT COUNT(*)
+const listSchemaTablesSQL = `
+SELECT table_name
 FROM information_schema.tables
-WHERE table_schema = DATABASE()
-  AND table_name = ?;
+WHERE table_schema = DATABASE();
 `
 
-const hasColumnSQL = `
-SELECT COUNT(*)
+const listSchemaColumnsSQL = `
+SELECT table_name, column_name
 FROM information_schema.columns
-WHERE table_schema = DATABASE()
-  AND table_name = ?
-  AND column_name = ?;
+WHERE table_schema = DATABASE();
 `
 
-const hasIndexSQL = `
-SELECT COUNT(*)
+const listSchemaIndexesSQL = `
+SELECT DISTINCT table_name, index_name
 FROM information_schema.statistics
-WHERE table_schema = DATABASE()
-  AND table_name = ?
-  AND index_name = ?;
+WHERE table_schema = DATABASE();
 `
 
 type tableSchemaSpec struct {
@@ -71,7 +64,7 @@ var requiredTableSchemas = []tableSchemaSpec{
 			"source_json", "start_json", "storage_json", "updated_at",
 			"desired_run", "spec_revision", "applied_spec_revision", "failed_spec_revision",
 			"retry_attempt", "consecutive_source_failures",
-			"row_generation", "failed_reason", "failed_at", "tail_unreadable_since", "pending_delete",
+			"pending_dump_cleanup", "row_generation", "failed_reason", "failed_at", "tail_unreadable_since", "pending_delete",
 		},
 		Indexes: []string{"PRIMARY", "uk_backup_tasks_cluster_key"},
 	},
@@ -159,7 +152,7 @@ var requiredTableSchemas = []tableSchemaSpec{
 
 const taskBudgetColumns = `desired_run, spec_revision, applied_spec_revision, failed_spec_revision, retry_attempt, consecutive_source_failures`
 
-const taskSelectColumns = `id, name, cluster_key, state, last_error, owner_worker_id, epoch, run_id, source_json, start_json, storage_json, updated_at, ` + taskBudgetColumns
+const taskSelectColumns = `id, name, cluster_key, state, last_error, owner_worker_id, epoch, run_id, source_json, start_json, storage_json, updated_at, ` + taskBudgetColumns + `, pending_dump_cleanup, pending_delete, row_generation`
 
 const savePendingDumpSQL = `
 UPDATE backup_tasks
@@ -200,7 +193,7 @@ ORDER BY CAST(id AS UNSIGNED), id;
 `
 
 const listTasksWithExpiredLeaseSQL = `
-SELECT t.id, t.name, t.cluster_key, t.state, t.last_error, t.owner_worker_id, t.epoch, t.run_id, t.source_json, t.start_json, t.storage_json, t.updated_at, t.desired_run, t.spec_revision, t.applied_spec_revision, t.failed_spec_revision, t.retry_attempt, t.consecutive_source_failures
+SELECT t.id, t.name, t.cluster_key, t.state, t.last_error, t.owner_worker_id, t.epoch, t.run_id, t.source_json, t.start_json, t.storage_json, t.updated_at, t.desired_run, t.spec_revision, t.applied_spec_revision, t.failed_spec_revision, t.retry_attempt, t.consecutive_source_failures, t.pending_dump_cleanup, t.pending_delete, t.row_generation
 FROM backup_tasks t
 INNER JOIN task_leases l ON l.task_id = t.id
 WHERE (
@@ -500,11 +493,9 @@ WHERE worker_id = ?;
 `
 
 type MySQLTaskStore struct {
-	db               *sql.DB
-	schemaTimeout    time.Duration
-	sourceCrypto     *config.Decryptor
-	hasPendingDump   bool
-	hasOwnershipCols bool
+	db            *sql.DB
+	schemaTimeout time.Duration
+	sourceCrypto  *config.Decryptor
 	// sealFactsAbsent: the last probe found no 000008 columns. Cleared when a
 	// later probe sees them (design 0009 §26.5, #353). sealFactsSeen stays
 	// set for the life of the process once the columns have been present.
@@ -638,46 +629,40 @@ func (s *MySQLTaskStore) ensureSchema(ctx context.Context) error {
 		return err
 	}
 
+	tables, err := s.loadSchemaTables(ctx)
+	if err != nil {
+		return err
+	}
+	columns, err := s.loadSchemaColumns(ctx)
+	if err != nil {
+		return err
+	}
+	indexes, err := s.loadSchemaIndexes(ctx)
+	if err != nil {
+		return err
+	}
+
 	var missing []string
 	for _, table := range requiredTableSchemas {
-		exists, err := s.hasTable(ctx, table.Name)
-		if err != nil {
-			return err
-		}
-		if !exists {
+		tKey := strings.ToLower(table.Name)
+		if !tables[tKey] {
 			missing = append(missing, fmt.Sprintf("missing table %s", table.Name))
 			continue
 		}
+		tableCols := columns[tKey]
 		for _, column := range table.Columns {
-			hasColumn, err := s.hasColumn(ctx, table.Name, column)
-			if err != nil {
-				return err
-			}
-			if !hasColumn {
+			if !tableCols[strings.ToLower(column)] {
 				missing = append(missing, fmt.Sprintf("missing column %s.%s", table.Name, column))
 			}
 		}
+		tableIdxs := indexes[tKey]
 		for _, index := range table.Indexes {
-			hasIndex, err := s.hasIndex(ctx, table.Name, index)
-			if err != nil {
-				return err
-			}
-			if !hasIndex {
+			if !tableIdxs[strings.ToLower(index)] {
 				missing = append(missing, fmt.Sprintf("missing index %s.%s", table.Name, index))
 			}
 		}
 	}
 	if len(missing) == 0 {
-		hasPending, err := s.hasColumn(ctx, "backup_tasks", "pending_dump_cleanup")
-		if err != nil {
-			return err
-		}
-		s.hasPendingDump = hasPending
-		if !hasPending {
-			log.Printf("backup_tasks.pending_dump_cleanup is absent; leftover Binlog Dump cleanup stays in this process until ./migrate up")
-		}
-		// Schema 11 is required, so pending_delete is present once this check passes.
-		s.hasOwnershipCols = true
 		return nil
 	}
 	sort.Strings(missing)
@@ -716,31 +701,50 @@ func isMySQLTableNotFoundError(err error) bool {
 	return errors.As(err, &mysqlErr) && mysqlErr.Number == 1146
 }
 
-func (s *MySQLTaskStore) hasTable(ctx context.Context, tableName string) (bool, error) {
-	var count int
-	row := s.db.QueryRowContext(ctx, hasTableSQL, tableName)
-	if err := row.Scan(&count); err != nil {
-		return false, err
+func (s *MySQLTaskStore) loadSchemaTables(ctx context.Context) (map[string]bool, error) {
+	rows, err := s.db.QueryContext(ctx, listSchemaTablesSQL)
+	if err != nil {
+		return nil, err
 	}
-	return count > 0, nil
+	defer rows.Close()
+	out := make(map[string]bool)
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		out[strings.ToLower(name)] = true
+	}
+	return out, rows.Err()
 }
 
-func (s *MySQLTaskStore) hasColumn(ctx context.Context, tableName, columnName string) (bool, error) {
-	var count int
-	row := s.db.QueryRowContext(ctx, hasColumnSQL, tableName, columnName)
-	if err := row.Scan(&count); err != nil {
-		return false, err
+func (s *MySQLTaskStore) loadSchemaPairs(ctx context.Context, query string) (map[string]map[string]bool, error) {
+	rows, err := s.db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
 	}
-	return count > 0, nil
+	defer rows.Close()
+	out := make(map[string]map[string]bool)
+	for rows.Next() {
+		var tableName, itemName string
+		if err := rows.Scan(&tableName, &itemName); err != nil {
+			return nil, err
+		}
+		tKey := strings.ToLower(tableName)
+		if out[tKey] == nil {
+			out[tKey] = make(map[string]bool)
+		}
+		out[tKey][strings.ToLower(itemName)] = true
+	}
+	return out, rows.Err()
 }
 
-func (s *MySQLTaskStore) hasIndex(ctx context.Context, tableName, indexName string) (bool, error) {
-	var count int
-	row := s.db.QueryRowContext(ctx, hasIndexSQL, tableName, indexName)
-	if err := row.Scan(&count); err != nil {
-		return false, err
-	}
-	return count > 0, nil
+func (s *MySQLTaskStore) loadSchemaColumns(ctx context.Context) (map[string]map[string]bool, error) {
+	return s.loadSchemaPairs(ctx, listSchemaColumnsSQL)
+}
+
+func (s *MySQLTaskStore) loadSchemaIndexes(ctx context.Context) (map[string]map[string]bool, error) {
+	return s.loadSchemaPairs(ctx, listSchemaIndexesSQL)
 }
 
 // ReconcileLegacyDesiredRun sets desired_run from state for rows a step-4
@@ -763,14 +767,15 @@ func (s *MySQLTaskStore) ReconcileLegacyDesiredRun(ctx context.Context) (int64, 
 }
 
 // PendingDumpColumn reports whether migration 000004 is on this database.
+// Schema >= 11 guarantees pending_dump_cleanup is present.
 func (s *MySQLTaskStore) PendingDumpColumn() bool {
-	return s != nil && s.hasPendingDump
+	return s != nil
 }
 
 // SavePendingDumpCleanup writes the marker only when the stored value is still previous.
 // changed is false when another process already wrote it, or the task is gone.
 func (s *MySQLTaskStore) SavePendingDumpCleanup(ctx context.Context, taskID, previous, next string) (bool, error) {
-	if s == nil || !s.hasPendingDump {
+	if s == nil {
 		return true, nil
 	}
 	res, err := s.db.ExecContext(ctx, savePendingDumpSQL, next, taskID, previous)
@@ -825,8 +830,7 @@ func (s *MySQLTaskStore) upsertTaskInTx(ctx context.Context, tx *sql.Tx, task ta
 	}
 
 	var previousRunID sql.NullString
-	queries := sqlcgen.New(tx)
-	previousRunID, err = queries.LoadTaskRunState(ctx, task.ID)
+	err = tx.QueryRowContext(ctx, loadTaskRunStateSQL, task.ID).Scan(&previousRunID)
 	if err != nil && err != sql.ErrNoRows {
 		return err
 	}
@@ -865,23 +869,19 @@ func (s *MySQLTaskStore) upsertTaskInTx(ctx context.Context, tx *sql.Tx, task ta
 	previous := strings.TrimSpace(previousRunID.String)
 
 	if currentRunID != "" && currentRunID != previous {
-		if err = queries.UpsertTaskRun(ctx, sqlcgen.UpsertTaskRunParams{
-			RunID:     currentRunID,
-			TaskID:    task.ID,
-			WorkerID:  task.OwnerWorkerID,
-			Epoch:     task.Epoch,
-			StartedAt: updatedAt,
-		}); err != nil {
+		if _, err = tx.ExecContext(ctx, insertTaskRunSQL, currentRunID, task.ID, task.OwnerWorkerID, task.Epoch, updatedAt); err != nil {
 			return err
 		}
 	}
 
 	if previous != "" && previous != currentRunID {
-		if err = queries.FinishTaskRun(ctx, sqlcgen.FinishTaskRunParams{
-			EndedAt:   sql.NullTime{Time: updatedAt, Valid: true},
-			EndReason: sql.NullString{String: inferRunEndReason(task), Valid: true},
-			RunID:     previous,
-		}); err != nil {
+		if _, err = tx.ExecContext(
+			ctx,
+			finishTaskRunSQL,
+			sql.NullTime{Time: updatedAt, Valid: true},
+			sql.NullString{String: inferRunEndReason(task), Valid: true},
+			previous,
+		); err != nil {
 			return err
 		}
 	}
@@ -1033,12 +1033,9 @@ func (s *MySQLTaskStore) scanTask(src rowScanner) (tasks.Task, error) {
 		&task.FailedSpecRevision,
 		&task.RetryAttempt,
 		&task.ConsecutiveSourceFailures,
-	}
-	if s.hasPendingDump {
-		dest = append(dest, &pendingRaw)
-	}
-	if s.hasOwnershipCols {
-		dest = append(dest, &pendingDelete, &rowGen)
+		&pendingRaw,
+		&pendingDelete,
+		&rowGen,
 	}
 	if err := src.Scan(dest...); err != nil {
 		return tasks.Task{}, err
@@ -1055,10 +1052,8 @@ func (s *MySQLTaskStore) scanTask(src rowScanner) (tasks.Task, error) {
 	task.UpdatedAt = updatedAt
 	task.DesiredRun = desiredRun
 	task.PendingDelete = pendingDelete != 0
-	if s.hasOwnershipCols {
-		task.RowGeneration = rowGen
-		task.RowGenerationKnown = true
-	}
+	task.RowGeneration = rowGen
+	task.RowGenerationKnown = true
 	source, err := s.unmarshalSource(sourceJSON)
 	if err != nil {
 		return tasks.Task{}, fmt.Errorf("decode source json for task %s: %w", task.ID, err)
@@ -1115,7 +1110,7 @@ func (s *MySQLTaskStore) scanBackupTaskRows(rows *sql.Rows) ([]tasks.Task, error
 func (s *MySQLTaskStore) ListTasksWithExpiredLease(ctx context.Context) ([]tasks.Task, error) {
 	ctx, span := startMetaSpan(ctx, "meta.mysql_store.list_tasks_with_expired_lease")
 	defer endMetaSpan(span)
-	return s.queryTasks(ctx, s.withPendingColumn(listTasksWithExpiredLeaseSQL))
+	return s.queryTasks(ctx, listTasksWithExpiredLeaseSQL)
 }
 
 // ListTaskIDsWithExpiredOwnerLease implements tasks.DeadOwnerLister for the
@@ -1143,7 +1138,7 @@ func (s *MySQLTaskStore) ListTaskIDsWithExpiredOwnerLease(ctx context.Context) (
 func (s *MySQLTaskStore) ListTasks(ctx context.Context) ([]tasks.Task, error) {
 	ctx, span := startMetaSpan(ctx, "meta.mysql_store.list_tasks")
 	defer endMetaSpan(span)
-	return s.queryTasks(ctx, s.withPendingColumn(listTaskSQL))
+	return s.queryTasks(ctx, listTaskSQL)
 }
 
 // TaskRowGeneration is the generation last committed for id. A yield fences
@@ -1162,7 +1157,7 @@ func (s *MySQLTaskStore) GetTask(ctx context.Context, taskID string) (tasks.Task
 
 	var task tasks.Task
 	err := WithRetry(ctx, DefaultMySQLRetryPolicy(), func() error {
-		got, err := s.scanTask(s.db.QueryRowContext(ctx, s.withPendingColumn(getTaskSQL), taskID))
+		got, err := s.scanTask(s.db.QueryRowContext(ctx, getTaskSQL, taskID))
 		if errors.Is(err, sql.ErrNoRows) {
 			return Permanent(tasks.ErrTaskNotFound)
 		}
@@ -1187,7 +1182,6 @@ func (s *MySQLTaskStore) ListTasksPage(ctx context.Context, filter tasks.TaskLis
 	defer endMetaSpan(span)
 
 	countSQL, selectSQL, countArgs, selectArgs := listTasksPageSQL(filter)
-	selectSQL = s.withPendingColumn(selectSQL)
 	var total int
 	err := WithRetry(ctx, DefaultMySQLRetryPolicy(), func() error {
 		return s.db.QueryRowContext(ctx, countSQL, countArgs...).Scan(&total)
@@ -1310,7 +1304,7 @@ func (s *MySQLTaskStore) ListRunningTaskRefs(ctx context.Context, filter tasks.T
 func (s *MySQLTaskStore) ListStartingUnownedTasks(ctx context.Context) ([]tasks.Task, error) {
 	ctx, span := startMetaSpan(ctx, "meta.mysql_store.list_starting_unowned_tasks")
 	defer endMetaSpan(span)
-	return s.queryTasks(ctx, s.withPendingColumn(listStartingUnownedTaskSQL), string(tasks.StateStarting))
+	return s.queryTasks(ctx, listStartingUnownedTaskSQL, string(tasks.StateStarting))
 }
 
 // DeleteTask 删除任务及其关联元数据。
@@ -1808,30 +1802,40 @@ func (s *MySQLTaskStore) ListTaskRuns(ctx context.Context, taskID string, limit 
 		limit = 200
 	}
 
-	rows, err := sqlcgen.New(s.db).ListTaskRuns(ctx, sqlcgen.ListTaskRunsParams{
-		TaskID: taskID,
-		Limit:  int32(limit),
-	})
+	rows, err := s.db.QueryContext(ctx, listTaskRunsSQL, taskID, int32(limit))
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 
-	out := make([]tasks.TaskRun, 0, len(rows))
-	for _, row := range rows {
-		item := tasks.TaskRun{
-			RunID:     row.RunID,
-			TaskID:    row.TaskID,
-			WorkerID:  row.WorkerID,
-			Epoch:     row.Epoch,
-			StartedAt: row.StartedAt,
+	out := make([]tasks.TaskRun, 0)
+	for rows.Next() {
+		var (
+			item      tasks.TaskRun
+			endedAt   sql.NullTime
+			endReason sql.NullString
+		)
+		if err := rows.Scan(
+			&item.RunID,
+			&item.TaskID,
+			&item.WorkerID,
+			&item.Epoch,
+			&item.StartedAt,
+			&endedAt,
+			&endReason,
+		); err != nil {
+			return nil, err
 		}
-		if row.EndedAt.Valid {
-			item.EndedAt = row.EndedAt.Time
+		if endedAt.Valid {
+			item.EndedAt = endedAt.Time
 		}
-		if row.EndReason.Valid {
-			item.EndReason = row.EndReason.String
+		if endReason.Valid {
+			item.EndReason = endReason.String
 		}
 		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -1859,13 +1863,8 @@ func (s *MySQLTaskStore) UpsertWorkerHeartbeat(ctx context.Context, hb tasks.Wor
 	if lastSeenAt.IsZero() {
 		lastSeenAt = time.Now()
 	}
-	return sqlcgen.New(s.db).UpsertWorkerHeartbeat(ctx, sqlcgen.UpsertWorkerHeartbeatParams{
-		WorkerID:   hb.WorkerID,
-		Host:       hb.Host,
-		Version:    hb.Version,
-		LastSeenAt: lastSeenAt,
-		Status:     hb.Status,
-	})
+	_, err := s.db.ExecContext(ctx, upsertWorkerHeartbeatSQL, hb.WorkerID, hb.Host, hb.Version, lastSeenAt, hb.Status)
+	return err
 }
 
 // ListWorkerHeartbeats 列出 worker 心跳快照。
@@ -1879,19 +1878,21 @@ func (s *MySQLTaskStore) ListWorkerHeartbeats(ctx context.Context, limit int) ([
 	if limit > 200 {
 		limit = 200
 	}
-	rows, err := sqlcgen.New(s.db).ListWorkerHeartbeats(ctx, int32(limit))
+	rows, err := s.db.QueryContext(ctx, listWorkerHeartbeatsSQL, int32(limit))
 	if err != nil {
 		return nil, err
 	}
-	out := make([]tasks.WorkerHeartbeat, 0, len(rows))
-	for _, row := range rows {
-		out = append(out, tasks.WorkerHeartbeat{
-			WorkerID:   row.WorkerID,
-			Host:       row.Host,
-			Version:    row.Version,
-			LastSeenAt: row.LastSeenAt,
-			Status:     row.Status,
-		})
+	defer rows.Close()
+	out := make([]tasks.WorkerHeartbeat, 0)
+	for rows.Next() {
+		var item tasks.WorkerHeartbeat
+		if err := rows.Scan(&item.WorkerID, &item.Host, &item.Version, &item.LastSeenAt, &item.Status); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

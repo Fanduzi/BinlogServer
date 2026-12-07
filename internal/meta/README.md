@@ -30,8 +30,7 @@ P2-5.4（设计 0009 §26，#353）：封存事实列缺失（1054）之后，�
 - `fenced_exec_test.go`: sqlmock：陈旧 owner 被拒、匹配/已释放/无行可写、fenced 时不跑回调。
 - `retry.go`: 重试策略适配层与执行器封装（基于 backoff v4，屏蔽第三方类型）。`IsTransientMySQLError` 与任务重试白名单共用同一组文本（deadlock、lock wait timeout、connection reset、connection refused、broken pipe、server has gone away、invalid connection、bad connection、read-only、read only、timeout、eof）。
 - `tracing.go`: metadata store tracing 开关与 span helper（默认关闭）。
-- `sql/*.sql`: sqlc 查询定义（当前试点覆盖 lease、task_runs、worker_heartbeats）。
-- `sqlcgen/*`: sqlc 生成代码（禁止手改，使用 `make sqlc-generate` 更新）。
+- 全部 SQL 查询统一采用手写 `database/sql` 语句（已退役早期 `sqlc`/`sqlcgen` 试点）；`ensureSchema` 通过 3 条批量 `information_schema` 查询校验 schema >= 11 结构，`taskSelectColumns` 直接包含 `pending_dump_cleanup`、`pending_delete`、`row_generation`。
 
 ## Exports
 - Task/Checkpoint/Event/File（含 OPEN/SEALED）/Lease/Run/Worker metadata 存储接口（含 `GetTask`、`ListTasksPage`、`ListStartingUnownedTasks`、`CountTaskStates`、`CountTasksBySource`、`ListRunningTaskRefs`）。
@@ -45,9 +44,3 @@ P2-5.4（设计 0009 §26，#353）：封存事实列缺失（1054）之后，�
 - Downstream: MySQL (`database/sql`)；源库密码加解密复用 `internal/config` 的 AES-256-GCM helpers。
 - Retry adaptor: `github.com/cenkalti/backoff/v4`（仅 `retry.go` 内部使用）。
 - Tracing: `go.opentelemetry.io/otel`（仅在 app 启用 tracing 时生效）。
-- SQL codegen: `github.com/sqlc-dev/sqlc`（通过 Makefile 统一生成/校验）。
-
-## SQLC Pilot Boundary
-- 已试点迁移：`lease_store`，`task_runs`，`worker_heartbeats`。
-- 生成包路径：`internal/meta/sqlcgen`。
-- 调用侧适配：业务层继续暴露原有 store 接口，内部通过 `sqlcgen.New(db|tx)` 调用。

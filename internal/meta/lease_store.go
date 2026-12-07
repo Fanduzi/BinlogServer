@@ -4,13 +4,18 @@ import (
 	"context"
 	"database/sql"
 	"time"
-
-	"binlog_server/internal/meta/sqlcgen"
 )
 
-// acquireLeaseSQL is the statement sqlc executes. Keep it identical to
-// acquireTaskLease in sqlcgen/lease.sql.go. sqlc drops the explanatory
-// comments from the executed text and keeps the -- name line.
+type sqlDBTX interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// acquireLeaseSQL claims an unclaimed or expired lease in a single statement,
+// pinning NOW(6) in @bs_lease_now so expiry check and new deadline share one clock.
+// Epoch increases when a different worker takes an expired lease or when a
+// released row (empty owner) is re-acquired; same non-empty owner keeps epoch.
 const acquireLeaseSQL = `-- name: AcquireTaskLease :exec
 INSERT INTO task_leases (task_id, owner_worker_id, epoch, lease_expire_at, renewed_at)
 SELECT
@@ -99,10 +104,6 @@ func NewLeaseStoreFromTaskStore(store *MySQLTaskStore) *LeaseStore {
 	return &LeaseStore{db: store.db, session: store.session}
 }
 
-func (s *LeaseStore) queries() *sqlcgen.Queries {
-	return sqlcgen.New(s.db)
-}
-
 // Acquire 尝试获取 lease，返回 epoch 和是否成功。
 func (s *LeaseStore) Acquire(ctx context.Context, taskID, workerID string, ttl time.Duration) (int64, bool, error) {
 	ctx, span := startMetaSpan(ctx, "meta.lease_store.acquire")
@@ -113,13 +114,8 @@ func (s *LeaseStore) Acquire(ctx context.Context, taskID, workerID string, ttl t
 		epoch int64
 		ok    bool
 	)
-	run := func(q *sqlcgen.Queries) error {
-		err := q.AcquireTaskLease(ctx, sqlcgen.AcquireTaskLeaseParams{
-			TaskID:    taskID,
-			WorkerID:  workerID,
-			TtlMicros: ttlMicros,
-		})
-		if err != nil {
+	run := func(q sqlDBTX) error {
+		if _, err := q.ExecContext(ctx, acquireLeaseSQL, taskID, workerID, ttlMicros, workerID, workerID, ttlMicros); err != nil {
 			return err
 		}
 		lease, exists, err := getLease(ctx, q, taskID)
@@ -131,7 +127,7 @@ func (s *LeaseStore) Acquire(ctx context.Context, taskID, workerID string, ttl t
 			ok = false
 			return nil
 		}
-		dbNow, err := q.GetCurrentDBTime(ctx)
+		dbNow, err := queryCurrentDBTime(ctx, q)
 		if err != nil {
 			return err
 		}
@@ -141,7 +137,7 @@ func (s *LeaseStore) Acquire(ctx context.Context, taskID, workerID string, ttl t
 	}
 	err := WithRetry(ctx, DefaultMySQLRetryPolicy(), func() error {
 		if s.session == nil || s.session.expectSec <= 0 {
-			return run(s.queries())
+			return run(s.db)
 		}
 		return s.withSessionTx(ctx, run)
 	})
@@ -152,7 +148,7 @@ func (s *LeaseStore) Acquire(ctx context.Context, taskID, workerID string, ttl t
 }
 
 // withSessionTx runs fn and the wait_timeout readback on one connection.
-func (s *LeaseStore) withSessionTx(ctx context.Context, fn func(q *sqlcgen.Queries) error) error {
+func (s *LeaseStore) withSessionTx(ctx context.Context, fn func(q sqlDBTX) error) error {
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return err
@@ -163,7 +159,7 @@ func (s *LeaseStore) withSessionTx(ctx context.Context, fn func(q *sqlcgen.Queri
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := fn(sqlcgen.New(tx)); err != nil {
+	if err := fn(tx); err != nil {
 		return err
 	}
 	s.readSessionTimeout(ctx, tx)
@@ -177,13 +173,8 @@ func (s *LeaseStore) Renew(ctx context.Context, taskID, workerID string, epoch i
 
 	_ = now
 	var renewed bool
-	run := func(q *sqlcgen.Queries) error {
-		result, err := q.RenewTaskLease(ctx, sqlcgen.RenewTaskLeaseParams{
-			TtlMicros: durationToMicroseconds(ttl),
-			TaskID:    taskID,
-			WorkerID:  workerID,
-			Epoch:     epoch,
-		})
+	run := func(q sqlDBTX) error {
+		result, err := q.ExecContext(ctx, renewLeaseSQL, durationToMicroseconds(ttl), taskID, workerID, epoch)
 		if err != nil {
 			return err
 		}
@@ -192,7 +183,7 @@ func (s *LeaseStore) Renew(ctx context.Context, taskID, workerID string, epoch i
 	}
 	err := WithRetry(ctx, DefaultMySQLRetryPolicy(), func() error {
 		if s.session == nil || s.session.expectSec <= 0 {
-			return run(s.queries())
+			return run(s.db)
 		}
 		return s.withSessionTx(ctx, run)
 	})
@@ -224,24 +215,31 @@ func (s *LeaseStore) Get(ctx context.Context, taskID string) (Lease, bool, error
 
 // getNoRetry 读取单任务 lease 记录（不带重试封装）。
 func (s *LeaseStore) getNoRetry(ctx context.Context, taskID string) (Lease, bool, error) {
-	return getLease(ctx, s.queries(), taskID)
+	return getLease(ctx, s.db, taskID)
 }
 
-func getLease(ctx context.Context, q *sqlcgen.Queries, taskID string) (Lease, bool, error) {
-	row, err := q.GetTaskLease(ctx, taskID)
+func getLease(ctx context.Context, q sqlDBTX, taskID string) (Lease, bool, error) {
+	var lease Lease
+	err := q.QueryRowContext(ctx, getLeaseSQL, taskID).Scan(
+		&lease.TaskID,
+		&lease.OwnerWorkerID,
+		&lease.Epoch,
+		&lease.LeaseExpireAt,
+		&lease.RenewedAt,
+	)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return Lease{}, false, nil
 		}
 		return Lease{}, false, err
 	}
-	return Lease{
-		TaskID:        row.TaskID,
-		OwnerWorkerID: row.OwnerWorkerID,
-		Epoch:         row.Epoch,
-		LeaseExpireAt: row.LeaseExpireAt,
-		RenewedAt:     row.RenewedAt,
-	}, true, nil
+	return lease, true, nil
+}
+
+func queryCurrentDBTime(ctx context.Context, q sqlDBTX) (time.Time, error) {
+	var now time.Time
+	err := q.QueryRowContext(ctx, currentDBTimeSQL).Scan(&now)
+	return now, err
 }
 
 // Release 释放 lease（通过软过期而非删除行）。
@@ -251,11 +249,7 @@ func (s *LeaseStore) Release(ctx context.Context, taskID, workerID string, epoch
 
 	var released bool
 	err := WithRetry(ctx, DefaultMySQLRetryPolicy(), func() error {
-		result, err := s.queries().ReleaseTaskLease(ctx, sqlcgen.ReleaseTaskLeaseParams{
-			TaskID:   taskID,
-			WorkerID: workerID,
-			Epoch:    epoch,
-		})
+		result, err := s.db.ExecContext(ctx, releaseLeaseSQL, taskID, workerID, epoch)
 		if err != nil {
 			return err
 		}
@@ -284,7 +278,7 @@ func (s *LeaseStore) currentDBTime(ctx context.Context) (time.Time, error) {
 
 // currentDBTimeNoRetry 获取数据库当前时间（不带重试）。
 func (s *LeaseStore) currentDBTimeNoRetry(ctx context.Context) (time.Time, error) {
-	return s.queries().GetCurrentDBTime(ctx)
+	return queryCurrentDBTime(ctx, s.db)
 }
 
 // VerifyOwnership 校验给定 worker/epoch 当前是否仍拥有有效 lease。

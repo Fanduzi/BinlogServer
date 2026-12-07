@@ -142,6 +142,7 @@ func TestMySQLTaskStore_ListTasks(t *testing.T) {
 		`{"dir":"./data"}`,
 		now,
 		"STOP", int64(0), int64(0), int64(0), int64(0), int64(0),
+		"", 0, int64(0),
 	)
 
 	mock.ExpectQuery(regexp.QuoteMeta(listTaskSQL)).WillReturnRows(rows)
@@ -187,6 +188,7 @@ func taskRowColumns() []string {
 	return []string{
 		"id", "name", "cluster_key", "state", "last_error", "owner_worker_id", "epoch", "run_id", "source_json", "start_json", "storage_json", "updated_at",
 		"desired_run", "spec_revision", "applied_spec_revision", "failed_spec_revision", "retry_attempt", "consecutive_source_failures",
+		"pending_dump_cleanup", "pending_delete", "row_generation",
 	}
 }
 
@@ -209,6 +211,9 @@ func addTaskRow(rows *sqlmock.Rows, id, name, clusterKey, state, sourceJSON stri
 		int64(0),
 		int64(0),
 		int64(0),
+		int64(0),
+		"",
+		0,
 		int64(0),
 	)
 }
@@ -696,6 +701,7 @@ func TestMySQLTaskStore_ListTasksWithExpiredLease(t *testing.T) {
 		`{"dir":"./data"}`,
 		now,
 		"RUN", int64(0), int64(0), int64(0), int64(0), int64(0),
+		"", 0, int64(0),
 	)
 	mock.ExpectQuery(regexp.QuoteMeta(listTasksWithExpiredLeaseSQL)).WillReturnRows(rows)
 
@@ -862,6 +868,7 @@ func TestMySQLTaskStore_ListTasksDecryptsSourcePassword(t *testing.T) {
 		"1", "cluster-a", "cluster-a-key", "STOPPED", "", "", int64(0), "",
 		string(sourceJSON), `{"mode":"LATEST"}`, `{"dir":"./data"}`, now,
 		"STOP", int64(0), int64(0), int64(0), int64(0), int64(0),
+		"", 0, int64(0),
 	)
 	mock.ExpectQuery(regexp.QuoteMeta(listTaskSQL)).WillReturnRows(rows)
 
@@ -900,6 +907,7 @@ func TestMySQLTaskStore_ListTasksLoadsPlaintextSourcePasswordWithoutPrefix(t *te
 		`{"host":"127.0.0.1","port":3306,"user":"repl","password":"legacy-secret","flavor":"mysql","server_id":200001}`,
 		`{"mode":"LATEST"}`, `{"dir":"./data"}`, now,
 		"STOP", int64(0), int64(0), int64(0), int64(0), int64(0),
+		"", 0, int64(0),
 	)
 	mock.ExpectQuery(regexp.QuoteMeta(listTaskSQL)).WillReturnRows(rows)
 
@@ -929,6 +937,7 @@ func TestMySQLTaskStore_ListTasksLoadsPlaintextWithoutKey(t *testing.T) {
 		`{"host":"127.0.0.1","port":3306,"user":"repl","password":"legacy-secret","flavor":"mysql","server_id":200001}`,
 		`{"mode":"LATEST"}`, `{"dir":"./data"}`, now,
 		"STOP", int64(0), int64(0), int64(0), int64(0), int64(0),
+		"", 0, int64(0),
 	)
 	mock.ExpectQuery(regexp.QuoteMeta(listTaskSQL)).WillReturnRows(rows)
 
@@ -1526,36 +1535,30 @@ func expectSchemaCheckQueries(
 	mock.ExpectQuery(regexp.QuoteMeta(currentSchemaVersionSQL)).
 		WillReturnRows(sqlmock.NewRows([]string{"version", "dirty"}).AddRow(minRequiredSchemaVersion, false))
 
+	tableRows := sqlmock.NewRows([]string{"table_name"})
+	colRows := sqlmock.NewRows([]string{"table_name", "column_name"})
+	idxRows := sqlmock.NewRows([]string{"table_name", "index_name"})
 	for _, table := range requiredTableSchemas {
-		tableCount := 1
 		if missingTables != nil && missingTables[table.Name] {
-			tableCount = 0
-		}
-		mock.ExpectQuery(regexp.QuoteMeta(hasTableSQL)).
-			WithArgs(table.Name).
-			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(tableCount))
-		if tableCount == 0 {
 			continue
 		}
+		tableRows.AddRow(table.Name)
 		for _, column := range table.Columns {
-			columnCount := 1
 			if missingColumns != nil && missingColumns[table.Name] != nil && missingColumns[table.Name][column] {
-				columnCount = 0
+				continue
 			}
-			mock.ExpectQuery(regexp.QuoteMeta(hasColumnSQL)).
-				WithArgs(table.Name, column).
-				WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(columnCount))
+			colRows.AddRow(table.Name, column)
 		}
 		for _, index := range table.Indexes {
-			indexCount := 1
 			if missingIndexes != nil && missingIndexes[table.Name] != nil && missingIndexes[table.Name][index] {
-				indexCount = 0
+				continue
 			}
-			mock.ExpectQuery(regexp.QuoteMeta(hasIndexSQL)).
-				WithArgs(table.Name, index).
-				WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(indexCount))
+			idxRows.AddRow(table.Name, index)
 		}
 	}
+	mock.ExpectQuery(regexp.QuoteMeta(listSchemaTablesSQL)).WillReturnRows(tableRows)
+	mock.ExpectQuery(regexp.QuoteMeta(listSchemaColumnsSQL)).WillReturnRows(colRows)
+	mock.ExpectQuery(regexp.QuoteMeta(listSchemaIndexesSQL)).WillReturnRows(idxRows)
 }
 
 func TestMySQLTaskStore_EnsureSchemaTooOldTellsOperatorToMigrate(t *testing.T) {
@@ -1691,6 +1694,7 @@ func TestMySQLTaskStore_GetTaskReadsRetryBudget(t *testing.T) {
 		`{"host":"127.0.0.1","port":3306,"user":"repl","flavor":"mysql","server_id":200001}`,
 		`{"mode":"LATEST"}`, `{"dir":"./data"}`, now,
 		"RUN", int64(4), int64(2), int64(0), int64(6), int64(6),
+		"", 0, int64(0),
 	)
 	mock.ExpectQuery(regexp.QuoteMeta(getTaskSQL)).WithArgs("7").WillReturnRows(rows)
 
@@ -1767,15 +1771,12 @@ func TestMySQLTaskStore_EnsureSchemaValid(t *testing.T) {
 
 	store := newMySQLTaskStoreFromDB(db, 5*time.Second)
 	expectSchemaCheckQueries(mock, nil, nil, nil)
-	mock.ExpectQuery(regexp.QuoteMeta(hasColumnSQL)).
-		WithArgs("backup_tasks", "pending_dump_cleanup").
-		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 
 	if err := store.ensureSchema(context.Background()); err != nil {
 		t.Fatalf("ensureSchema returned error: %v", err)
 	}
-	if store.PendingDumpColumn() {
-		t.Fatal("a missing pending_dump_cleanup column stays optional")
+	if !store.PendingDumpColumn() {
+		t.Fatal("schema >= 11 guarantees pending_dump_cleanup is present")
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unmet sql expectations: %v", err)
@@ -1790,17 +1791,16 @@ func TestMySQLTaskStore_PendingDumpColumnRoundTrip(t *testing.T) {
 	defer db.Close()
 
 	store := newMySQLTaskStoreFromDB(db, 5*time.Second)
-	store.hasPendingDump = true
 	now := time.Now()
 	raw := `{"connection_id":42,"host":"10.0.0.8","port":3306}`
-	rows := sqlmock.NewRows(append(taskRowColumns(), "pending_dump_cleanup")).AddRow(
+	rows := sqlmock.NewRows(taskRowColumns()).AddRow(
 		"7", "pending", "pending-key", "STOPPED", "", "", int64(0), "",
 		`{"host":"10.0.0.8","port":3306,"user":"repl","password":"secret","flavor":"mysql"}`,
 		`{"mode":"LATEST"}`, `{"retention_days":7}`, now,
 		"STOP", int64(1), int64(1), int64(0), int64(0), int64(0),
-		raw,
+		raw, 0, int64(0),
 	)
-	mock.ExpectQuery(regexp.QuoteMeta(store.withPendingColumn(getTaskSQL))).
+	mock.ExpectQuery(regexp.QuoteMeta(getTaskSQL)).
 		WithArgs("7").
 		WillReturnRows(rows)
 	got, err := store.GetTask(context.Background(), "7")

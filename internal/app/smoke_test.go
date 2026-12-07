@@ -421,6 +421,7 @@ func TestApp_ClusterControlPlaneRole(t *testing.T) {
 func TestApp_ClusterWorkerRole(t *testing.T) {
 	cfg := config.Config{
 		ListenAddr: "127.0.0.1:0",
+		DataDir:    t.TempDir(),
 		Mode:       "cluster",
 		Cluster: config.ClusterConfig{
 			Role: "worker",
@@ -450,6 +451,7 @@ func TestApp_ClusterWorkerRole(t *testing.T) {
 func TestApp_ClusterWorkerRoleWithHealthProbe(t *testing.T) {
 	cfg := config.Config{
 		ListenAddr: "127.0.0.1:0",
+		DataDir:    t.TempDir(),
 		Mode:       "cluster",
 		Cluster: config.ClusterConfig{
 			Role:                   "worker",
@@ -489,6 +491,7 @@ func TestApp_ClusterWorkerRoleWithHealthProbe(t *testing.T) {
 func TestApp_ClusterAllInOneRole(t *testing.T) {
 	cfg := config.Config{
 		ListenAddr: "127.0.0.1:0",
+		DataDir:    t.TempDir(),
 		Mode:       "cluster",
 		Cluster: config.ClusterConfig{
 			Role: "all-in-one",
