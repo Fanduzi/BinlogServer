@@ -159,8 +159,6 @@ func (s *Server) routes() {
 	// /ui/* stays anonymous. A browser cannot send Authorization on the address bar,
 	// and the Console collects the bearer token after it loads.
 	s.gin.Any("/ui/*path", gin.WrapH(http.StripPrefix("/ui/", ui.Handler())))
-	// The classic Vue console stays at /ui-classic/ for one release after the cutover.
-	s.gin.Any("/ui-classic/*path", gin.WrapH(http.StripPrefix("/ui-classic/", ui.ClassicHandler())))
 	if s.auth.Enabled {
 		s.gin.GET("/swagger/*any", s.authMiddleware(), swaggerHandler)
 	} else {

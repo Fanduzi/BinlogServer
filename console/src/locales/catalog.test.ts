@@ -29,11 +29,6 @@ const sources = {
     /\.(ts|tsx)$/,
     new RegExp(String.raw`\bt\(\s*'${KEY}'`, 'g'),
   ),
-  classic: keys(
-    join(__dirname, '../../../frontend/src'),
-    /\.(vue|js)$/,
-    new RegExp(String.raw`\$?\bt\(\s*["']${KEY}["']`, 'g'),
-  ),
 }
 
 function goMatches(relPath: string, re: RegExp) {

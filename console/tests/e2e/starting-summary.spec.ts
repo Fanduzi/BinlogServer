@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { createMockSession } from '../../../frontend/src/mocks/mock-handler.js'
+import { createMockSession } from './mocks/mock-handler.js'
 import { registerMockRoutes } from './fixtures/mock-routes'
 
 test('starting tasks are visible without being counted as running', async ({ page }) => {

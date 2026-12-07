@@ -73,11 +73,9 @@ JS
 }
 
 list="$(mktemp)"
-classic_list="$(mktemp)"
-trap 'rm -f "$list" "$classic_list"' EXIT
+trap 'rm -f "$list"' EXIT
 
 bundle_graph "$ROOT_DIR/internal/ui/static" /ui/ "$list"
-bundle_graph "$ROOT_DIR/internal/ui/classic" /ui-classic/ "$classic_list"
 
 ROOT_DIR="$ROOT_DIR" UI_LIST="$list" node <<'JS'
 const fs = require("fs");

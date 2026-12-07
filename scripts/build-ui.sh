@@ -3,9 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 CONSOLE_DIR="$ROOT_DIR/console"
-CLASSIC_DIR="$ROOT_DIR/frontend"
 UI_STATIC_DIR="$ROOT_DIR/internal/ui/static"
-UI_CLASSIC_DIR="$ROOT_DIR/internal/ui/classic"
 
 ensure_deps() {
   if [[ ! -x "$1/node_modules/.bin/vite" ]]; then
@@ -13,14 +11,6 @@ ensure_deps() {
     (cd "$1" && npm ci)
   fi
 }
-
-echo "[ui] check locales (console/src/locales) and build classic console (base=/ui-classic/)"
-ensure_deps "$CLASSIC_DIR"
-(
-  cd "$CLASSIC_DIR"
-  npm run test:locales
-  VITE_BASE=/ui-classic/ npm run build
-)
 
 echo "[ui] test and build Console (base=/ui/)"
 ensure_deps "$CONSOLE_DIR"
@@ -41,8 +31,7 @@ sync_dist() {
 }
 
 sync_dist "$CONSOLE_DIR/dist" "$UI_STATIC_DIR"
-sync_dist "$CLASSIC_DIR/dist" "$UI_CLASSIC_DIR"
 
 "$ROOT_DIR/scripts/check-ui-bundle.sh"
 
-echo "[ui] done: /ui/ serves the Console, /ui-classic/ the classic console"
+echo "[ui] done: /ui/ serves the Console"

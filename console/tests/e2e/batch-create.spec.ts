@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { handleMockRequest } from '../../../frontend/src/mocks/mock-handler.js'
+import { handleMockRequest } from './mocks/mock-handler.js'
 import { registerMockRoutes } from './fixtures/mock-routes'
 
 function validBatchItem(name: string, clusterKey: string, port: number) {

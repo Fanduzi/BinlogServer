@@ -113,7 +113,7 @@ jobs:
         run: go test -race -count=1 -timeout 30m ./...
 
   unit-and-e2e:
-    if: ${{ !github.event.inputs.e2e_profile || (github.event.inputs.e2e_profile != 'cluster-roles' && github.event.inputs.e2e_profile != 'observability' && github.event.inputs.e2e_profile != 'worker-crash-recovery' && github.event.inputs.e2e_profile != 'sigstop-takeover' && github.event.inputs.e2e_profile != 'fault-matrix' && github.event.inputs.e2e_profile != 'rolling-upgrade' && github.event.inputs.e2e_profile != 'gtid-purge' && github.event.inputs.e2e_profile != 'gtid-pitr' && github.event.inputs.e2e_profile != 'coverage' && github.event.inputs.e2e_profile != 'source-switchover' && github.event.inputs.e2e_profile != 'verify' && github.event.inputs.e2e_profile != 'upgrade-failback' && github.event.inputs.e2e_profile != 'tls') }}
+    if: ${{ !github.event.inputs.e2e_profile || github.event.inputs.e2e_profile == 'quick' || github.event.inputs.e2e_profile == 'full' }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
@@ -134,11 +134,11 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Check Console locale messages
-        working-directory: frontend
+      - name: Test Console unit and locale catalog
+        working-directory: console
         run: |
           npm ci
-          npm run test:locales
+          npm test
 
       - name: Check embedded Console bundle and PITR markers
         run: ./scripts/check-ui-bundle.sh

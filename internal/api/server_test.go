@@ -3115,19 +3115,6 @@ func TestUI_RootRedirectAndDashboardPage(t *testing.T) {
 	if src := consoleScriptPath(t, uiResp.Body.String()); !strings.HasPrefix(src, "/ui/assets/") {
 		t.Fatalf("console entry %q is not under /ui/assets/", src)
 	}
-
-	// The classic Vue console stays at /ui-classic/ for one release.
-	classicResp := httptest.NewRecorder()
-	handler.ServeHTTP(classicResp, httptest.NewRequest(http.MethodGet, "/ui-classic/", nil))
-	if classicResp.Code != http.StatusOK || !bytes.Contains(classicResp.Body.Bytes(), []byte(`id="app"`)) {
-		t.Fatalf("expected /ui-classic/ 200 with the Vue mount root, got %d body=%s", classicResp.Code, classicResp.Body.String())
-	}
-	classicSrc := scriptPathWithPrefix(t, classicResp.Body.String(), "/ui-classic/")
-	assetResp := httptest.NewRecorder()
-	handler.ServeHTTP(assetResp, httptest.NewRequest(http.MethodGet, classicSrc, nil))
-	if assetResp.Code != http.StatusOK || assetResp.Body.Len() == 0 {
-		t.Fatalf("expected classic asset %s 200 with a body, got %d", classicSrc, assetResp.Code)
-	}
 }
 
 // TestAPI_Summary 验证相关行为。

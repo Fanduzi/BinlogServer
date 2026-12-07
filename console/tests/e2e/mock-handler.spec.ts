@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test'
 
 test('shared mock handler returns healthy dashboard payload', async () => {
-  const moduleUrl = new URL('../../../frontend/src/mocks/mock-handler.js', import.meta.url).href
+  const moduleUrl = new URL('./mocks/mock-handler.js', import.meta.url).href
   const { handleMockRequest } = await import(moduleUrl)
 
   const response = handleMockRequest({
@@ -23,7 +23,7 @@ test('shared mock handler returns healthy dashboard payload', async () => {
 })
 
 test('shared mock handler returns one dashboard materialization for page, summary, and source counts', async () => {
-  const moduleUrl = new URL('../../../frontend/src/mocks/mock-handler.js', import.meta.url).href
+  const moduleUrl = new URL('./mocks/mock-handler.js', import.meta.url).href
   const { handleMockRequest } = await import(moduleUrl)
 
   const response = handleMockRequest({
@@ -50,7 +50,7 @@ test('shared mock handler returns one dashboard materialization for page, summar
 })
 
 test('shared mock handler uses the same source identity for lookup and dashboard filters', async () => {
-  const moduleUrl = new URL('../../../frontend/src/mocks/mock-handler.js', import.meta.url).href
+  const moduleUrl = new URL('./mocks/mock-handler.js', import.meta.url).href
   const { createMockSession } = await import(moduleUrl)
   const session = createMockSession({ scenario: 'empty' })
 
@@ -122,7 +122,7 @@ test('shared mock handler uses the same source identity for lookup and dashboard
 })
 
 test('shared mock handler loopback identity matches SameSourceHost accept/reject set', async () => {
-  const moduleUrl = new URL('../../../frontend/src/mocks/mock-handler.js', import.meta.url).href
+  const moduleUrl = new URL('./mocks/mock-handler.js', import.meta.url).href
   const { createMockSession } = await import(moduleUrl)
   const session = createMockSession({ scenario: 'empty' })
 
@@ -174,7 +174,7 @@ test('shared mock handler loopback identity matches SameSourceHost accept/reject
 })
 
 test('adopt attaches source to a leftover id, omits the password, and start works only after that', async () => {
-  const moduleUrl = new URL('../../../frontend/src/mocks/mock-handler.js', import.meta.url).href
+  const moduleUrl = new URL('./mocks/mock-handler.js', import.meta.url).href
   const { createMockSession } = await import(moduleUrl)
   const session = createMockSession({ scenario: 'disk-leftover' })
   const body = {

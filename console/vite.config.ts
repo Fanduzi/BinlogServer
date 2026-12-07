@@ -39,8 +39,6 @@ export default defineConfig(({ mode }) => {
         '/healthz': { target: apiTarget, changeOrigin: true },
         // Auth discovery (GET /auth/config, anonymous).
         '/auth': { target: apiTarget, changeOrigin: true },
-        // The classic console, for side-by-side checks.
-        '/ui-classic': { target: apiTarget, changeOrigin: true },
       },
     },
   }

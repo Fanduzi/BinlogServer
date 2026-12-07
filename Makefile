@@ -13,7 +13,7 @@ help:
 	@echo "  make build-linux [VERSION=vX.Y.Z] # build a Linux amd64 binary with CGO disabled for older glibc hosts"
 	@echo "  make check-linux-compat [VERSION=vX.Y.Z] # build Linux amd64 and assert no dynamic glibc dependency"
 	@echo "  make check-linux-release-archive VERSION=vX.Y.Z # verify required assets and glibc safety in the Linux amd64 release tar.gz"
-	@echo "  make ui-build                   # test+build console -> internal/ui/static (/ui/), frontend -> internal/ui/classic (/ui-classic/), check ESM plus Console markers"
+	@echo "  make ui-build                   # test+build console -> internal/ui/static (/ui/), check ESM plus Console markers"
 	@echo "  make release-assets VERSION=v0.1.0 # build release archives + checksums for darwin/linux amd64/arm64"
 	@echo "  make release-check [VERSION=vX.Y.Z] # before tagging: notes (EN+zh), CHANGELOG, no stale previous version (file:line), release surfaces; then the full config + releaseprep go tests (default v\$$(cat VERSION))"
 	@echo "  make release-check-test         # tests of the release-check gate (fake complete and incomplete releases)"

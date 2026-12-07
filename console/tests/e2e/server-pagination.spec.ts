@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { createMockSession } from '../../../frontend/src/mocks/mock-handler.js'
+import { createMockSession } from './mocks/mock-handler.js'
 import { registerMockRoutes } from './fixtures/mock-routes'
 
 test('task list requests server pages and keeps the server total', async ({ page }) => {

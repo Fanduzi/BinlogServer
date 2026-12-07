@@ -28,7 +28,7 @@
     "internal/tasks/verifier.go": 837
   },
   "test_files": {
-    "internal/api/server_test.go": 4922,
+    "internal/api/server_test.go": 4911,
     "internal/app/smoke_test.go": 1433,
     "internal/assurance/verify_coverage_test.go": 832,
     "internal/assurance/verify_queue_test.go": 846,

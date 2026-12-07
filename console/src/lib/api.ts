@@ -314,7 +314,7 @@ export async function listPITRReplay(id: string | number, w: PitrWindow) {
 
 export async function downloadTaskFile(id: string | number, name: string): Promise<Blob> {
   const path = `/api/tasks/${encodeURIComponent(String(id))}/files/${encodeURIComponent(name)}`
-  const { data } = await http.get(path, { responseType: 'blob' })
+  const { data } = await http.get(path, { responseType: 'blob', timeout: 0 })
   return data
 }
 
@@ -332,7 +332,7 @@ export async function downloadReplayArchive(id: string | number, w?: PitrWindow)
     const start = String(w?.start || '').trim()
     if (start) params.start_datetime = start
   }
-  const { data } = await http.get(path, { params, responseType: 'blob' })
+  const { data } = await http.get(path, { params, responseType: 'blob', timeout: 0 })
   return data
 }
 

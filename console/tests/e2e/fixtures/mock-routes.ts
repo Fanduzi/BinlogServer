@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import { createMockSession } from '../../../../frontend/src/mocks/mock-handler.js'
+import { createMockSession } from '../mocks/mock-handler.js'
 import type { MockScenario } from './mock-data'
 
 export interface MockRouteOptions {

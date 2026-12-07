@@ -44,10 +44,10 @@ if [[ "$BUILD_UI" == "1" ]]; then
   cp -R "$UI_STATIC_DIR/." "$ui_backup_dir/" 2>/dev/null || true
   trap restore_ui_static EXIT
 
-  if [[ ! -x "$ROOT_DIR/frontend/node_modules/.bin/vite" ]]; then
-    echo "[release] frontend deps missing; run npm ci"
+  if [[ ! -x "$ROOT_DIR/console/node_modules/.bin/vite" ]]; then
+    echo "[release] console deps missing; run npm ci"
     (
-      cd "$ROOT_DIR/frontend"
+      cd "$ROOT_DIR/console"
       npm ci
     )
   fi

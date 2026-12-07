@@ -40,8 +40,8 @@ type allowedIf struct {
 var allowedIfs = []allowedIf{
 	{"e2e.yml", "", false, "", "${{ !github.event.inputs.e2e_profile }}",
 		"runs unless a manual e2e run picks a profile; release.yml never sets e2e_profile, so it always runs there"},
-	{"e2e.yml", "unit-and-e2e", false, "", "${{ !github.event.inputs.e2e_profile || (github.event.inputs.e2e_profile != 'cluster-roles' && github.event.inputs.e2e_profile != 'observability' && github.event.inputs.e2e_profile != 'worker-crash-recovery' && github.event.inputs.e2e_profile != 'sigstop-takeover' && github.event.inputs.e2e_profile != 'fault-matrix' && github.event.inputs.e2e_profile != 'rolling-upgrade' && github.event.inputs.e2e_profile != 'gtid-purge' && github.event.inputs.e2e_profile != 'gtid-pitr' && github.event.inputs.e2e_profile != 'coverage' && github.event.inputs.e2e_profile != 'source-switchover' && github.event.inputs.e2e_profile != 'verify' && github.event.inputs.e2e_profile != 'upgrade-failback' && github.event.inputs.e2e_profile != 'tls') }}",
-		"skipped only for a manual run of another profile; with no e2e_profile (every release run) it runs"},
+	{"e2e.yml", "unit-and-e2e", false, "", "${{ !github.event.inputs.e2e_profile || github.event.inputs.e2e_profile == 'quick' || github.event.inputs.e2e_profile == 'full' }}",
+		"runs with no e2e_profile (every release run) or manual quick/full profile"},
 	{"e2e.yml", "", false, "", "${{ !github.event.inputs.e2e_profile || github.event.inputs.e2e_profile == '{profile}' }}",
 		"a profile job runs with no profile (every release run) or its own"},
 	{"e2e.yml", "", true, "", "failure()",
@@ -284,7 +284,7 @@ func TestGateFindingsFindsEveryLevel(t *testing.T) {
 // table and say to update the row, not that a gate was skipped or that the
 // row should go.
 func TestAllowedIfsMessagesSayWhatToDo(t *testing.T) {
-	cond := strings.Replace(allowedIfs[1].expr, ") }}", " && github.event.inputs.e2e_profile != 'new-profile') }}", 1)
+	cond := strings.Replace(allowedIfs[1].expr, " }}", " || github.event.inputs.e2e_profile == 'new-profile' }}", 1)
 	files := map[string]string{
 		"release.yml": "jobs:\n  ci:\n    uses: ./.github/workflows/e2e.yml\n  release:\n    needs: [ci]\n",
 		"e2e.yml":     "jobs:\n  unit-and-e2e:\n    if: " + cond + "\n",

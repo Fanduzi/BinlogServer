@@ -1,4 +1,4 @@
-import { mockScenarios } from '../../../../frontend/src/mocks/mock-data.js'
+import { mockScenarios } from '../mocks/mock-data.js'
 
 export type MockScenario =
   | 'empty'
