@@ -10,7 +10,7 @@
     "internal/swaggerdocs/docs.go": "go run github.com/swaggo/swag/cmd/swag@v1.16.6 init -g cmd/binlog-server/main.go -o internal/swaggerdocs --parseInternal"
   },
   "files": {
-    "internal/api/handlers_tasks.go": 1695,
+    "internal/api/handlers_tasks.go": 1640,
     "internal/app/app.go": 1527,
     "internal/assurance/chain.go": 832,
     "internal/assurance/mutants/kill.go": 897,
@@ -49,7 +49,6 @@
     "internal/upload/s3_uploader_test.go": 1094
   },
   "complex_functions": {
-    "internal/api:Server.handleTaskAction": 54,
     "internal/app:App.Run": 77,
     "internal/assurance:Chain.CheckBody": 42,
     "internal/assurance:closes": 56,
@@ -81,9 +80,8 @@
     "internal/tasks:TestStandaloneRestart_DiscoversLeftoverDirectories": 52
   },
   "long_functions": {
-    "internal/api:Server.handleTaskAction": 159,
     "internal/app:App.Run": 331,
-    "internal/config:LoadConfigWithEncryption": 326,
+    "internal/config:LoadConfigWithEncryption": 325,
     "internal/healthstore/storetest:Run": 196,
     "internal/replication:MySQLRunner.enrollSealedUploads": 154,
     "internal/replication:MySQLRunner.resolveRunStart": 160,
@@ -93,7 +91,6 @@
     "internal/tasks:planLegacyFailback": 216
   },
   "statement_functions": {
-    "internal/api:Server.handleTaskAction": 121,
     "internal/app:App.Run": 188,
     "internal/config:LoadConfigWithEncryption": 111,
     "internal/tasks:Evaluator.evaluate": 116,

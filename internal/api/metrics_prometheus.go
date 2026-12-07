@@ -33,6 +33,7 @@ func RuntimeMetricsHandler() http.Handler {
 }
 
 type apiMetricsCollector struct {
+	ctx         context.Context
 	tasks       taskService
 	observation []tasks.Task
 	// listErr is the task list read error. The scrape still answers: it says
@@ -56,8 +57,12 @@ type apiMetricsCollector struct {
 	sourceUpDesc            *prometheus.Desc
 }
 
-func newAPIMetricsCollector(taskSvc taskService, observation []tasks.Task) *apiMetricsCollector {
+func newAPIMetricsCollector(ctx context.Context, taskSvc taskService, observation []tasks.Task) *apiMetricsCollector {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	return &apiMetricsCollector{
+		ctx:         ctx,
 		tasks:       taskSvc,
 		observation: observation,
 		sourceUpDesc: prometheus.NewDesc(
@@ -239,7 +244,7 @@ func (c *apiMetricsCollector) Collect(ch chan<- prometheus.Metric) {
 	checkpointByTask := make(map[string]binlog.Checkpoint, len(items))
 	checkpointAgeEmitted := false
 	for _, task := range items {
-		checkpoint, ok, err := c.tasks.GetCheckpoint(context.Background(), task.ID)
+		checkpoint, ok, err := c.tasks.GetCheckpoint(c.ctx, task.ID)
 		if !c.sourceRead(ch, task.ID, "checkpoint", err) || !ok {
 			continue
 		}
@@ -416,10 +421,20 @@ func countUploadFailures(taskSvc taskService, items []tasks.Task) int64 {
 	return uploadFailuresTotal
 }
 
+const maxInFlightMetricsScrapes = 4
+
 func newMetricsHandler(taskSvc taskService) http.Handler {
+	sem := make(chan struct{}, maxInFlightMetricsScrapes)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+		default:
+			http.Error(w, "too many concurrent metrics scrapes", http.StatusServiceUnavailable)
+			return
+		}
 		items, err := taskSvc.ListClusterObservation(r.Context())
-		collector := newAPIMetricsCollector(taskSvc, items)
+		collector := newAPIMetricsCollector(r.Context(), taskSvc, items)
 		collector.listErr = err
 		// Collect the task metrics first: their source reads report findings,
 		// and finding_open below must show them in this same scrape.
@@ -437,7 +452,7 @@ func newMetricsHandler(taskSvc taskService) http.Handler {
 		} else {
 			registry.MustRegister(newHealthCollector(nil))
 		}
-		promhttp.HandlerFor(registry, promhttp.HandlerOpts{}).ServeHTTP(w, r)
+		promhttp.HandlerFor(registry, promhttp.HandlerOpts{MaxRequestsInFlight: maxInFlightMetricsScrapes}).ServeHTTP(w, r)
 	})
 }
 

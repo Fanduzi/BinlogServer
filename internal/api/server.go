@@ -81,7 +81,9 @@ func NewServer(taskSvc taskService, opts ...ServerOption) http.Handler {
 
 	gin.SetMode(gin.ReleaseMode)
 	engine := gin.New()
+	engine.HandleMethodNotAllowed = true
 	engine.Use(gin.Recovery())
+	engine.Use(securityHeadersMiddleware())
 
 	s := &Server{
 		tasks:          taskSvc,
@@ -102,11 +104,6 @@ func (s *Server) routes() {
 		s.gin.Use(tracingMiddleware(s.tracing))
 	}
 
-	// 添加速率限制中间件（应用于所有路由）。
-	if s.rateLimiter != nil && s.rateLimiter.config.Enabled {
-		s.gin.Use(RateLimitMiddleware(s.rateLimiter))
-	}
-
 	s.gin.GET("/healthz", gin.WrapF(s.handleHealth))
 	// Anonymous: names the auth header only, never a credential.
 	s.gin.GET("/auth/config", s.handleAuthConfig)
@@ -117,7 +114,10 @@ func (s *Server) routes() {
 	metricsHandlers = append(metricsHandlers, gin.WrapF(s.handleMetrics))
 	s.gin.GET("/metrics", metricsHandlers...)
 
-	apiHandlers := []gin.HandlerFunc{}
+	apiHandlers := []gin.HandlerFunc{maxBodySizeMiddleware(maxAPIRequestBodyBytes)}
+	if s.rateLimiter != nil && s.rateLimiter.config.Enabled {
+		apiHandlers = append(apiHandlers, RateLimitMiddleware(s.rateLimiter))
+	}
 	if s.auth.Enabled && s.auth.ProtectAPI {
 		apiHandlers = append(apiHandlers, s.authMiddleware())
 	}
@@ -134,7 +134,27 @@ func (s *Server) routes() {
 	apiGroup.DELETE("/alerts/waive", gin.WrapF(s.handleAlertsWaive))
 	apiGroup.POST("/tasks", gin.WrapF(s.handleTasks))
 	apiGroup.GET("/tasks", gin.WrapF(s.handleTasks))
-	apiGroup.Any("/tasks/*path", gin.WrapF(s.handleTaskAction))
+	apiGroup.POST("/tasks/batch", gin.WrapF(s.handleTaskBatch))
+	apiGroup.GET("/tasks/:id", func(c *gin.Context) { s.handleTaskEntity(c.Writer, c.Request, c.Param("id")) })
+	apiGroup.PUT("/tasks/:id", func(c *gin.Context) { s.handleTaskEntity(c.Writer, c.Request, c.Param("id")) })
+	apiGroup.DELETE("/tasks/:id", func(c *gin.Context) { s.handleTaskEntity(c.Writer, c.Request, c.Param("id")) })
+	apiGroup.POST("/tasks/:id/start", func(c *gin.Context) { s.handleTaskStartStop(c.Writer, c.Param("id"), true) })
+	apiGroup.POST("/tasks/:id/stop", func(c *gin.Context) { s.handleTaskStartStop(c.Writer, c.Param("id"), false) })
+	apiGroup.POST("/tasks/:id/adopt", func(c *gin.Context) { s.handleAdoptDiskBackup(c.Writer, c.Request, c.Param("id")) })
+	apiGroup.GET("/tasks/:id/checkpoint", func(c *gin.Context) { s.handleTaskCheckpoint(c.Writer, c.Request, c.Param("id")) })
+	apiGroup.GET("/tasks/:id/events", func(c *gin.Context) { s.handleTaskEvents(c.Writer, c.Request, c.Param("id")) })
+	apiGroup.GET("/tasks/:id/files", func(c *gin.Context) { s.handleTaskFiles(c.Writer, c.Request, c.Param("id")) })
+	apiGroup.Any("/tasks/:id/files/*name", s.handleTaskFileRoute)
+	apiGroup.GET("/tasks/:id/replay", func(c *gin.Context) { s.handleTaskReplay(c.Writer, c.Request, c.Param("id")) })
+	apiGroup.GET("/tasks/:id/replay/archive", func(c *gin.Context) { s.handleTaskReplayArchive(c.Writer, c.Request, c.Param("id")) })
+	apiGroup.GET("/tasks/:id/window", func(c *gin.Context) { s.handleTaskRecoveryWindow(c.Writer, c.Request, c.Param("id")) })
+	apiGroup.GET("/tasks/:id/findings", func(c *gin.Context) { s.handleTaskFindings(c.Writer, c.Request, c.Param("id")) })
+	apiGroup.GET("/tasks/:id/replication", func(c *gin.Context) { s.handleTaskReplication(c.Writer, c.Request, c.Param("id")) })
+	apiGroup.GET("/tasks/:id/lease", func(c *gin.Context) { s.handleTaskLease(c.Writer, c.Request, c.Param("id")) })
+	apiGroup.GET("/tasks/:id/runs", func(c *gin.Context) { s.handleTaskRuns(c.Writer, c.Request, c.Param("id")) })
+	apiGroup.GET("/tasks/:id/upload-failures/reasons", func(c *gin.Context) { s.handleTaskUploadFailureReasons(c.Writer, c.Request, c.Param("id")) })
+	apiGroup.Any("/tasks/:id/coverage", func(c *gin.Context) { s.handleCoverageAction(c.Writer, c.Request, c.Param("id"), "coverage") })
+	apiGroup.Any("/tasks/:id/restore-plan", func(c *gin.Context) { s.handleCoverageAction(c.Writer, c.Request, c.Param("id"), "restore-plan") })
 	swaggerHandler := ginSwagger.WrapHandler(swaggerfiles.Handler)
 	// /ui/* stays anonymous. A browser cannot send Authorization on the address bar,
 	// and the Console collects the bearer token after it loads.
@@ -149,6 +169,27 @@ func (s *Server) routes() {
 	s.gin.GET("/", func(c *gin.Context) {
 		c.Redirect(http.StatusFound, "/ui/")
 	})
+}
+
+const maxAPIRequestBodyBytes int64 = 4 << 20
+
+func maxBodySizeMiddleware(limit int64) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c.Request.Body != nil {
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
+		}
+		c.Next()
+	}
+}
+
+func securityHeadersMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		h := c.Writer.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		c.Next()
+	}
 }
 
 // ServeHTTP 实现 http.Handler 接口。

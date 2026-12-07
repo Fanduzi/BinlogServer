@@ -102,6 +102,7 @@ func ForgetFile(path string) {
 	contentsCache.forget(path)
 	summaryCache.forget(path)
 	sealedCorruptCache.forget(path)
+	windowSegmentCache.forgetPrefix(path + "\x00")
 	damageCache.forgetPrefix(path + "\x00")
 	sealSumsCache.forget(path)
 	sealSumsCache.forget(filepath.Join(filepath.Dir(path), SealSumsFileName))

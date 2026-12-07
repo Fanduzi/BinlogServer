@@ -2,12 +2,15 @@ package api
 
 import (
 	"errors"
+	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -28,22 +31,26 @@ func tracingMiddleware(cfg TracingConfig) gin.HandlerFunc {
 			route = c.Request.URL.Path
 		}
 		spanName := c.Request.Method + " " + route
-		ctx, span := tracer.Start(c.Request.Context(), spanName, trace.WithSpanKind(trace.SpanKindServer))
+		parentCtx := otel.GetTextMapPropagator().Extract(c.Request.Context(), propagation.HeaderCarrier(c.Request.Header))
+		ctx, span := tracer.Start(parentCtx, spanName, trace.WithSpanKind(trace.SpanKindServer))
 		span.SetAttributes(
 			attribute.String("service.name", serviceName),
 			attribute.String("http.method", c.Request.Method),
 			attribute.String("http.route", route),
-			attribute.String("http.target", c.Request.URL.RequestURI()),
+			attribute.String("http.target", c.Request.URL.Path),
 		)
 
 		c.Request = c.Request.WithContext(ctx)
 		c.Next()
 
-		span.SetAttributes(attribute.Int("http.status_code", c.Writer.Status()))
+		status := c.Writer.Status()
+		span.SetAttributes(attribute.Int("http.status_code", status))
 		if len(c.Errors) > 0 {
 			err := errors.New(c.Errors.String())
 			span.RecordError(err)
 			span.SetStatus(codes.Error, err.Error())
+		} else if status >= http.StatusInternalServerError {
+			span.SetStatus(codes.Error, fmt.Sprintf("http %d", status))
 		}
 		span.End()
 	}

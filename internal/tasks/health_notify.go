@@ -4,18 +4,20 @@ import (
 	"context"
 	"log"
 	"sync"
+	"unicode/utf8"
 
 	"binlog_server/internal/health"
 	"binlog_server/internal/notify"
 )
+
+const maxUndeliveredNotifyEvents = 500
 
 // HealthNotifier posts one batch. notify.Webhook is the implementation.
 type HealthNotifier interface {
 	Post(ctx context.Context, events []notify.Event) error
 }
 
-// notifyState dedups delivery for one process.
-// ponytail: one mutex around the POST; split per task if webhook latency stalls evaluation.
+// notifyState dedups delivery for one process and bounds unsent backlog.
 type notifyState struct {
 	mu          sync.Mutex
 	told        map[string]health.Status
@@ -28,7 +30,6 @@ func (e *Evaluator) publish(ctx context.Context, h health.TaskHealth, ts []healt
 	}
 	n := e.notices
 	n.mu.Lock()
-	defer n.mu.Unlock()
 	if n.told == nil {
 		n.told = map[string]health.Status{}
 	}
@@ -67,19 +68,28 @@ func (e *Evaluator) publish(ctx context.Context, h health.TaskHealth, ts []healt
 			At:       t.At,
 		})
 	}
-	if len(events) == 0 && len(n.undelivered) == 0 {
-		n.told[h.TaskID] = h.Status
-		return
-	}
-	batch := append(append([]notify.Event{}, n.undelivered...), events...)
-	if err := e.cfg.Notify.Post(ctx, batch); err != nil {
-		n.undelivered = batch
-		n.told[h.TaskID] = h.Status
-		log.Printf("health webhook task=%s: %v", h.TaskID, err)
-		return
-	}
-	n.undelivered = nil
 	n.told[h.TaskID] = h.Status
+	if len(events) == 0 && len(n.undelivered) == 0 {
+		n.mu.Unlock()
+		return
+	}
+	batch := capNotifyEvents(append(append([]notify.Event(nil), n.undelivered...), events...))
+	n.undelivered = nil
+	n.mu.Unlock()
+
+	if err := e.cfg.Notify.Post(ctx, batch); err != nil {
+		n.mu.Lock()
+		n.undelivered = capNotifyEvents(append(batch, n.undelivered...))
+		n.mu.Unlock()
+		log.Printf("health webhook task=%s: %v", h.TaskID, err)
+	}
+}
+
+func capNotifyEvents(events []notify.Event) []notify.Event {
+	if len(events) <= maxUndeliveredNotifyEvents {
+		return events
+	}
+	return append([]notify.Event(nil), events[len(events)-maxUndeliveredNotifyEvents:]...)
 }
 
 func shouldTellHealth(prev, cur health.Status) bool {
@@ -93,8 +103,13 @@ func shouldTellHealth(prev, cur health.Status) bool {
 }
 
 func clipDetail(s string) string {
-	if len(s) > 1024 {
-		return s[:1024]
+	const limit = 1024
+	if len(s) <= limit {
+		return s
 	}
-	return s
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }

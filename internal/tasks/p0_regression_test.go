@@ -7,9 +7,11 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"binlog_server/internal/health"
 	"binlog_server/internal/healthstore"
+	"binlog_server/internal/notify"
 )
 
 type deleteRaceTaskStore struct {
@@ -158,5 +160,22 @@ func TestExecDrillPipe_FailsWhenUpstreamClientFails(t *testing.T) {
 	)
 	if err == nil || !strings.Contains(err.Error(), "upstream-boom") {
 		t.Fatalf("execDrillPipe hid upstream failure: err=%v", err)
+	}
+}
+
+func TestHealthNotify_BoundsQueueAndClipsUTF8Cleanly(t *testing.T) {
+	many := make([]notify.Event, maxUndeliveredNotifyEvents+50)
+	for i := range many {
+		many[i] = notify.Event{TaskID: "1", Detail: strings.Repeat("a", 1)}
+	}
+	capped := capNotifyEvents(many)
+	if len(capped) != maxUndeliveredNotifyEvents {
+		t.Fatalf("capNotifyEvents len = %d, want %d", len(capped), maxUndeliveredNotifyEvents)
+	}
+
+	chinese := strings.Repeat("汉", 400) // 1200 bytes (> 1024, 3 bytes per rune)
+	clipped := clipDetail(chinese)
+	if len(clipped) > 1024 || !utf8.ValidString(clipped) {
+		t.Fatalf("clipDetail produced invalid UTF-8 or exceeded limit: len=%d valid=%v", len(clipped), utf8.ValidString(clipped))
 	}
 }

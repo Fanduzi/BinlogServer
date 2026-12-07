@@ -19,6 +19,7 @@ import (
 	"binlog_server/internal/binlog"
 	"binlog_server/internal/tasks"
 
+	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
 	validator "github.com/go-playground/validator/v10"
 )
@@ -429,171 +430,103 @@ func (s *Server) handleTaskBatch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, results)
 }
 
-// handleTaskAction 处理 start/stop 等任务动作请求。
-func (s *Server) handleTaskAction(w http.ResponseWriter, r *http.Request) {
-	path := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/tasks/"), "/")
-	if path == "" {
-		http.NotFound(w, r)
+// handleTaskFileRoute dispatches /api/tasks/:id/files/*name so retry-upload
+// and segment downloads preserve explicit 405/400 status codes.
+func (s *Server) handleTaskFileRoute(c *gin.Context) {
+	taskID := c.Param("id")
+	name := strings.TrimPrefix(c.Param("name"), "/")
+	if name == "" {
+		http.NotFound(c.Writer, c.Request)
 		return
 	}
-	parts := strings.Split(path, "/")
-	if parts[0] == "" {
-		http.NotFound(w, r)
+	if name == "retry-upload" {
+		s.handleTaskRetryUpload(c.Writer, c.Request, taskID)
 		return
 	}
+	s.handleTaskFileDownload(c.Writer, c.Request, taskID, name)
+}
 
-	taskID := parts[0]
-	if len(parts) == 1 && taskID == "batch" {
-		s.handleTaskBatch(w, r)
-		return
-	}
-	// /api/tasks/{id}
-	if len(parts) == 1 {
-		s.handleTaskEntity(w, r, taskID)
-		return
-	}
-	// /api/tasks/{id}/files/retry-upload and /api/tasks/{id}/files/{name}
-	if len(parts) >= 3 && parts[1] == "files" {
-		if len(parts) == 3 && parts[2] == "retry-upload" {
-			s.handleTaskRetryUpload(w, r, taskID)
-			return
-		}
-		s.handleTaskFileDownload(w, r, taskID, strings.Join(parts[2:], "/"))
-		return
-	}
-	// /api/tasks/{id}/replay/archive
-	if len(parts) == 3 && parts[1] == "replay" && parts[2] == "archive" {
-		s.handleTaskReplayArchive(w, r, taskID)
-		return
-	}
-	// /api/tasks/{id}/upload-failures/reasons
-	if len(parts) == 3 && parts[1] == "upload-failures" && parts[2] == "reasons" {
-		s.handleTaskUploadFailureReasons(w, r, taskID)
-		return
-	}
-	if len(parts) != 2 {
-		http.NotFound(w, r)
-		return
-	}
-	action := parts[1]
-
-	if action == "coverage" || action == "restore-plan" {
-		s.handleCoverageAction(w, r, taskID, action)
-		return
-	}
-	if r.Method != http.MethodPost {
-		if r.Method == http.MethodGet && action == "checkpoint" {
-			checkpoint, ok, err := s.tasks.ResumePosition(r.Context(), taskID)
-			if err != nil {
-				if errors.Is(err, tasks.ErrTaskNotFound) {
-					http.Error(w, err.Error(), http.StatusNotFound)
-					return
-				}
-				writeServerError(w, err)
-				return
-			}
-			if !ok {
-				http.Error(w, "checkpoint not found", http.StatusNotFound)
-				return
-			}
-			writeJSON(w, http.StatusOK, checkpointResponseOf(checkpoint))
-			return
-		}
-		if r.Method == http.MethodGet && action == "events" {
-			events, err := s.tasks.ListEvents(taskID, parseLimit(r, 200))
-			if err != nil {
-				if errors.Is(err, tasks.ErrTaskNotFound) {
-					http.Error(w, err.Error(), http.StatusNotFound)
-					return
-				}
-				writeServerError(w, err)
-				return
-			}
-			writeJSON(w, http.StatusOK, events)
-			return
-		}
-		if r.Method == http.MethodGet && action == "files" {
-			files, err := s.tasks.ListFiles(taskID, parseLimit(r, 200))
-			if err != nil {
-				if errors.Is(err, tasks.ErrTaskNotFound) {
-					http.Error(w, err.Error(), http.StatusNotFound)
-					return
-				}
-				writeServerError(w, err)
-				return
-			}
-			files = tasks.FilePositionsForAPI(files)
-			if chain, ok := s.taskSourceChain(taskID); ok {
-				files = tasks.AnnotateFileSources(files, chain)
-			}
-			writeJSON(w, http.StatusOK, files)
-			return
-		}
-		if r.Method == http.MethodGet && action == "replay" {
-			s.handleTaskReplay(w, r, taskID)
-			return
-		}
-		if r.Method == http.MethodGet && action == "window" {
-			s.handleTaskRecoveryWindow(w, r, taskID)
-			return
-		}
-		if r.Method == http.MethodGet && action == "findings" {
-			s.handleTaskFindings(w, r, taskID)
-			return
-		}
-		if r.Method == http.MethodGet && action == "replication" {
-			task, err := s.tasks.GetTask(taskID)
-			if err != nil {
-				if errors.Is(err, tasks.ErrTaskNotFound) {
-					http.Error(w, err.Error(), http.StatusNotFound)
-					return
-				}
-				writeServerError(w, err)
-				return
-			}
-			progress, ok, err := s.tasks.GetReplicationProgress(taskID)
-			if err != nil {
-				if errors.Is(err, tasks.ErrTaskNotFound) {
-					http.Error(w, err.Error(), http.StatusNotFound)
-					return
-				}
-				writeServerError(w, err)
-				return
-			}
-			writeJSON(w, http.StatusOK, buildReplicationResponse(task, progress, ok, time.Now(), defaultDelayThresholdSeconds))
-			return
-		}
-		if r.Method == http.MethodGet && action == "lease" {
-			s.handleTaskLease(w, r, taskID)
-			return
-		}
-		if r.Method == http.MethodGet && action == "runs" {
-			s.handleTaskRuns(w, r, taskID)
-			return
-		}
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
+func (s *Server) handleTaskStartStop(w http.ResponseWriter, taskID string, start bool) {
 	var err error
-	switch action {
-	case "adopt":
-		s.handleAdoptDiskBackup(w, r, taskID)
-		return
-	case "start":
+	if start {
 		err = s.tasks.StartTask(taskID)
-	case "stop":
+	} else {
 		err = s.tasks.StopTask(taskID)
-	default:
-		http.NotFound(w, r)
-		return
 	}
-
 	if err != nil {
 		writeTaskActionError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleTaskCheckpoint(w http.ResponseWriter, r *http.Request, taskID string) {
+	checkpoint, ok, err := s.tasks.ResumePosition(r.Context(), taskID)
+	if err != nil {
+		if errors.Is(err, tasks.ErrTaskNotFound) {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		writeServerError(w, err)
+		return
+	}
+	if !ok {
+		http.Error(w, "checkpoint not found", http.StatusNotFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, checkpointResponseOf(checkpoint))
+}
+
+func (s *Server) handleTaskEvents(w http.ResponseWriter, r *http.Request, taskID string) {
+	events, err := s.tasks.ListEvents(taskID, parseLimit(r, 200))
+	if err != nil {
+		if errors.Is(err, tasks.ErrTaskNotFound) {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		writeServerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, events)
+}
+
+func (s *Server) handleTaskFiles(w http.ResponseWriter, r *http.Request, taskID string) {
+	files, err := s.tasks.ListFiles(taskID, parseLimit(r, 200))
+	if err != nil {
+		if errors.Is(err, tasks.ErrTaskNotFound) {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		writeServerError(w, err)
+		return
+	}
+	files = tasks.FilePositionsForAPI(files)
+	if chain, ok := s.taskSourceChain(taskID); ok {
+		files = tasks.AnnotateFileSources(files, chain)
+	}
+	writeJSON(w, http.StatusOK, files)
+}
+
+func (s *Server) handleTaskReplication(w http.ResponseWriter, _ *http.Request, taskID string) {
+	task, err := s.tasks.GetTask(taskID)
+	if err != nil {
+		if errors.Is(err, tasks.ErrTaskNotFound) {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		writeServerError(w, err)
+		return
+	}
+	progress, ok, err := s.tasks.GetReplicationProgress(taskID)
+	if err != nil {
+		if errors.Is(err, tasks.ErrTaskNotFound) {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		writeServerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, buildReplicationResponse(task, progress, ok, time.Now(), defaultDelayThresholdSeconds))
 }
 
 // writeTaskActionError maps a start/stop failure to its status: missing task
@@ -651,6 +584,7 @@ func (s *Server) handleTaskFileDownload(w http.ResponseWriter, r *http.Request, 
 	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.Copy(w, body)
 }
@@ -898,6 +832,7 @@ func (s *Server) handleTaskReplayArchive(w http.ResponseWriter, r *http.Request,
 	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.Copy(w, body)
 }

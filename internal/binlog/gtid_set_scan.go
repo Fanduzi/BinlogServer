@@ -1,6 +1,7 @@
 package binlog
 
 import (
+	"bufio"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -328,6 +329,86 @@ func gtidEventRef(body []byte, offset uint64, hdr []byte) (GTIDEventRef, bool) {
 	return GTIDEventRef{UUID: uuid, Seq: seq, Offset: offset, When: when}, true
 }
 
+// ReadSegmentContentsAndSpan streams one segment in a single pass, returning
+// both its GTID log and copied event time span without buffering the whole
+// segment into memory.
+func ReadSegmentContentsAndSpan(r io.Reader, size int64, sealed bool) (SegmentContents, time.Time, time.Time, bool, error) {
+	var first, last time.Time
+	spanOK := false
+	br := bufio.NewReaderSize(r, 64<<10)
+	log, _, err := scanSegment(br, size, sealed, true, func(hdr, _ []byte) {
+		if !spanEventCounts(hdr[4]) {
+			return
+		}
+		ts := binary.LittleEndian.Uint32(hdr[0:4])
+		if ts == 0 {
+			return
+		}
+		when := time.Unix(int64(ts), 0).UTC()
+		if !spanOK || when.Before(first) {
+			first = when
+		}
+		if !spanOK || when.After(last) {
+			last = when
+		}
+		spanOK = true
+	})
+	if err != nil {
+		return SegmentContents{}, time.Time{}, time.Time{}, false, err
+	}
+	return SegmentContents{Log: log}, first, last, spanOK, nil
+}
+
+type windowSegmentEntry struct {
+	contents SegmentContents
+	first    time.Time
+	last     time.Time
+	spanOK   bool
+	corrupt  bool
+}
+
+var windowSegmentCache stampCache[windowSegmentEntry]
+
+// ReadWindowSegmentAt returns the GTID log and event time span for a local
+// segment file, stamp-cached by (size, mtime, ctime) so repeated /metrics or
+// /window reads avoid re-scanning unchanged segments.
+func ReadWindowSegmentAt(path string, sealed bool) (SegmentContents, time.Time, time.Time, bool, error) {
+	info, err := Stat(path)
+	if err != nil {
+		return SegmentContents{}, time.Time{}, time.Time{}, false, err
+	}
+	st := StampOf(info)
+	key := path + "\x00open"
+	if sealed {
+		key = path + "\x00sealed"
+	}
+	if e, ok := windowSegmentCache.get(key, st); ok {
+		if e.corrupt {
+			return SegmentContents{}, time.Time{}, time.Time{}, false, ErrCorruptEventSize
+		}
+		return e.contents, e.first, e.last, e.spanOK, nil
+	}
+	f, err := Open(path)
+	if err != nil {
+		return SegmentContents{}, time.Time{}, time.Time{}, false, err
+	}
+	contents, first, last, spanOK, scanErr := ReadSegmentContentsAndSpan(f, info.Size(), sealed)
+	closeErr := f.Close()
+	if errors.Is(scanErr, ErrCorruptEventSize) {
+		windowSegmentCache.put(key, st, windowSegmentEntry{corrupt: true})
+		return SegmentContents{}, time.Time{}, time.Time{}, false, scanErr
+	}
+	if scanErr != nil {
+		return SegmentContents{}, time.Time{}, time.Time{}, false, scanErr
+	}
+	if closeErr != nil {
+		return SegmentContents{}, time.Time{}, time.Time{}, false, closeErr
+	}
+	windowSegmentCache.put(key, st, windowSegmentEntry{contents: contents, first: first, last: last, spanOK: spanOK})
+	return contents, first, last, spanOK, nil
+}
+
+// gtidTaggedEventRef decodes a MySQL 8.4 GTID_TAGGED_LOG_EVENT header/body.
 func gtidTaggedEventRef(body []byte, offset uint64, hdr []byte) (GTIDEventRef, bool) {
 	ev := &goreplication.GtidTaggedLogEvent{}
 	if err := ev.Decode(body); err != nil {

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"binlog_server/internal/config"
@@ -57,27 +58,23 @@ func Setup(ctx context.Context, cfg config.LogConfig) (*zap.Logger, func(), erro
 		LocalTime:  true,
 	}
 
-	encoder, err := buildEncoder(cfg.Encoding)
+	stdoutEncoder, fileEncoder, err := buildEncoders(cfg.Encoding)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	writeSyncer := zapcore.NewMultiWriteSyncer(
-		zapcore.AddSync(os.Stdout),
-		zapcore.AddSync(rotatingFile),
-	)
-
-	core := zapcore.NewCore(
-		encoder,
-		writeSyncer,
-		level,
+	core := zapcore.NewTee(
+		zapcore.NewCore(stdoutEncoder, zapcore.AddSync(os.Stdout), level),
+		zapcore.NewCore(fileEncoder, zapcore.AddSync(rotatingFile), level),
 	)
 	logger := zap.New(core, zap.AddCaller(), zap.AddStacktrace(zapcore.ErrorLevel))
 	undoStdLog := zap.RedirectStdLog(logger)
 	zap.ReplaceGlobals(logger)
 
 	stopCh := make(chan struct{})
+	doneCh := make(chan struct{})
 	go func() {
+		defer close(doneCh)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
@@ -92,15 +89,20 @@ func Setup(ctx context.Context, cfg config.LogConfig) (*zap.Logger, func(), erro
 		}
 	}()
 
+	var cleanupOnce sync.Once
 	cleanup := func() {
-		close(stopCh)
-		undoStdLog()
-		_ = logger.Sync()
+		cleanupOnce.Do(func() {
+			close(stopCh)
+			<-doneCh
+			undoStdLog()
+			_ = logger.Sync()
+			_ = rotatingFile.Close()
+		})
 	}
 	return logger, cleanup, nil
 }
 
-func buildEncoder(encoding string) (zapcore.Encoder, error) {
+func buildEncoders(encoding string) (zapcore.Encoder, zapcore.Encoder, error) {
 	switch strings.ToLower(strings.TrimSpace(encoding)) {
 	case "json":
 		encoderCfg := zap.NewProductionEncoderConfig()
@@ -110,13 +112,17 @@ func buildEncoder(encoding string) (zapcore.Encoder, error) {
 		encoderCfg.MessageKey = "msg"
 		encoderCfg.CallerKey = "caller"
 		encoderCfg.EncodeLevel = zapcore.LowercaseLevelEncoder
-		return zapcore.NewJSONEncoder(encoderCfg), nil
+		enc := zapcore.NewJSONEncoder(encoderCfg)
+		return enc, enc, nil
 	case "console":
-		encoderCfg := zap.NewDevelopmentEncoderConfig()
-		encoderCfg.EncodeTime = zapcore.ISO8601TimeEncoder
-		encoderCfg.EncodeLevel = zapcore.CapitalColorLevelEncoder
-		return zapcore.NewConsoleEncoder(encoderCfg), nil
+		stdoutCfg := zap.NewDevelopmentEncoderConfig()
+		stdoutCfg.EncodeTime = zapcore.ISO8601TimeEncoder
+		stdoutCfg.EncodeLevel = zapcore.CapitalColorLevelEncoder
+		fileCfg := zap.NewDevelopmentEncoderConfig()
+		fileCfg.EncodeTime = zapcore.ISO8601TimeEncoder
+		fileCfg.EncodeLevel = zapcore.CapitalLevelEncoder
+		return zapcore.NewConsoleEncoder(stdoutCfg), zapcore.NewConsoleEncoder(fileCfg), nil
 	default:
-		return nil, fmt.Errorf("invalid log encoding %q, allowed: json|console", encoding)
+		return nil, nil, fmt.Errorf("invalid log encoding %q, allowed: json|console", encoding)
 	}
 }

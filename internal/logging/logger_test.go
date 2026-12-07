@@ -1,6 +1,7 @@
 package logging
 
 import (
+	"bytes"
 	"context"
 	"log"
 	"os"
@@ -79,4 +80,14 @@ func TestSetup_RedirectStdLog(t *testing.T) {
 	if info.Size() == 0 {
 		t.Fatal("expected log file to contain data")
 	}
+	raw, readErr := os.ReadFile(logPath)
+	if readErr != nil {
+		t.Fatalf("read log file: %v", readErr)
+	}
+	if bytes.Contains(raw, []byte("\x1b[")) {
+		t.Fatalf("console file log must not contain ANSI color escapes: %q", string(raw))
+	}
+	// Double cleanup must be idempotent and never panic.
+	cleanup()
+	cleanup()
 }

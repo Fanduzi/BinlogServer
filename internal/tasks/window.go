@@ -1,16 +1,59 @@
 package tasks
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
-	"io"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"binlog_server/internal/assurance"
 	"binlog_server/internal/binlog"
 )
+
+type cachedObjectWindow struct {
+	log     binlog.SegmentGTIDLog
+	first   time.Time
+	last    time.Time
+	spanOK  bool
+	corrupt bool
+}
+
+const maxWindowObjectCacheEntries = 2048
+
+var (
+	windowObjectCacheMu sync.Mutex
+	windowObjectCache   = map[string]cachedObjectWindow{}
+)
+
+func lookupWindowObject(key string) (cachedObjectWindow, bool) {
+	windowObjectCacheMu.Lock()
+	defer windowObjectCacheMu.Unlock()
+	v, ok := windowObjectCache[key]
+	return v, ok
+}
+
+func storeWindowObject(key string, v cachedObjectWindow) {
+	windowObjectCacheMu.Lock()
+	defer windowObjectCacheMu.Unlock()
+	if len(windowObjectCache) >= maxWindowObjectCacheEntries {
+		clear(windowObjectCache)
+	}
+	windowObjectCache[key] = v
+}
+
+func (s *Scheduler) hasLocalSegment(taskID, name string) bool {
+	s.mu.Lock()
+	dataDir := s.dataDir
+	s.mu.Unlock()
+	if dataDir == "" || name == "" {
+		return false
+	}
+	st, err := os.Stat(filepath.Join(dataDir, taskID, name))
+	return err == nil && st.Mode().IsRegular()
+}
 
 const (
 	breakUnreadableSegment = "segment %s is not readable (%s); the window stops before it and leaves out it and every later segment"
@@ -86,7 +129,20 @@ func (s *Scheduler) RecoveryWindow(taskID string) (RecoveryWindow, error) {
 			segs = append(segs, seg)
 			continue
 		}
-		body, _, openErr := s.openInventorySegment(taskID, files, seg.Base)
+		if !seg.Open && file.ObjectKey != "" && !s.hasLocalSegment(taskID, seg.Base) {
+			cacheKey := fmt.Sprintf("%s\x00%d\x00%s", file.ObjectKey, file.SizeBytes, file.SHA256)
+			if cached, ok := lookupWindowObject(cacheKey); ok {
+				if !cached.corrupt {
+					seg.Readable = true
+					seg.SpanOK = cached.spanOK
+					seg.First, seg.Last = cached.first, cached.last
+					seg.Log = cached.log
+				}
+				segs = append(segs, seg)
+				continue
+			}
+		}
+		body, size, openErr := s.openInventorySegment(taskID, files, seg.Base)
 		if openErr != nil {
 			if errors.Is(openErr, ErrSegmentNotOnProcess) {
 				segs = append(segs, seg)
@@ -94,29 +150,44 @@ func (s *Scheduler) RecoveryWindow(taskID string) (RecoveryWindow, error) {
 			}
 			return RecoveryWindow{}, openErr
 		}
-		raw, readErr := io.ReadAll(body)
-		closeErr := body.Close()
-		if readErr != nil {
-			return RecoveryWindow{}, readErr
+		var (
+			contents binlog.SegmentContents
+			first    time.Time
+			last     time.Time
+			ok       bool
+			scanErr  error
+			closeErr error
+		)
+		if lf, isLocal := body.(*limitedFile); isLocal && lf != nil && lf.File != nil {
+			localPath := lf.File.Name()
+			closeErr = body.Close()
+			if closeErr != nil {
+				return RecoveryWindow{}, closeErr
+			}
+			contents, first, last, ok, scanErr = binlog.ReadWindowSegmentAt(localPath, !seg.Open)
+		} else {
+			contents, first, last, ok, scanErr = binlog.ReadSegmentContentsAndSpan(body, size, !seg.Open)
+			closeErr = body.Close()
+			if closeErr != nil && scanErr == nil {
+				return RecoveryWindow{}, closeErr
+			}
+			if !seg.Open && file.ObjectKey != "" && (scanErr == nil || errors.Is(scanErr, binlog.ErrCorruptEventSize)) {
+				cacheKey := fmt.Sprintf("%s\x00%d\x00%s", file.ObjectKey, file.SizeBytes, file.SHA256)
+				storeWindowObject(cacheKey, cachedObjectWindow{
+					log:     contents.Log,
+					first:   first,
+					last:    last,
+					spanOK:  ok,
+					corrupt: errors.Is(scanErr, binlog.ErrCorruptEventSize),
+				})
+			}
 		}
-		if closeErr != nil {
-			return RecoveryWindow{}, closeErr
-		}
-		read := binlog.ReadSegmentContents
-		if !seg.Open {
-			read = binlog.ReadSealedSegmentContents
-		}
-		contents, scanErr := read(bytes.NewReader(raw))
 		if errors.Is(scanErr, binlog.ErrCorruptEventSize) {
 			segs = append(segs, seg) // not readable: a named break, not a failed call
 			continue
 		}
 		if scanErr != nil {
 			return RecoveryWindow{}, scanErr
-		}
-		first, last, ok, spanErr := binlog.EventTimeSpan(bytes.NewReader(raw))
-		if spanErr != nil {
-			return RecoveryWindow{}, spanErr
 		}
 		seg.Readable = true
 		seg.SpanOK = ok

@@ -104,7 +104,7 @@ func (w Webhook) Post(ctx context.Context, events []Event) error {
 			return nil
 		}
 		last = fmt.Errorf("webhook status %d", resp.StatusCode)
-		if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests {
+		if resp.StatusCode >= 300 && resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests {
 			return last
 		}
 	}
@@ -115,13 +115,9 @@ func refuseRedirect(*http.Request, []*http.Request) error {
 	return http.ErrUseLastResponse
 }
 
+const maxDrainBytes = 64 << 10
+
 func drain(body io.ReadCloser) {
 	defer func() { _ = body.Close() }()
-	buf := make([]byte, 512)
-	for {
-		_, err := body.Read(buf)
-		if err != nil {
-			return
-		}
-	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(body, maxDrainBytes))
 }
