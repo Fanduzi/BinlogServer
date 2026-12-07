@@ -26,8 +26,12 @@ type txnBoundary struct {
 // boundary after it. decode turns a raw query event into a typed one.
 func (b *txnBoundary) observe(ev *replication.BinlogEvent, decode func(*replication.BinlogEvent) (*replication.BinlogEvent, bool), now time.Time) bool {
 	switch ev.Header.EventType {
-	case replication.GTID_EVENT, replication.GTID_TAGGED_LOG_EVENT, replication.ANONYMOUS_GTID_EVENT, replication.MARIADB_GTID_EVENT:
+	case replication.GTID_EVENT, replication.GTID_TAGGED_LOG_EVENT, replication.ANONYMOUS_GTID_EVENT:
 		b.open(now)
+		return false
+	case replication.MARIADB_GTID_EVENT:
+		b.open(now)
+		b.begun = true
 		return false
 	case replication.XID_EVENT, replication.XA_PREPARE_LOG_EVENT, replication.TRANSACTION_PAYLOAD_EVENT:
 		b.close()

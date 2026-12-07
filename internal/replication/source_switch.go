@@ -2,6 +2,7 @@ package replication
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -281,11 +282,31 @@ func clearResumeGTID(dir string) {
 }
 
 func writeAtomic(path, body string) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(body), 0o644); err != nil {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	tmpName := tmp.Name()
+	cleanup := func(cause error) error {
+		return errors.Join(cause, os.Remove(tmpName))
+	}
+	if _, err := tmp.WriteString(body); err != nil {
+		return cleanup(errors.Join(err, tmp.Close()))
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		return cleanup(errors.Join(err, tmp.Close()))
+	}
+	if err := tmp.Sync(); err != nil {
+		return cleanup(errors.Join(err, tmp.Close()))
+	}
+	if err := tmp.Close(); err != nil {
+		return cleanup(err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return cleanup(err)
+	}
+	return syncDir(dir)
 }
 
 // appendIdentity starts a new stint. A server already earlier in the chain

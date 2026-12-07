@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"strings"
+	"sync"
 
 	"binlog_server/internal/binlog"
 
@@ -19,6 +20,7 @@ const mysqlErrMasterFatalReadingBinlog uint16 = 1236
 // A GTID event is pending until its commit (XID, COMMIT, or an autocommit statement)
 // so a crash mid-transaction does not record a GTID the local file does not contain.
 type executedGTID struct {
+	mu      sync.Mutex
 	flavor  string
 	set     gomysql.GTIDSet
 	pending gomysql.GTIDSet
@@ -47,7 +49,12 @@ func gtidSeed(taskGTID, storedGTID string, ok bool) string {
 }
 
 func (t *executedGTID) current() string {
-	if t == nil || t.set == nil || t.set.IsEmpty() {
+	if t == nil {
+		return ""
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.set == nil || t.set.IsEmpty() {
 		return ""
 	}
 	return t.set.String()
@@ -60,10 +67,12 @@ func (t *executedGTID) peekGTID(ev *replication.BinlogEvent) (string, bool) {
 	if t == nil || ev == nil || ev.Header == nil {
 		return "", false
 	}
+	t.mu.Lock()
 	decoded := ev
-	if next, ok := t.decodeRaw(ev); ok && next != nil {
+	if next, ok := t.decodeRawLocked(ev); ok && next != nil {
 		decoded = next
 	}
+	t.mu.Unlock()
 	switch decoded.Header.EventType {
 	case replication.GTID_EVENT, replication.GTID_TAGGED_LOG_EVENT, replication.MARIADB_GTID_EVENT:
 	default:
@@ -86,11 +95,16 @@ func (t *executedGTID) peekGTID(ev *replication.BinlogEvent) (string, bool) {
 
 // contains reports whether gtid is already inside the flushed set.
 func (t *executedGTID) contains(gtid string) bool {
-	if t == nil || t.set == nil {
+	if t == nil {
 		return false
 	}
 	gtid = strings.TrimSpace(gtid)
 	if gtid == "" {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.set == nil {
 		return false
 	}
 	one, err := gomysql.ParseGTIDSet(t.flavor, gtid)
@@ -113,10 +127,12 @@ func (t *executedGTID) endsTransaction(ev *replication.BinlogEvent) bool {
 	default:
 		return false
 	}
+	t.mu.Lock()
 	decoded := ev
-	if next, ok := t.decodeRaw(ev); ok && next != nil {
+	if next, ok := t.decodeRawLocked(ev); ok && next != nil {
 		decoded = next
 	}
+	t.mu.Unlock()
 	qe, ok := decoded.Event.(*replication.QueryEvent)
 	if !ok {
 		return false
@@ -135,6 +151,8 @@ func (t *executedGTID) absorbTail(tail binlog.OpenTail) {
 	if t == nil {
 		return
 	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	for _, g := range tail.Durable() {
 		t.union(g)
 	}
@@ -152,6 +170,8 @@ func (t *executedGTID) note(ev *replication.BinlogEvent) {
 	if t == nil || ev == nil || ev.Header == nil {
 		return
 	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	if ev.Header.EventType == replication.FORMAT_DESCRIPTION_EVENT {
 		if fde, ok := ev.Event.(*replication.FormatDescriptionEvent); ok {
 			t.crc32 = fde.ChecksumAlgorithm == replication.BINLOG_CHECKSUM_ALG_CRC32
@@ -160,7 +180,7 @@ func (t *executedGTID) note(ev *replication.BinlogEvent) {
 	}
 	// RawMode parses only the format description and rotate. GTID and query
 	// bodies stay in GenericEvent.Data, or in RawData when Event is unset.
-	if decoded, ok := t.decodeRaw(ev); ok {
+	if decoded, ok := t.decodeRawLocked(ev); ok {
 		ev = decoded
 	}
 	switch ev.Header.EventType {
@@ -192,6 +212,15 @@ func (t *executedGTID) note(ev *replication.BinlogEvent) {
 }
 
 func (t *executedGTID) decodeRaw(ev *replication.BinlogEvent) (*replication.BinlogEvent, bool) {
+	if t == nil {
+		return nil, false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.decodeRawLocked(ev)
+}
+
+func (t *executedGTID) decodeRawLocked(ev *replication.BinlogEvent) (*replication.BinlogEvent, bool) {
 	if gtidEventTyped(ev.Event) {
 		return nil, false
 	}

@@ -2,6 +2,8 @@ package binlog
 
 import (
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -81,6 +83,16 @@ func (c *stampCache[T]) forget(key string) {
 	delete(c.m, key)
 }
 
+func (c *stampCache[T]) forgetPrefix(prefix string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for k := range c.m {
+		if strings.HasPrefix(k, prefix) {
+			delete(c.m, k)
+		}
+	}
+}
+
 // ForgetFile drops every stamp-cached read of path. The stamp cannot see an
 // in-place rewrite that lands within one ctime tick with the mtime kept
 // (coarse kernel clock); the rehasher, which read the bytes, calls this when
@@ -90,6 +102,8 @@ func ForgetFile(path string) {
 	contentsCache.forget(path)
 	summaryCache.forget(path)
 	sealedCorruptCache.forget(path)
+	damageCache.forgetPrefix(path + "\x00")
 	sealSumsCache.forget(path)
+	sealSumsCache.forget(filepath.Join(filepath.Dir(path), SealSumsFileName))
 	forgetSealedGTIDs(path)
 }

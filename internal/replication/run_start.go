@@ -81,13 +81,15 @@ func (r *MySQLRunner) resolveRunStart(ctx context.Context, task tasks.Task) (*ru
 		if err := r.enrollSealedUploads(ctx, task, enrollUUID); err != nil {
 			return nil, err
 		}
-		if checkpointExists && r.checkpointStore != nil {
-			if next, advanced := r.checkpointPastSealedRotate(ctx, task.ID, stored); advanced {
-				if err := r.checkpointStore.UpsertCheckpoint(ctx, task.ID, next); err != nil {
-					return nil, checkpointWriteError(err)
-				}
-				stored = next
+	}
+	// A crash between sealLocalFile and UpsertCheckpoint can leave the stored
+	// checkpoint on the sealed rotate even in LOCAL_ONLY mode (no uploader).
+	if checkpointExists && r.checkpointStore != nil {
+		if next, advanced := r.checkpointPastSealedRotate(ctx, task.ID, stored); advanced {
+			if err := r.checkpointStore.UpsertCheckpoint(ctx, task.ID, next); err != nil {
+				return nil, checkpointWriteError(err)
 			}
+			stored = next
 		}
 	}
 	// Fresh LATEST has already resolved to SHOW MASTER STATUS, so StartSync is at tip.

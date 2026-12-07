@@ -131,6 +131,12 @@ func scanCover(r io.Reader, remaining int64, sealed bool) (CoverScan, error) {
 				ev.Seq = ref.Seq
 				ev.When = ref.When
 			}
+		case goreplication.GTID_TAGGED_LOG_EVENT:
+			if ref, ok := gtidTaggedEventRef(body, offset, hdr); ok {
+				ev.UUID = ref.UUID
+				ev.Seq = ref.Seq
+				ev.When = ref.When
+			}
 		}
 		out.Events = append(out.Events, ev)
 		offset += eventSize

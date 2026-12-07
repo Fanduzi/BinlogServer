@@ -1011,6 +1011,9 @@ func (r *MySQLRunner) sealLocalFile(
 		if err := renameNoReplace(localPath, sealedPath); err != nil {
 			return tasks.BinlogFile{}, err
 		}
+		if err := syncDir(filepath.Dir(sealedPath)); err != nil {
+			return tasks.BinlogFile{}, err
+		}
 	}
 
 	info, err := os.Stat(sealedPath)
@@ -1837,11 +1840,17 @@ func (r *MySQLRunner) materializeUploaded(ctx context.Context, task tasks.Task, 
 		_ = tmp.Close()
 		return "", err
 	}
+	if err := tmp.Sync(); err != nil {
+		return "", errors.Join(err, tmp.Close())
+	}
 	if err := tmp.Close(); err != nil {
 		return "", err
 	}
 	path := filepath.Join(dir, openFileName(row.FileName, task.Epoch))
 	if err := os.Rename(tmpName, path); err != nil {
+		return "", err
+	}
+	if err := syncDir(dir); err != nil {
 		return "", err
 	}
 	installed = true
@@ -2571,7 +2580,7 @@ func (r *MySQLRunner) cleanupTaskBinlogs(ctx context.Context, task tasks.Task, d
 	beforeFails := r.retentionRecordFails.Load()
 	removed, err := purgeExpiredBinlogs(ctx, dir, localDays, bucketDays, now, activeFileName, func() (*retentionObjects, error) {
 		if r.objectDeleter == nil {
-			return nil, nil
+			return &retentionObjects{beforeLocalDelete: func() error { return r.fenceWrite(task, "retention local delete") }}, nil
 		}
 		objects, err := r.retentionObjects(ctx, task, sourceServerUUID)
 		if err != nil || objects == nil {
@@ -2743,7 +2752,12 @@ func purgeExpiredAt(ctx context.Context, dir string, retentionDays int, now time
 		if !removeLocal {
 			continue
 		}
-		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+		if objects != nil && objects.beforeLocalDelete != nil {
+			if err := objects.beforeLocalDelete(); err != nil {
+				return nil, err
+			}
+		}
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
 			return nil, err
 		}
 		removed[name] = struct{}{}

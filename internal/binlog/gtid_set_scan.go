@@ -223,6 +223,14 @@ func scanSegment(r io.Reader, remaining int64, sealed, keepEvents bool, inspect 
 					out.Events = append(out.Events, ref)
 				}
 			}
+		case goreplication.GTID_TAGGED_LOG_EVENT:
+			if ref, ok := gtidTaggedEventRef(body, offset, hdr); ok {
+				sum.GTIDs.Add(strings.ToLower(ref.UUID), ref.Seq, ref.Seq)
+				sum.EventCount++
+				if keepEvents {
+					out.Events = append(out.Events, ref)
+				}
+			}
 		}
 		if inspect != nil {
 			inspect(hdr, body)
@@ -318,4 +326,27 @@ func gtidEventRef(body []byte, offset uint64, hdr []byte) (GTIDEventRef, bool) {
 	}
 	when := time.Unix(int64(binary.LittleEndian.Uint32(hdr[0:4])), 0).UTC()
 	return GTIDEventRef{UUID: uuid, Seq: seq, Offset: offset, When: when}, true
+}
+
+func gtidTaggedEventRef(body []byte, offset uint64, hdr []byte) (GTIDEventRef, bool) {
+	ev := &goreplication.GtidTaggedLogEvent{}
+	if err := ev.Decode(body); err != nil {
+		return GTIDEventRef{}, false
+	}
+	set, err := ev.GTIDNext()
+	if err != nil || set == nil {
+		return GTIDEventRef{}, false
+	}
+	parsed, ok := ParseGTIDSetLenient(set.String())
+	if !ok {
+		return GTIDEventRef{}, false
+	}
+	for key, ranges := range parsed {
+		if len(ranges) == 0 || ranges[0].Lo <= 0 {
+			continue
+		}
+		when := time.Unix(int64(binary.LittleEndian.Uint32(hdr[0:4])), 0).UTC()
+		return GTIDEventRef{UUID: key, Seq: ranges[0].Lo, Offset: offset, When: when}, true
+	}
+	return GTIDEventRef{}, false
 }

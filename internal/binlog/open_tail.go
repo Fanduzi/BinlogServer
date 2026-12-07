@@ -237,6 +237,9 @@ func TransactionQueryEffect(query string, inTxn bool) QueryEffect {
 		}
 		return QueryCommits
 	case "XA":
+		if strings.HasPrefix(upper, "XA START") || strings.HasPrefix(upper, "XA BEGIN") {
+			return QueryBegins
+		}
 		if strings.HasPrefix(upper, "XA COMMIT") || strings.HasPrefix(upper, "XA ROLLBACK") {
 			return QueryCommits
 		}

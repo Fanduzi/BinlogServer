@@ -281,7 +281,7 @@ func TestTransactionQueryEffect(t *testing.T) {
 		{"COMMIT", true, QueryCommits},
 		{"ROLLBACK", true, QueryCommits},
 		{"ROLLBACK TO SAVEPOINT a", true, QueryInside},
-		{"XA START 'x'", false, QueryInside},
+		{"XA START 'x'", false, QueryBegins},
 		{"XA END 'x'", false, QueryInside},
 		{"XA COMMIT 'x'", false, QueryCommits},
 		{"XA ROLLBACK 'x'", false, QueryCommits},

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strconv"
 	"time"
 
 	"binlog_server/internal/mysqltls"
@@ -38,7 +39,7 @@ func connectSource(ctx context.Context, source tasks.SourceConfig) (*sqlclient.C
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	addr := fmt.Sprintf("%s:%d", source.Host, source.Port)
+	addr := net.JoinHostPort(source.Host, strconv.Itoa(int(source.Port)))
 	dial := func(conn net.Conn, cfg *tls.Config) (*sqlclient.Conn, error) {
 		dialCtx, cancel := context.WithTimeout(ctx, sourceConnectTimeout)
 		defer cancel()
@@ -136,6 +137,9 @@ func sourceSyncerTLS(ctx context.Context, source tasks.SourceConfig) (*tls.Confi
 	res, err := conn.Execute("SHOW STATUS LIKE 'Ssl_cipher'")
 	if err != nil {
 		return nil, err
+	}
+	if res == nil || res.Resultset == nil || res.RowNumber() == 0 {
+		return nil, nil
 	}
 	cipher, err := res.GetString(0, 1)
 	if err != nil {

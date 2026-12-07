@@ -138,7 +138,7 @@ func (u *S3Uploader) SealedObjectMatches(ctx context.Context, localPath, objectK
 		return false, fmt.Errorf("empty object key")
 	}
 	ctx = withTLSSave(ctx)
-	want, err := sealedETag(localPath, minioPartSize)
+	st, err := os.Stat(localPath)
 	if err != nil {
 		return false, err
 	}
@@ -146,16 +146,16 @@ func (u *S3Uploader) SealedObjectMatches(ctx context.Context, localPath, objectK
 	if err != nil {
 		return false, u.finishTLS(ctx, err)
 	}
-	st, err := os.Stat(localPath)
-	if err != nil {
-		return false, err
-	}
 	if info.Size >= 0 && info.Size != st.Size() {
 		return false, nil
 	}
 	got := strings.Trim(strings.TrimSpace(info.ETag), `"`)
 	if got == "" {
 		return false, nil
+	}
+	want, err := sealedETag(localPath, minioPartSize)
+	if err != nil {
+		return false, err
 	}
 	return strings.EqualFold(got, want), nil
 }
@@ -181,17 +181,16 @@ func sealedETag(localPath string, partSize int64) (string, error) {
 		}
 		return hex.EncodeToString(h.Sum(nil)), nil
 	}
-	buf := make([]byte, partSize)
 	concat := make([]byte, 0, md5.Size*2)
 	parts := 0
 	for {
-		n, err := io.ReadFull(f, buf)
+		partHash := md5.New()
+		n, err := io.CopyN(partHash, f, partSize)
 		if n > 0 {
-			sum := md5.Sum(buf[:n])
-			concat = append(concat, sum[:]...)
+			concat = append(concat, partHash.Sum(nil)...)
 			parts++
 		}
-		if err == io.EOF || err == io.ErrUnexpectedEOF {
+		if err == io.EOF {
 			break
 		}
 		if err != nil {

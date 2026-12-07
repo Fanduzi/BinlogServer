@@ -6,8 +6,6 @@ import (
 	"time"
 
 	"binlog_server/internal/tasks"
-
-	gomysql "github.com/go-mysql-org/go-mysql/mysql"
 )
 
 // SourceGTIDReporter is an optional ProgressReporter extension: the runner
@@ -52,7 +50,7 @@ func (l *runLoop) reportSourceGTID(gtidSet string) {
 // backlog visibility. It is inactive when the progress reporter does not
 // implement SourceGTIDReporter or on MariaDB sources.
 func (l *runLoop) startSourceGTIDProbe() func() {
-	if l.r == nil || l.r.fetcher == nil || l.flavor == gomysql.MariaDBFlavor {
+	if l.r == nil || l.r.fetcher == nil || isMariaDBFlavor(l.flavor) {
 		return func() {}
 	}
 	if _, ok := l.r.progressReporter.(SourceGTIDReporter); !ok {

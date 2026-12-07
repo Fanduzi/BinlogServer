@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"binlog_server/internal/tasks"
+
+	gomysql "github.com/go-mysql-org/go-mysql/mysql"
 )
 
 func isAccessDeniedMessage(msg string) bool {
@@ -28,7 +30,8 @@ func classifySourceError(err error) error {
 		return tasks.NewPermanentError(tasks.CodeSourceAccessDenied, err.Error())
 	}
 	var networkErr *net.OpError
-	if errors.As(err, &networkErr) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+	var dnsErr *net.DNSError
+	if errors.As(err, &networkErr) || errors.As(err, &dnsErr) || errors.Is(err, gomysql.ErrBadConn) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return tasks.NewRetryableSourceError(tasks.CodeSourceUnreachable, err.Error())
 	}
 	return err
