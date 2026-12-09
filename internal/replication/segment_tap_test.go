@@ -39,7 +39,7 @@ func TestSegmentStreamTap_MatchesAllDiskScannersSingleAndMultipart(t *testing.T)
 
 			var fileBuf bytes.Buffer
 			fileBuf.Write(binlogMagic)
-			tap := newSegmentStreamTapWithPartSize("mysql-bin.000001", tc.partSize)
+			tap := newSegmentStreamTapOpts("mysql-bin.000001", tc.partSize, true, true)
 
 			writeEv := func(raw []byte) {
 				fileBuf.Write(raw)

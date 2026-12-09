@@ -11,7 +11,7 @@ import (
 // buffered and persisted with one write(2) + one fdatasync(2). Persisted
 // checkpoints still advance strictly after fdatasync succeeds.
 const (
-	groupCommitMaxBytes = 2 << 20
+	groupCommitMaxBytes = 4 << 20
 	groupCommitMaxDelay = 5 * time.Millisecond
 )
 
@@ -21,11 +21,11 @@ const (
 var errGroupCommitFlushDue = errors.New("group commit flush due")
 
 func (s *openSegment) hasStagedCommits() bool {
-	return s != nil && s.stagedCommit != nil
+	return s != nil && s.hasStagedCommit
 }
 
 func (s *openSegment) groupCommitRemaining() time.Duration {
-	if s == nil || s.stagedCommit == nil {
+	if s == nil || !s.hasStagedCommit {
 		return 0
 	}
 	if len(s.pendingBytes) >= groupCommitMaxBytes || s.firstStagedCommitAt.IsZero() {
@@ -48,30 +48,37 @@ func (s *openSegment) flushGroupCommit() error {
 	if s == nil || s.writer == nil {
 		return nil
 	}
-	if len(s.pendingBytes) == 0 && s.stagedCommit == nil {
+	if len(s.pendingBytes) == 0 && !s.hasStagedCommit {
 		return nil
 	}
 	if err := s.r.fenceWrite(s.task, "append"); err != nil {
 		return err
 	}
-	hadCommit := s.stagedCommit != nil
+	hadCommit := s.hasStagedCommit
 	target := s.pendingEnd
 	if hadCommit {
-		target = *s.stagedCommit
+		target = s.stagedCommit
 	}
 	raw := s.pendingBytes
 	s.pendingBytes = s.pendingBytes[:0] // A short/failed write must not be retried in place.
-	s.stagedCommit = nil
+	s.hasStagedCommit = false
+	s.stagedCommit = binlog.Checkpoint{}
 	s.firstStagedCommitAt = time.Time{}
 
 	if hadCommit {
+		if target.GTIDSet == "" && s.executed != nil {
+			target.GTIDSet = s.executed.current()
+		}
 		if err := s.writer.AppendAndSync(raw, target); err != nil {
 			return err
 		}
-		checkpoint := s.writer.CurrentCheckpoint()
-		s.unsaved = &checkpoint
-		if checkpointBatchWindow == 0 || s.lastSavedAt.IsZero() || time.Since(s.lastSavedAt) >= checkpointBatchWindow {
+		s.unsaved = s.writer.CurrentCheckpoint()
+		s.hasUnsaved = true
+		if checkpointBatchWindow == 0 || s.lastSavedAt.IsZero() {
 			return s.flushCheckpoint()
+		}
+		if time.Since(s.lastSavedAt) >= checkpointBatchWindow {
+			return s.flushCheckpointAsync()
 		}
 		return nil
 	}
@@ -85,7 +92,7 @@ func (s *openSegment) stageGroupCommitBytes(raw []byte, next binlog.Checkpoint, 
 	// Stream large uncommitted events directly without copying into pendingBytes.
 	// Flush any prior staged batch first so file write order is preserved.
 	if !commit && len(raw) >= txnWriteBufferSize {
-		if s.stagedCommit != nil {
+		if s.hasStagedCommit {
 			if err := s.flushGroupCommit(); err != nil {
 				return err
 			}
@@ -102,7 +109,7 @@ func (s *openSegment) stageGroupCommitBytes(raw []byte, next binlog.Checkpoint, 
 	// commit, write out the buffer before it exceeds groupCommitMaxBytes so
 	// memory stays bounded. If a prior commit is staged, flush the group first.
 	if len(s.pendingBytes)+len(raw) > groupCommitMaxBytes && len(s.pendingBytes) > 0 {
-		if s.stagedCommit != nil {
+		if s.hasStagedCommit {
 			if err := s.flushGroupCommit(); err != nil {
 				return err
 			}
@@ -119,10 +126,19 @@ func (s *openSegment) stageGroupCommitBytes(raw []byte, next binlog.Checkpoint, 
 	if !commit {
 		return nil
 	}
-	cp := next
-	s.stagedCommit = &cp
+	s.stagedCommit = next
+	s.hasStagedCommit = true
 	if s.firstStagedCommitAt.IsZero() {
 		s.firstStagedCommitAt = time.Now()
+	}
+	// In batched semi-sync mode, pumpRawSession controls flush + ACK on wave
+	// drain (br.Buffered() == 0) or batch limits; only flush mid-wave here if
+	// pendingBytes reached groupCommitMaxBytes.
+	if s.batchedSemiSync {
+		if len(s.pendingBytes) >= groupCommitMaxBytes {
+			return s.flushGroupCommit()
+		}
+		return nil
 	}
 	// Flush immediately on the very first commit of the run (lastSavedAt zero)
 	// so cold-start checkpoint visibility is immediate, or once the batch hits

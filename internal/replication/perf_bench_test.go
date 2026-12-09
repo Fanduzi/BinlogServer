@@ -271,6 +271,18 @@ func BenchmarkWireIngest_SemiSync_GroupCommit256(b *testing.B) {
 	runWireIngestBench(b, true, 256, 1000, 1650)
 }
 
+func BenchmarkWireIngest_SemiSync_GroupCommit256_20k(b *testing.B) {
+	runWireIngestBench(b, true, 256, 20000, 1650)
+}
+
+func BenchmarkWireIngest_SemiSync_GroupCommit512_20k(b *testing.B) {
+	runWireIngestBench(b, true, 512, 20000, 1650)
+}
+
+func BenchmarkWireIngest_SemiSync_GroupCommit1024_20k(b *testing.B) {
+	runWireIngestBench(b, true, 1024, 20000, 1650)
+}
+
 func BenchmarkGTIDHotPath(b *testing.B) {
 	ts := uint32(1_733_700_000)
 	fde, pos := crcFormatDescription(ts, 4)
@@ -309,6 +321,7 @@ func BenchmarkGTIDHotPath(b *testing.B) {
 	exec := newExecutedGTID(gomysql.MySQLFlavor, "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:1")
 	exec.note(fdeRaw)
 	var tb txnBoundary
+	tb.crc32 = true
 	now := time.Now()
 	var (
 		sinkBool bool
@@ -317,11 +330,13 @@ func BenchmarkGTIDHotPath(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		tx := &pool[i%poolSize]
 		for _, ev := range tx.evs {
-			if gtid, ok := exec.peekGTID(ev); ok {
-				sinkBool = exec.contains(gtid)
+			if isGTID, dup := exec.isDuplicateGTID(ev); isGTID {
+				sinkBool = dup
 			}
 			exec.note(ev)
 			sinkBool = tb.observe(ev, exec.decodeRaw, now)
+		}
+		if i&255 == 255 {
 			sinkStr = exec.current()
 		}
 	}
@@ -407,7 +422,7 @@ func BenchmarkSeal64MiB_WithTap(b *testing.B) {
 			b.Fatal(err)
 		}
 		// Simulate write-time tap populated as events streamed in before rotate.
-		tap := newSegmentStreamTap("mysql-bin.000001")
+		tap := newSegmentStreamTapForUpload("mysql-bin.000001", true)
 		for _, raw := range tapEvents {
 			tap.observeBytes(raw)
 		}

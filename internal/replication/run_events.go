@@ -27,12 +27,32 @@ type runLoop struct {
 	// txn is the transaction framing of copied events; the checkpoint is
 	// written only at a boundary (#391).
 	txn txnBoundary
+	// Throttled progress reporting state: avoids taking Scheduler.mu on every
+	// binlog event while keeping status/metrics fresh within 50ms.
+	lastProgressAt   time.Time
+	lastProgressFile string
+	lastProgressTip  bool
 }
 
+const progressReportInterval = 50 * time.Millisecond
+
 func (l *runLoop) reportProgress(at time.Time) {
-	if l.r.progressReporter != nil {
-		l.r.progressReporter.ReportReplicationProgress(l.task.ID, at, l.seg.name, l.seg.pos, l.atTip)
+	l.reportProgressAt(at, time.Now(), true)
+}
+
+func (l *runLoop) reportProgressAt(at, now time.Time, force bool) {
+	if l.r.progressReporter == nil {
+		return
 	}
+	if !force && checkpointBatchWindow > 0 && !l.lastProgressAt.IsZero() &&
+		l.seg.name == l.lastProgressFile && l.atTip == l.lastProgressTip &&
+		now.Sub(l.lastProgressAt) < progressReportInterval {
+		return
+	}
+	l.r.progressReporter.ReportReplicationProgress(l.task.ID, at, l.seg.name, l.seg.pos, l.atTip)
+	l.lastProgressAt = now
+	l.lastProgressFile = l.seg.name
+	l.lastProgressTip = l.atTip
 }
 
 // onHeartbeat handles a heartbeat: an idle source. A checkpoint held back by
@@ -62,7 +82,7 @@ func (l *runLoop) handleEvent(event *replication.BinlogEvent) error {
 	}
 	seg := l.seg
 	// A reconnect that lands on a different server must not append this event.
-	if err := l.r.noteDumpIdentity(l.ctx, l.task, l.session, l.dump.syncer, l.executed.current(), seg.name, seg.pos, seg.seal); err != nil {
+	if err := l.r.noteDumpIdentity(l.ctx, l.task, l.session, l.dump.syncer, l.executed, seg.name, seg.pos, seg.seal); err != nil {
 		return err
 	}
 	l.sourceServerUUID = l.session.active
@@ -73,6 +93,7 @@ func (l *runLoop) handleEvent(event *replication.BinlogEvent) error {
 		// for the transaction boundary. A description adds no transaction.
 		l.executed.note(event)
 		l.streamCRC = formatDescriptionHasCRC(event)
+		l.txn.crc32 = l.streamCRC
 	}
 	sourceEventAt := sourceEventTime(event)
 
@@ -117,8 +138,8 @@ func (l *runLoop) handleEvent(event *replication.BinlogEvent) error {
 		if event.Header.EventType == replication.ANONYMOUS_GTID_EVENT {
 			l.skipStoredTxn = false
 		}
-		if gtid, ok := l.executed.peekGTID(event); ok {
-			if l.executed.contains(gtid) {
+		if isGTID, dup := l.executed.isDuplicateGTID(event); isGTID {
+			if dup {
 				l.skipStoredTxn = true
 				return nil
 			}
@@ -153,12 +174,12 @@ func (l *runLoop) handleEvent(event *replication.BinlogEvent) error {
 
 	now := time.Now()
 	boundary := l.txn.observe(event, l.executed.decodeRaw, now)
-	next := seg.checkpointAt(seg.name, event.Header.LogPos)
+	next := seg.checkpointPos(event.Header.LogPos, boundary)
 	if err := seg.persistRaw(event.RawData, next, boundary); err != nil {
 		return err
 	}
 	l.txn.warnLong(l.task.ID, seg.name, seg.pos, now)
-	l.reportProgress(sourceEventAt)
+	l.reportProgressAt(sourceEventAt, now, false)
 	return nil
 }
 

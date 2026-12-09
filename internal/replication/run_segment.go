@@ -26,17 +26,21 @@ type openSegment struct {
 	opener   writerOpenerFunc
 	dir      string
 	uploads  *asyncUploadPool
+	asyncCP  *asyncCheckpointWriter
 	// initialized is true after the first segment open of this run has run
 	// startup/takeover maintenance; subsequent steady-state rotates use the
 	// fast rotate opener and run retention cleanup outside HoldChain.
-	initialized bool
+	initialized     bool
+	batchedSemiSync bool
 
 	file   io.Closer
 	writer *binlog.Writer
 	tap    *segmentStreamTap
 	// name is the source file name; pos the flushed cursor.
-	name      string
-	pos       uint32
+	name            string
+	diskNameCache   string
+	diskNameSource  string
+	pos             uint32
 	startPos  uint32
 	createdAt time.Time
 	path      string
@@ -49,17 +53,19 @@ type openSegment struct {
 	// events does not gain a second copy on the next start.
 	pendingFormat []byte
 	// pendingBytes buffers events for the active async group-commit batch.
-	// stagedCommit is non-nil when pendingBytes contains at least one complete
+	// hasStagedCommit is true when pendingBytes contains at least one complete
 	// committed transaction awaiting fdatasync; firstStagedCommitAt bounds the
 	// batch wait so idle-source RPO stays within groupCommitMaxDelay.
 	pendingBytes        []byte
 	pendingEnd          binlog.Checkpoint
-	stagedCommit        *binlog.Checkpoint
+	stagedCommit        binlog.Checkpoint
+	hasStagedCommit     bool
 	firstStagedCommitAt time.Time
 	// unsaved is the flushed checkpoint not yet written to the store: the
 	// events after the last transaction boundary, or a commit held by the
 	// batch window. It is never ahead of the flushed bytes.
-	unsaved     *binlog.Checkpoint
+	unsaved     binlog.Checkpoint
+	hasUnsaved  bool
 	lastSavedAt time.Time
 }
 
@@ -86,7 +92,7 @@ func (s *openSegment) openAt(name string, pos uint32) error {
 			s.file = nil
 		}
 		if err == nil && fresh {
-			s.tap = newSegmentStreamTap(diskName)
+			s.tap = newSegmentStreamTapForUpload(diskName, s.r != nil && s.r.sealedHandler != nil)
 		}
 		return err
 	}
@@ -95,7 +101,7 @@ func (s *openSegment) openAt(name string, pos uint32) error {
 		s.initialized = true
 		if s.path != "" && !segmentHasEvents(s.path) {
 			if info, statErr := os.Stat(s.path); statErr == nil && info.Size() == int64(len(binlogMagic)) {
-				s.tap = newSegmentStreamTap(s.session.diskName(name))
+				s.tap = newSegmentStreamTapForUpload(s.session.diskName(name), s.r != nil && s.r.sealedHandler != nil)
 			}
 		}
 	}
@@ -120,7 +126,7 @@ func (s *openSegment) close() error {
 	// A commit the batch window held is written before the run lets go,
 	// on a context the run's cancel does not end. It is a flushed
 	// boundary, so it is never ahead of the file.
-	if s.file != nil && s.unsaved != nil {
+	if s.file != nil && s.hasUnsaved {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), 5*time.Second)
 		runCtx := s.ctx
 		s.ctx = ctx
@@ -194,10 +200,11 @@ func (s *openSegment) appendAndPersist(raw []byte, next binlog.Checkpoint, commi
 	if s.tap != nil {
 		s.tap.observeBytes(raw)
 	}
-	// Async group-commit fast path: coalesce multiple committed transactions
-	// into one write(2) + one fdatasync(2). Tests that set checkpointBatchWindow
-	// to 0 keep immediate per-commit sync & checkpoint publication.
-	if !s.task.Source.SemiSync && checkpointBatchWindow > 0 {
+	// Group-commit fast path: coalesce multiple committed transactions into one
+	// write(2) + one fdatasync(2) for both async mode and batched semi-sync mode.
+	// Tests that set checkpointBatchWindow to 0 keep immediate per-commit sync
+	// on async runs; batched semi-sync flushes at every wave drain before ACK.
+	if s.batchedSemiSync || (!s.task.Source.SemiSync && checkpointBatchWindow > 0) {
 		return s.stageGroupCommitBytes(raw, next, commit)
 	}
 	// A thawed owner reaches here with events it read before it froze.
@@ -214,6 +221,12 @@ func (s *openSegment) appendAndPersist(raw []byte, next binlog.Checkpoint, commi
 	// 只有 writer flush 成功后才推进 checkpoint：
 	// “已推进 checkpoint” 在语义上等价于“数据已安全落盘”。
 	if commit {
+		if next.GTIDSet == "" && s.executed != nil {
+			next.GTIDSet = s.executed.current()
+			if err := s.writer.Append(nil, next); err != nil {
+				return err
+			}
+		}
 		if err := s.writer.FlushAndCheckpoint(); err != nil {
 			return err
 		}
@@ -226,51 +239,66 @@ func (s *openSegment) appendAndPersist(raw []byte, next binlog.Checkpoint, commi
 		// behind these bytes. The open-tail reconcile reads them back.
 		return nil
 	}
-	checkpoint := s.writer.CurrentCheckpoint()
-	s.unsaved = &checkpoint
+	s.unsaved = s.writer.CurrentCheckpoint()
+	s.hasUnsaved = true
 	if checkpointBatchWindow > 0 && !s.lastSavedAt.IsZero() && time.Since(s.lastSavedAt) < checkpointBatchWindow {
 		return nil
 	}
 	return s.flushCheckpoint()
 }
 
-// flushCheckpoint writes the held boundary checkpoint and the OPEN row.
+// flushCheckpoint writes the held boundary checkpoint and the OPEN row
+// synchronously after draining any in-flight async periodic publish.
 func (s *openSegment) flushCheckpoint() error {
-	if s.unsaved == nil || s.writer == nil {
-		return nil
-	}
-	checkpoint := *s.unsaved
-	r := s.r
-	if err := r.fenceWrite(s.task, "checkpoint"); err != nil {
-		return err
-	}
-	if r.checkpointStore != nil {
-		if err := r.checkpointStore.UpsertCheckpoint(s.ctx, s.task.ID, checkpoint); err != nil {
-			return checkpointWriteError(err)
-		}
-	}
-	if r.fileMetaStore != nil {
-		info, err := os.Stat(s.path)
-		if err != nil {
-			return r.missingOpenHandoff(s.ctx, s.task, s.path, err)
-		}
-		if err := r.fileMetaStore.UpsertBinlogFile(s.ctx, carryUpload(tasks.BinlogFile{
-			TaskID:      s.task.ID,
-			FileName:    s.session.diskName(s.name),
-			FilePath:    s.path,
-			Epoch:       catalogEpoch(s.path, s.task.Epoch),
-			State:       "OPEN",
-			SizeBytes:   info.Size(),
-			StartPos:    tasks.FilePos(s.startPos),
-			EndPos:      tasks.FilePos(checkpoint.Pos),
-			CreatedAt:   s.createdAt,
-			UploadState: "LOCAL_ONLY",
-		}, s.carried)); err != nil {
-			err = tasks.NewMetadataStoreError("upsert binlog file", err)
+	if s.asyncCP != nil {
+		if err := s.asyncCP.drainPending(); err != nil {
 			return err
 		}
 	}
-	s.unsaved = nil
+	if !s.hasUnsaved || s.writer == nil {
+		return nil
+	}
+	job := checkpointPublishJob{
+		task:       s.task,
+		checkpoint: s.unsaved,
+		diskName:   s.cachedDiskName(s.name),
+		path:       s.path,
+		startPos:   s.startPos,
+		createdAt:  s.createdAt,
+		carried:    s.carried,
+	}
+	if err := publishCheckpointNow(s.r, s.ctx, job); err != nil {
+		return err
+	}
+	s.hasUnsaved = false
+	s.unsaved = binlog.Checkpoint{}
+	s.lastSavedAt = time.Now()
+	return nil
+}
+
+// flushCheckpointAsync enqueues a periodic steady-state checkpoint snapshot on
+// the background coalesced writer so metadata store latency never stalls ingest.
+func (s *openSegment) flushCheckpointAsync() error {
+	if s.asyncCP == nil || checkpointBatchWindow == 0 || s.lastSavedAt.IsZero() {
+		return s.flushCheckpoint()
+	}
+	if !s.hasUnsaved || s.writer == nil {
+		return nil
+	}
+	job := checkpointPublishJob{
+		task:       s.task,
+		checkpoint: s.unsaved,
+		diskName:   s.cachedDiskName(s.name),
+		path:       s.path,
+		startPos:   s.startPos,
+		createdAt:  s.createdAt,
+		carried:    s.carried,
+	}
+	if err := s.asyncCP.submit(job); err != nil {
+		return err
+	}
+	s.hasUnsaved = false
+	s.unsaved = binlog.Checkpoint{}
 	s.lastSavedAt = time.Now()
 	return nil
 }
@@ -291,6 +319,44 @@ func (s *openSegment) persistRaw(raw []byte, next binlog.Checkpoint, commit bool
 	return s.appendAndPersist(payload, next, commit)
 }
 
+// cachedDiskName returns the stint-prefixed disk name for s.name without
+// recomputing SourceStintPrefixes on every event.
+func (s *openSegment) cachedDiskName(file string) string {
+	if s.session == nil {
+		return file
+	}
+	if file == s.diskNameSource && s.diskNameCache != "" {
+		return s.diskNameCache
+	}
+	disk := s.session.diskName(file)
+	if file == s.name {
+		s.diskNameSource = file
+		s.diskNameCache = disk
+	}
+	return disk
+}
+
+// checkpointPos builds a Checkpoint for the current open file without
+// formatting the executed GTID string on every non-commit or staged event.
+// When commit is true on an immediate-sync path, flushGroupCommit / appendAndPersist
+// fills GTIDSet from s.executed lazily right before durability flush.
+func (s *openSegment) checkpointPos(pos uint32, includeGTID bool) binlog.Checkpoint {
+	if pos == 0 {
+		pos = s.pos
+	}
+	diskFile := s.cachedDiskName(s.name)
+	gtid := ""
+	if includeGTID && (s.task.Source.SemiSync || checkpointBatchWindow == 0) && !s.batchedSemiSync {
+		gtid = s.executed.current()
+	}
+	cp := binlog.Checkpoint{File: diskFile, Pos: pos, GTIDSet: gtid}
+	if s.session != nil && s.session.resumeGTID != "" && s.session.owns(diskFile) {
+		clearResumeGTID(s.session.dir)
+		s.session.resumeGTID = ""
+	}
+	return cp
+}
+
 // checkpointAt is the checkpoint for file at pos (0 keeps the cursor) with
 // the executed set. Reaching a file the session owns clears a pending
 // switch resume GTID.
@@ -298,8 +364,8 @@ func (s *openSegment) checkpointAt(file string, pos uint32) binlog.Checkpoint {
 	if pos == 0 {
 		pos = s.pos
 	}
-	cp := binlog.Checkpoint{File: s.session.diskName(file), Pos: pos, GTIDSet: s.executed.current()}
-	if s.session.resumeGTID != "" && s.session.owns(cp.File) {
+	cp := binlog.Checkpoint{File: s.cachedDiskName(file), Pos: pos, GTIDSet: s.executed.current()}
+	if s.session != nil && s.session.resumeGTID != "" && s.session.owns(cp.File) {
 		clearResumeGTID(s.session.dir)
 		s.session.resumeGTID = ""
 	}

@@ -34,8 +34,11 @@ P2-5.4（设计 0009 §26，#341）：配了上传时，本地保留删掉仍在
 - `materialize_uploaded_test.go`: 接管已上传分段时按有界 Read 把对象流到临时文件，复制完整才改名为 open 分段；短读或读失败不留下半截文件。任务目录里已有的 `.takeover-*` 在启动和下一轮 materialize 时删掉，正在写的那份和其它名字留下。
 - `uploaded_takeover.go`: 生产启动传进来的 runner 选项。checkpoint 只在封存 `UPLOADED` 对象里、本地文件不在时，从该对象最后一个完整事件续。`WithObjectDeleter` 收到的上传客户端如果能 `OpenObject`，就用它读，不另要配置。
 - `retention_cache.go`: 有上限的保留去重集合助手（`putBoundedSet`），限制 `retentionSkipNoted` / `retentionRemovedNoted` 内存占用，避免高频 rotate 场景无界增长。
-- `group_commit.go`: 异步组提交落盘（按 2 MiB 或 5 ms 合并多笔提交事务为一次 `write(2)` + 一次 `fdatasync(2)`，仅在刷盘成功后推进 `unsaved` 检查点；空闲源经短超时 5 ms 内刷盘，严格保持 `checkpoint <= fsync`；`checkpointBatchWindow == 0` 保持逐事务同步语义供单元测试使用）。
-- `segment_tap.go`: 写路径单遍流式观测器（`segmentStreamTap`），在事件落盘的同一遍内存拷贝中计算整文件 SHA-256、16 MiB 分片 S3 ETag / 复合 SHA-256、IEEE CRC32、EventSpan 位点、事件时间窗、GTID 区间摘要及重拉损坏标志。
+- `group_commit.go`: 异步与批处理半同步共用的组提交落盘（按 4 MiB 或 5 ms 合并多笔提交事务为一次 `write(2)` + 一次 `fdatasync(2)`，仅在刷盘成功后推进 `unsaved` 检查点；空闲源经短超时 5 ms 内刷盘，严格保持 `checkpoint <= fsync`；`checkpointBatchWindow == 0` 保持逐事务同步语义供单元测试使用）。
+- `gtid_binary.go` / `gtid_binary_test.go`: MySQL 原生二进制 GTID 集合（`binaryGTIDSet`）与零分配裸事件解析（`extractMySQLGTID` / `rawQuerySQL`），在 `executedGTID` 热路径实现 O(1) 尾部区间追加、O(1)/O(log R) 成员去重与惰性字符串格式化，消除每事务数十次字符串解析/拼接分配；MariaDB 与 MySQL 8.4 带标签 GTID 兼容保留。
+- `raw_dump_reader.go` / `raw_dump_pump.go` / `raw_dump_reader_test.go`: 生产直连 MySQL/MariaDB 二进制日志流读取器（仍统一经 `source_conn.go:connectSource` 完成认证与 TLS 协商），采用池化 2 MiB `bufio.Reader` 零拷贝 `Peek`/`Discard` 拆包、`Peek(1)` 对齐短超时、8 MiB TCP 接收缓冲与零 channel 单协程泵送；同时支持异步组提交与批处理半同步组提交 ACK（排空读缓冲中的并发提交波后执行单次 `fdatasync(2)` 再发送单条 `seq=0` 高水位半同步 ACK，兼顾 MySQL 8.0 连续 `Ack_receiver` 序号与 5.6 复位序号）。
+- `async_checkpoint.go`: 异步最新胜出（latest-wins）周期检查点合并写入器，把 200ms 稳态 `UpsertCheckpoint` + `OPEN` 行落库移出拉流热路径，并在共享 `meta.MySQLTaskStore` 时走单栅栏事务 `UpsertCheckpointAndOpenFile`；首笔提交、rotate、seal、heartbeat 与 close 先 `drainPending` 再同步写边界，保证写顺序与租约栅栏错误传播。
+- `segment_tap.go`: 写路径单遍流式观测器（`segmentStreamTap`），在事件落盘的同一遍内存拷贝中计算整文件硬件加速 SHA-256、S3 16 MiB 分片复合 SHA-256（仅启用上传时计算；热路径跳过慢速软件 MD5，兼容旧 S3 走流式回退）、IEEE CRC32、EventSpan 位点、事件时间窗、GTID 区间摘要及重拉损坏标志。
 - `async_upload.go`: 有界单队列异步封存上传池（每任务 1 个 FIFO worker + 16 槽位队列，配合 `S3Uploader` 内部 `NumThreads=4` 分片并发），把 S3 PUT 从 `pump` 切段热路径剥离并在 `Run` 退出前干净排空。
 - `rotate_fast.go`: 稳态切段快路径（`openRotateSegmentIn` 跳过重复的启动期全目录修复/清理，将 `cleanupTaskBinlogs` 移至 `HoldChain` 之外；`sealLocalFileWithTap` 在 tap 完整覆盖且 CRC 有效时零重读完成封存并预热全部 `internal/binlog` 缓存）。
 - `source_identity.go`: MySQL/MariaDB 源库身份，以及永久认证/配置错误与可重试网络错误分类。

@@ -21,13 +21,15 @@ import (
 type mockMySQLDumpServer struct {
 	ln             net.Listener
 	semiSync       bool
+	continuousSeq  bool
 	inflightWindow int // max un-ACKed commits in flight (semiSync only; <=0 means 1)
 	events         []benchRawEvent
 	onStreamDone   func()
 
-	ackPackets atomic.Int64
-	ackedTxns  atomic.Int64
-	streamErr  atomic.Pointer[error]
+	ackPackets  atomic.Int64
+	ackedTxns   atomic.Int64
+	nonZeroSeqs atomic.Int64
+	streamErr   atomic.Pointer[error]
 }
 
 func startMockMySQLDumpServer(tb testing.TB, events []benchRawEvent, semiSync bool, inflightWindow int, onDone func()) *mockMySQLDumpServer {
@@ -166,47 +168,55 @@ type sentCommitPos struct {
 	pos  uint32
 }
 
-func (s *mockMySQLDumpServer) streamEvents(br *bufio.Reader, bw *bufio.Writer, semiSync bool) {
-	var (
-		mu         sync.Mutex
-		cond       = sync.NewCond(&mu)
-		sent       []sentCommitPos
-		ackedIdx   int
-		readerDone bool
-		readerErr  error
-	)
-	if semiSync {
-		go func() {
-			for {
-				pkt, _, err := readMySQLPacket(br)
-				if err != nil {
-					mu.Lock()
-					readerDone = true
-					readerErr = err
-					cond.Broadcast()
-					mu.Unlock()
-					return
-				}
-				if len(pkt) < 9 || pkt[0] != goreplication.SemiSyncIndicator {
-					continue
-				}
-				ackPos := uint32(binary.LittleEndian.Uint64(pkt[1:9]))
-				ackFile := string(pkt[9:])
-				s.ackPackets.Add(1)
-				mu.Lock()
-				for ackedIdx < len(sent) {
-					c := sent[ackedIdx]
-					if c.file < ackFile || (c.file == ackFile && c.pos <= ackPos) {
-						ackedIdx++
-						s.ackedTxns.Add(1)
-						continue
-					}
-					break
-				}
-				cond.Broadcast()
-				mu.Unlock()
+type semiSyncACKTracker struct {
+	mu         sync.Mutex
+	cond       *sync.Cond
+	sent       []sentCommitPos
+	ackedIdx   int
+	readerDone bool
+	readerErr  error
+}
+
+func (s *mockMySQLDumpServer) readSemiSyncACKLoop(br *bufio.Reader, tr *semiSyncACKTracker) {
+	for {
+		pkt, ackSeq, err := readMySQLPacket(br)
+		if err != nil {
+			tr.mu.Lock()
+			tr.readerDone = true
+			tr.readerErr = err
+			tr.cond.Broadcast()
+			tr.mu.Unlock()
+			return
+		}
+		if ackSeq != 0 {
+			s.nonZeroSeqs.Add(1)
+		}
+		if len(pkt) < 9 || pkt[0] != goreplication.SemiSyncIndicator {
+			continue
+		}
+		ackPos := uint32(binary.LittleEndian.Uint64(pkt[1:9]))
+		ackFile := string(pkt[9:])
+		s.ackPackets.Add(1)
+		tr.mu.Lock()
+		for tr.ackedIdx < len(tr.sent) {
+			c := tr.sent[tr.ackedIdx]
+			if c.file < ackFile || (c.file == ackFile && c.pos <= ackPos) {
+				tr.ackedIdx++
+				s.ackedTxns.Add(1)
+				continue
 			}
-		}()
+			break
+		}
+		tr.cond.Broadcast()
+		tr.mu.Unlock()
+	}
+}
+
+func (s *mockMySQLDumpServer) streamEvents(br *bufio.Reader, bw *bufio.Writer, semiSync bool) {
+	tr := &semiSyncACKTracker{}
+	tr.cond = sync.NewCond(&tr.mu)
+	if semiSync {
+		go s.readSemiSyncACKLoop(br, tr)
 	}
 
 	seq := byte(1)
@@ -214,27 +224,27 @@ func (s *mockMySQLDumpServer) streamEvents(br *bufio.Reader, bw *bufio.Writer, s
 	for i := range s.events {
 		ev := &s.events[i]
 		if semiSync && ev.isCommit {
-			mu.Lock()
-			for len(sent)-ackedIdx >= s.inflightWindow && !readerDone {
-				mu.Unlock()
+			tr.mu.Lock()
+			for len(tr.sent)-tr.ackedIdx >= s.inflightWindow && !tr.readerDone {
+				tr.mu.Unlock()
 				if err := bw.Flush(); err != nil {
 					return
 				}
-				mu.Lock()
-				if len(sent)-ackedIdx >= s.inflightWindow && !readerDone {
-					cond.Wait()
+				tr.mu.Lock()
+				if len(tr.sent)-tr.ackedIdx >= s.inflightWindow && !tr.readerDone {
+					tr.cond.Wait()
 				}
 			}
-			if readerDone {
-				errCopy := readerErr
-				mu.Unlock()
+			if tr.readerDone {
+				errCopy := tr.readerErr
+				tr.mu.Unlock()
 				if errCopy != nil {
 					s.streamErr.Store(&errCopy)
 				}
 				return
 			}
-			sent = append(sent, sentCommitPos{file: ev.fileName, pos: ev.endPos})
-			mu.Unlock()
+			tr.sent = append(tr.sent, sentCommitPos{file: ev.fileName, pos: ev.endPos})
+			tr.mu.Unlock()
 		}
 
 		prefixLen := 1
@@ -263,7 +273,9 @@ func (s *mockMySQLDumpServer) streamEvents(br *bufio.Reader, bw *bufio.Writer, s
 			return
 		}
 		if semiSync && ev.isCommit {
-			seq = 1
+			if !s.continuousSeq {
+				seq = 1
+			}
 			if s.inflightWindow == 1 {
 				if err := bw.Flush(); err != nil {
 					return
@@ -275,11 +287,11 @@ func (s *mockMySQLDumpServer) streamEvents(br *bufio.Reader, bw *bufio.Writer, s
 		return
 	}
 	if semiSync {
-		mu.Lock()
-		for ackedIdx < len(sent) && !readerDone {
-			cond.Wait()
+		tr.mu.Lock()
+		for tr.ackedIdx < len(tr.sent) && !tr.readerDone {
+			tr.cond.Wait()
 		}
-		mu.Unlock()
+		tr.mu.Unlock()
 	}
 	lastFile := "mysql-bin.000001"
 	lastPos := uint32(4)

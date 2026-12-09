@@ -46,6 +46,8 @@ type livenessConn struct {
 	socket *socketClock
 }
 
+func (c *livenessConn) Unwrap() net.Conn { return c.Conn }
+
 func (c *livenessConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
 	if n > 0 {
@@ -57,6 +59,12 @@ func (c *livenessConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// dumpSocketBufSizes match high-throughput MySQL binlog replication streams.
+const (
+	dumpTCPRecvBuf = 8 << 20
+	dumpTCPSendBuf = 1 << 20
+)
+
 // dumpDialer dials the source for a dump of taskID; every connection is a
 // new session with its own socket clock.
 func (r *MySQLRunner) dumpDialer(taskID string) func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -65,6 +73,11 @@ func (r *MySQLRunner) dumpDialer(taskID string) func(ctx context.Context, networ
 		conn, err := d.DialContext(ctx, network, address)
 		if err != nil {
 			return nil, err
+		}
+		if tcp, ok := conn.(*net.TCPConn); ok {
+			_ = tcp.SetReadBuffer(dumpTCPRecvBuf)
+			_ = tcp.SetWriteBuffer(dumpTCPSendBuf)
+			_ = tcp.SetNoDelay(true)
 		}
 		sc := &socketClock{}
 		r.sockets.Store(taskID, sc)

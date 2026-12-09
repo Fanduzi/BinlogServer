@@ -17,15 +17,22 @@ var longTxnWarnAfter = 2 * time.Minute
 type txnBoundary struct {
 	inTxn    bool
 	begun    bool
+	crc32    bool
 	openedAt time.Time
 	warnedAt time.Time
 	events   int
 }
 
 // observe classifies ev and reports whether the stream is at a transaction
-// boundary after it. decode turns a raw query event into a typed one.
+// boundary after it. decode turns a raw query event into a typed one only as a
+// fallback when rawQuerySQL cannot extract SQL bytes directly.
 func (b *txnBoundary) observe(ev *replication.BinlogEvent, decode func(*replication.BinlogEvent) (*replication.BinlogEvent, bool), now time.Time) bool {
 	switch ev.Header.EventType {
+	case replication.FORMAT_DESCRIPTION_EVENT:
+		if fde, ok := ev.Event.(*replication.FormatDescriptionEvent); ok {
+			b.crc32 = fde.ChecksumAlgorithm == replication.BINLOG_CHECKSUM_ALG_CRC32
+		}
+		return !b.inTxn
 	case replication.GTID_EVENT, replication.GTID_TAGGED_LOG_EVENT, replication.ANONYMOUS_GTID_EVENT:
 		b.open(now)
 		return false
@@ -37,10 +44,12 @@ func (b *txnBoundary) observe(ev *replication.BinlogEvent, decode func(*replicat
 		b.close()
 		return true
 	case replication.QUERY_EVENT:
-		q, ok := ev.Event.(*replication.QueryEvent)
+		sqlBytes, ok := rawQuerySQL(ev, b.crc32)
 		if !ok && decode != nil {
 			if d, dok := decode(ev); dok {
-				q, ok = d.Event.(*replication.QueryEvent)
+				if q, qok := d.Event.(*replication.QueryEvent); qok {
+					sqlBytes, ok = q.Query, true
+				}
 			}
 		}
 		if !ok {
@@ -50,7 +59,7 @@ func (b *txnBoundary) observe(ev *replication.BinlogEvent, decode func(*replicat
 			}
 			return true
 		}
-		switch binlog.TransactionQueryEffect(string(q.Query), b.begun) {
+		switch binlog.TransactionQueryEffectBytes(sqlBytes, b.begun) {
 		case binlog.QueryBegins:
 			if !b.inTxn {
 				b.open(now)

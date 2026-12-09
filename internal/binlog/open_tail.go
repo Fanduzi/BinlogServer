@@ -213,42 +213,101 @@ const (
 // transaction. inTxn reports that BEGIN was already seen. The replication
 // runner and the open-tail scan share this rule.
 func TransactionQueryEffect(query string, inTxn bool) QueryEffect {
-	upper := strings.ToUpper(strings.TrimSpace(query))
-	head := upper
-	if i := strings.IndexAny(upper, " \t\r\n"); i >= 0 {
-		head = upper[:i]
-	}
-	if head == "" {
+	return TransactionQueryEffectBytes([]byte(query), inTxn)
+}
+
+// TransactionQueryEffectBytes is the allocation-free byte-slice version of
+// TransactionQueryEffect for the replication hot path.
+func TransactionQueryEffectBytes(query []byte, inTxn bool) QueryEffect {
+	start, end := trimQuerySpace(query)
+	if start >= end {
 		return QueryInside
 	}
-	switch head {
-	case "BEGIN":
-		return QueryBegins
-	case "START":
-		if strings.HasPrefix(upper, "START TRANSACTION") {
-			return QueryBegins
+	q := query[start:end]
+	headEnd := len(q)
+	for i := 0; i < len(q); i++ {
+		if q[i] == ' ' || q[i] == '\t' || q[i] == '\r' || q[i] == '\n' {
+			headEnd = i
+			break
 		}
-		return QueryInside
-	case "COMMIT":
-		return QueryCommits
-	case "ROLLBACK":
-		if strings.HasPrefix(upper, "ROLLBACK TO") {
+	}
+	head := q[:headEnd]
+	switch len(head) {
+	case 2:
+		if eqFoldASCII(head, "XA") {
+			if hasPrefixFoldASCII(q, "XA START") || hasPrefixFoldASCII(q, "XA BEGIN") {
+				return QueryBegins
+			}
+			if hasPrefixFoldASCII(q, "XA COMMIT") || hasPrefixFoldASCII(q, "XA ROLLBACK") {
+				return QueryCommits
+			}
 			return QueryInside
 		}
-		return QueryCommits
-	case "XA":
-		if strings.HasPrefix(upper, "XA START") || strings.HasPrefix(upper, "XA BEGIN") {
+	case 5:
+		if eqFoldASCII(head, "BEGIN") {
 			return QueryBegins
 		}
-		if strings.HasPrefix(upper, "XA COMMIT") || strings.HasPrefix(upper, "XA ROLLBACK") {
+		if eqFoldASCII(head, "START") {
+			if hasPrefixFoldASCII(q, "START TRANSACTION") {
+				return QueryBegins
+			}
+			return QueryInside
+		}
+	case 6:
+		if eqFoldASCII(head, "COMMIT") {
 			return QueryCommits
 		}
-		return QueryInside
+	case 8:
+		if eqFoldASCII(head, "ROLLBACK") {
+			if hasPrefixFoldASCII(q, "ROLLBACK TO") {
+				return QueryInside
+			}
+			return QueryCommits
+		}
 	}
 	if inTxn {
 		return QueryInside
 	}
 	return QueryCommits
+}
+
+func trimQuerySpace(b []byte) (int, int) {
+	start := 0
+	for start < len(b) && isASCIISpace(b[start]) {
+		start++
+	}
+	end := len(b)
+	for end > start && isASCIISpace(b[end-1]) {
+		end--
+	}
+	return start, end
+}
+
+func isASCIISpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'
+}
+
+func eqFoldASCII(b []byte, upper string) bool {
+	if len(b) != len(upper) {
+		return false
+	}
+	for i := 0; i < len(upper); i++ {
+		c := b[i]
+		if c >= 'a' && c <= 'z' {
+			c -= 'a' - 'A'
+		}
+		if c != upper[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func hasPrefixFoldASCII(b []byte, upper string) bool {
+	if len(b) < len(upper) {
+		return false
+	}
+	return eqFoldASCII(b[:len(upper)], upper)
 }
 
 func tailNeedsBody(t goreplication.EventType) bool {

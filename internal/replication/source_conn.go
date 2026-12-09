@@ -23,6 +23,30 @@ var (
 	sourceIOTimeout      = 5 * time.Second
 )
 
+type sourceDialerKey struct{}
+
+type sourceDialFunc = sqlclient.Dialer
+
+// withSourceDialer attaches a custom dialer (such as dumpDialer with
+// livenessConn and enlarged TCP socket buffers) to ctx for connectSource.
+func withSourceDialer(ctx context.Context, dialer sourceDialFunc) context.Context {
+	if dialer == nil {
+		return ctx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, sourceDialerKey{}, dialer)
+}
+
+func sourceDialerFrom(ctx context.Context) sourceDialFunc {
+	if ctx == nil {
+		return nil
+	}
+	fn, _ := ctx.Value(sourceDialerKey{}).(sourceDialFunc)
+	return fn
+}
+
 // connectSource opens a SQL connection to the source. Every source
 // connection in this module must use it; a test fails on any other call.
 // preferred reads the greeting on the socket it keeps. CLIENT_SSL continues
@@ -39,6 +63,7 @@ func connectSource(ctx context.Context, source tasks.SourceConfig) (*sqlclient.C
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	customDialer := sourceDialerFrom(ctx)
 	addr := net.JoinHostPort(source.Host, strconv.Itoa(int(source.Port)))
 	dial := func(conn net.Conn, cfg *tls.Config) (*sqlclient.Conn, error) {
 		dialCtx, cancel := context.WithTimeout(ctx, sourceConnectTimeout)
@@ -46,6 +71,8 @@ func connectSource(ctx context.Context, source tasks.SourceConfig) (*sqlclient.C
 		dialer := (&net.Dialer{Timeout: sourceConnectTimeout}).DialContext
 		if conn != nil {
 			dialer = func(context.Context, string, string) (net.Conn, error) { return conn, nil }
+		} else if customDialer != nil {
+			dialer = customDialer
 		}
 		return sqlclient.ConnectWithDialer(dialCtx, "tcp", addr, source.User, source.Password, "", dialer, func(c *sqlclient.Conn) error {
 			c.ReadTimeout = sourceIOTimeout
@@ -59,7 +86,7 @@ func connectSource(ctx context.Context, source tasks.SourceConfig) (*sqlclient.C
 	if tlsCfg == nil || !mysqltls.Preferred(source.TLS) {
 		return dial(nil, tlsCfg)
 	}
-	conn, payload, err := peekMySQLGreeting(ctx, addr)
+	conn, payload, err := peekMySQLGreeting(ctx, addr, customDialer)
 	if err != nil {
 		return nil, err
 	}
@@ -88,10 +115,14 @@ func (c *prefixConn) Read(p []byte) (int, error) {
 
 // peekMySQLGreeting dials and reads one protocol packet. The returned conn
 // replays that packet. A short read closes the socket and returns the error.
-func peekMySQLGreeting(ctx context.Context, addr string) (net.Conn, []byte, error) {
+func peekMySQLGreeting(ctx context.Context, addr string, customDialer sourceDialFunc) (net.Conn, []byte, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, sourceConnectTimeout)
 	defer cancel()
-	raw, err := (&net.Dialer{}).DialContext(dialCtx, "tcp", addr)
+	dialFn := (&net.Dialer{}).DialContext
+	if customDialer != nil {
+		dialFn = customDialer
+	}
+	raw, err := dialFn(dialCtx, "tcp", addr)
 	if err != nil {
 		return nil, nil, err
 	}

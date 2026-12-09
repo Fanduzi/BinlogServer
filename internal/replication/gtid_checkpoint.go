@@ -22,9 +22,17 @@ const mysqlErrMasterFatalReadingBinlog uint16 = 1236
 type executedGTID struct {
 	mu      sync.Mutex
 	flavor  string
+	useBin  bool
+	binSet  binaryGTIDSet
 	set     gomysql.GTIDSet
 	pending gomysql.GTIDSet
-	inTxn   bool
+
+	hasPendingBin bool
+	pendingSID    [16]byte
+	pendingTag    string
+	pendingGNO    int64
+
+	inTxn bool
 	// crc32 is set from the format description. RawData still carries the
 	// checksum; GenericEvent.Data from go-mysql already has it removed.
 	crc32 bool
@@ -34,7 +42,10 @@ func newExecutedGTID(flavor, seed string) *executedGTID {
 	if flavor == "" {
 		flavor = gomysql.MySQLFlavor
 	}
-	t := &executedGTID{flavor: flavor}
+	t := &executedGTID{
+		flavor: flavor,
+		useBin: !strings.EqualFold(flavor, gomysql.MariaDBFlavor),
+	}
 	t.union(seed)
 	return t
 }
@@ -54,10 +65,43 @@ func (t *executedGTID) current() string {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.useBin {
+		return t.binSet.String()
+	}
 	if t.set == nil || t.set.IsEmpty() {
 		return ""
 	}
 	return t.set.String()
+}
+
+// isDuplicateGTID reports whether ev is a GTID event and whether its GTID is
+// already in the flushed set. The MySQL GTID_EVENT path allocates zero bytes.
+func (t *executedGTID) isDuplicateGTID(ev *replication.BinlogEvent) (isGTID bool, duplicate bool) {
+	if t == nil || ev == nil || ev.Header == nil {
+		return false, false
+	}
+	switch ev.Header.EventType {
+	case replication.GTID_EVENT:
+		if t.useBin {
+			t.mu.Lock()
+			sid, gno, ok := extractMySQLGTID(ev, t.crc32)
+			if ok {
+				dup := t.binSet.contains(sid, "", gno)
+				t.mu.Unlock()
+				return true, dup
+			}
+			t.mu.Unlock()
+			return false, false
+		}
+	case replication.GTID_TAGGED_LOG_EVENT, replication.MARIADB_GTID_EVENT:
+	default:
+		return false, false
+	}
+	gtid, ok := t.peekGTID(ev)
+	if !ok {
+		return false, false
+	}
+	return true, t.contains(gtid)
 }
 
 // peekGTID returns the GTID carried by ev without changing the executed set.
@@ -68,6 +112,12 @@ func (t *executedGTID) peekGTID(ev *replication.BinlogEvent) (string, bool) {
 		return "", false
 	}
 	t.mu.Lock()
+	if t.useBin && ev.Header.EventType == replication.GTID_EVENT {
+		if sid, gno, ok := extractMySQLGTID(ev, t.crc32); ok {
+			t.mu.Unlock()
+			return formatSingleGTID(sid, "", gno), true
+		}
+	}
 	decoded := ev
 	if next, ok := t.decodeRawLocked(ev); ok && next != nil {
 		decoded = next
@@ -104,6 +154,9 @@ func (t *executedGTID) contains(gtid string) bool {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.useBin {
+		return t.binSet.containsText(gtid)
+	}
 	if t.set == nil {
 		return false
 	}
@@ -128,18 +181,14 @@ func (t *executedGTID) endsTransaction(ev *replication.BinlogEvent) bool {
 		return false
 	}
 	t.mu.Lock()
-	decoded := ev
-	if next, ok := t.decodeRawLocked(ev); ok && next != nil {
-		decoded = next
-	}
+	sqlBytes, ok := rawQuerySQL(ev, t.crc32)
 	t.mu.Unlock()
-	qe, ok := decoded.Event.(*replication.QueryEvent)
 	if !ok {
 		return false
 	}
 	// Inside the transaction only an explicit COMMIT, ROLLBACK, XA COMMIT,
 	// or XA ROLLBACK ends it.
-	return binlog.TransactionQueryEffect(string(qe.Query), true) == binlog.QueryCommits
+	return binlog.TransactionQueryEffectBytes(sqlBytes, true) == binlog.QueryCommits
 }
 
 // absorbTail adds what the open segment already holds: every complete
@@ -156,14 +205,36 @@ func (t *executedGTID) absorbTail(tail binlog.OpenTail) {
 	for _, g := range tail.Durable() {
 		t.union(g)
 	}
-	t.pending = nil
-	t.inTxn = false
+	t.clearPendingLocked()
 	if gtid := strings.TrimSpace(tail.PartialGTID); gtid != "" && !tail.Truncate {
+		if t.useBin {
+			if parsed, err := binlog.ParseGTIDSet(gtid); err == nil && len(parsed) == 1 {
+				for key, ranges := range parsed {
+					if sid, tag, ok := splitBinaryGTIDKey(key); ok && len(ranges) == 1 && ranges[0].Lo == ranges[0].Hi {
+						t.pendingSID = sid
+						t.pendingTag = tag
+						t.pendingGNO = ranges[0].Lo
+						t.hasPendingBin = true
+						t.inTxn = tail.PartialInTxn
+						return
+					}
+				}
+			}
+		}
 		if set, err := gomysql.ParseGTIDSet(t.flavor, gtid); err == nil {
 			t.pending = set
 			t.inTxn = tail.PartialInTxn
 		}
 	}
+}
+
+func (t *executedGTID) clearPendingLocked() {
+	t.pending = nil
+	t.hasPendingBin = false
+	t.pendingSID = [16]byte{}
+	t.pendingTag = ""
+	t.pendingGNO = 0
+	t.inTxn = false
 }
 
 func (t *executedGTID) note(ev *replication.BinlogEvent) {
@@ -172,23 +243,47 @@ func (t *executedGTID) note(ev *replication.BinlogEvent) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if ev.Header.EventType == replication.FORMAT_DESCRIPTION_EVENT {
+	switch ev.Header.EventType {
+	case replication.FORMAT_DESCRIPTION_EVENT:
 		if fde, ok := ev.Event.(*replication.FormatDescriptionEvent); ok {
 			t.crc32 = fde.ChecksumAlgorithm == replication.BINLOG_CHECKSUM_ALG_CRC32
 		}
 		return
-	}
-	// RawMode parses only the format description and rotate. GTID and query
-	// bodies stay in GenericEvent.Data, or in RawData when Event is unset.
-	if decoded, ok := t.decodeRawLocked(ev); ok {
-		ev = decoded
-	}
-	switch ev.Header.EventType {
 	case replication.ANONYMOUS_GTID_EVENT:
-		t.pending = nil
-		t.inTxn = false
-	case replication.GTID_EVENT, replication.GTID_TAGGED_LOG_EVENT, replication.MARIADB_GTID_EVENT:
-		t.noteGTID(ev)
+		t.clearPendingLocked()
+		return
+	case replication.GTID_EVENT:
+		if t.useBin {
+			if sid, gno, ok := extractMySQLGTID(ev, t.crc32); ok {
+				t.pending = nil
+				t.pendingSID = sid
+				t.pendingTag = ""
+				t.pendingGNO = gno
+				t.hasPendingBin = true
+				t.inTxn = false
+				return
+			}
+			t.clearPendingLocked()
+			return
+		}
+	case replication.XID_EVENT, replication.XA_PREPARE_LOG_EVENT, replication.TRANSACTION_PAYLOAD_EVENT:
+		// A compressed payload holds the whole transaction including its
+		// commit. XA PREPARE records the prepared part's GTID.
+		t.commit()
+		return
+	case replication.QUERY_EVENT:
+		if !t.hasPendingBin && t.pending == nil {
+			return
+		}
+		if sqlBytes, ok := rawQuerySQL(ev, t.crc32); ok {
+			switch binlog.TransactionQueryEffectBytes(sqlBytes, t.inTxn) {
+			case binlog.QueryBegins:
+				t.inTxn = true
+			case binlog.QueryCommits:
+				t.commit()
+			}
+		}
+		return
 	case replication.PREVIOUS_GTIDS_EVENT:
 		// A previous-GTIDs header is the source's history claim, not bytes the
 		// task persisted. Unioning it would claim coverage of transactions that
@@ -196,18 +291,37 @@ func (t *executedGTID) note(ev *replication.BinlogEvent) {
 		// the source — overclaiming skips refetch and silences real holes.
 		// Underclaiming is safe: re-served GTIDs are deduplicated by
 		// contains().
+		return
+	case replication.GTID_TAGGED_LOG_EVENT, replication.MARIADB_GTID_EVENT, replication.MARIADB_GTID_LIST_EVENT:
+	default:
+		return
+	}
+	// RawMode fallback for tagged MySQL 8.4 GTIDs and MariaDB GTID events.
+	if decoded, ok := t.decodeRawLocked(ev); ok {
+		ev = decoded
+	}
+	switch ev.Header.EventType {
+	case replication.GTID_TAGGED_LOG_EVENT:
+		if t.useBin {
+			if ge, ok := ev.Event.(*replication.GtidTaggedLogEvent); ok && ge != nil && len(ge.SID) == 16 && ge.GNO > 0 {
+				t.pending = nil
+				copy(t.pendingSID[:], ge.SID)
+				t.pendingTag = ge.Tag.String()
+				t.pendingGNO = ge.GNO
+				t.hasPendingBin = true
+				t.inTxn = false
+				return
+			}
+		}
+		t.noteGTID(ev)
+	case replication.MARIADB_GTID_EVENT:
+		t.noteGTID(ev)
 	case replication.MARIADB_GTID_LIST_EVENT:
 		if e, ok := ev.Event.(*replication.MariadbGTIDListEvent); ok {
 			for _, g := range e.GTIDs {
 				t.union(g.String())
 			}
 		}
-	case replication.XID_EVENT, replication.XA_PREPARE_LOG_EVENT, replication.TRANSACTION_PAYLOAD_EVENT:
-		// A compressed payload holds the whole transaction including its
-		// commit. XA PREPARE records the prepared part's GTID.
-		t.commit()
-	case replication.QUERY_EVENT:
-		t.noteQuery(ev)
 	}
 }
 
@@ -367,32 +481,27 @@ func (t *executedGTID) noteGTID(ev *replication.BinlogEvent) {
 	t.inTxn = maria
 }
 
-func (t *executedGTID) noteQuery(ev *replication.BinlogEvent) {
-	qe, ok := ev.Event.(*replication.QueryEvent)
-	if !ok || t.pending == nil {
+func (t *executedGTID) commit() {
+	if t.hasPendingBin {
+		t.binSet.add(t.pendingSID, t.pendingTag, t.pendingGNO)
+		t.clearPendingLocked()
 		return
 	}
-	switch binlog.TransactionQueryEffect(string(qe.Query), t.inTxn) {
-	case binlog.QueryBegins:
-		t.inTxn = true
-	case binlog.QueryCommits:
-		t.commit()
-	}
-}
-
-func (t *executedGTID) commit() {
 	if t.pending == nil {
 		t.inTxn = false
 		return
 	}
 	t.union(t.pending.String())
-	t.pending = nil
-	t.inTxn = false
+	t.clearPendingLocked()
 }
 
 func (t *executedGTID) union(gtid string) {
 	gtid = strings.TrimSpace(gtid)
 	if gtid == "" {
+		return
+	}
+	if t.useBin {
+		_ = t.binSet.unionText(gtid)
 		return
 	}
 	if t.set == nil {

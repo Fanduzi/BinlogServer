@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"binlog_server/internal/binlog"
 	"binlog_server/internal/tasks"
 )
 
@@ -237,6 +238,80 @@ func (s *MySQLTaskStore) UpsertBinlogFile(ctx context.Context, meta tasks.Binlog
 			return nil
 		}
 		return s.execSealFactsUpdate(ctx, q, meta)
+	})
+}
+
+// UpsertCheckpointAndOpenFile writes both the task checkpoint and the OPEN
+// binlog_files row inside one fenced transaction, halving periodic metadata
+// write RTTs and task_leases lock traffic during steady-state ingestion.
+func (s *MySQLTaskStore) UpsertCheckpointAndOpenFile(ctx context.Context, taskID string, checkpoint binlog.Checkpoint, file tasks.BinlogFile) error {
+	ctx, span := startMetaSpan(ctx, "meta.mysql_store.upsert_checkpoint_and_open_file")
+	defer endMetaSpan(span)
+
+	updatedAt := checkpoint.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = time.Now()
+	}
+	createdAt := file.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = time.Now()
+	}
+	sealedAt := file.SealedAt
+	if sealedAt.IsZero() {
+		sealedAt = createdAt
+	}
+	uploadedAt := sql.NullTime{}
+	if !file.UploadedAt.IsZero() {
+		uploadedAt.Valid = true
+		uploadedAt.Time = file.UploadedAt
+	}
+	uploadState := file.UploadState
+	if uploadState == "" {
+		uploadState = "LOCAL_ONLY"
+	}
+	state := file.State
+	if state == "" {
+		state = "OPEN"
+	}
+	sourceFile := file.FileName
+	query := upsertBinlogFileSQL
+	if file.EndPos == 0 {
+		query = upsertBinlogFileUnknownEndSQL
+	}
+
+	return s.execUnderFence(ctx, taskID, func(ctx context.Context, q fenceExecer) error {
+		if _, err := q.ExecContext(
+			ctx,
+			upsertCheckpointSQL,
+			taskID,
+			checkpoint.File,
+			checkpoint.Pos,
+			checkpoint.GTIDSet,
+			updatedAt,
+		); err != nil {
+			return err
+		}
+		_, err := q.ExecContext(
+			ctx,
+			query,
+			file.TaskID,
+			sourceFile,
+			sourceFile,
+			file.FilePath,
+			file.Epoch,
+			state,
+			file.SizeBytes,
+			file.StartPos,
+			file.EndPos,
+			createdAt,
+			sealedAt,
+			file.ObjectKey,
+			uploadState,
+			file.UploadError,
+			uploadedAt,
+			file.Checksum,
+		)
+		return err
 	})
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -55,9 +56,12 @@ type leaseClockEntry struct {
 // Times come from time.Now and are compared with their monotonic reading,
 // which keeps running while the process is SIGSTOPped or the VM is paused,
 // so a thawed owner sees its lease as stale before its first write.
+// Fresh reads from an atomic per-task snapshot so high-TPS writers never
+// contend on the clock mutex.
 type LeaseClock struct {
 	mu      sync.Mutex
 	entries map[string]leaseClockEntry
+	fast    sync.Map // taskID -> *atomic.Pointer[leaseClockEntry]
 	now     func() time.Time
 }
 
@@ -69,6 +73,17 @@ func NewLeaseClock() *LeaseClock {
 // freshFraction is how much of the ttl a confirmation is trusted for. The
 // rest absorbs clock rate differences between this host and the database.
 const freshNum, freshDen = 4, 5
+
+func (c *LeaseClock) storeFastLocked(taskID string, entry leaseClockEntry) {
+	snap := entry
+	if v, ok := c.fast.Load(taskID); ok {
+		v.(*atomic.Pointer[leaseClockEntry]).Store(&snap)
+		return
+	}
+	p := &atomic.Pointer[leaseClockEntry]{}
+	p.Store(&snap)
+	c.fast.Store(taskID, p)
+}
 
 // Confirm records that the lease (taskID, epoch) was held from before at for
 // ttl. Pass the time taken before the Acquire/Renew call was sent.
@@ -85,7 +100,9 @@ func (c *LeaseClock) Confirm(taskID string, epoch int64, at time.Time, ttl time.
 	if ok && cur.epoch == epoch && (cur.lost || at.Before(cur.confirmedAt)) {
 		return
 	}
-	c.entries[taskID] = leaseClockEntry{epoch: epoch, confirmedAt: at, ttl: ttl}
+	next := leaseClockEntry{epoch: epoch, confirmedAt: at, ttl: ttl}
+	c.entries[taskID] = next
+	c.storeFastLocked(taskID, next)
 }
 
 // Lost reports that this process marked (taskID, epoch) lost. A new epoch
@@ -94,10 +111,11 @@ func (c *LeaseClock) Lost(taskID string, epoch int64) bool {
 	if c == nil || taskID == "" || epoch <= 0 {
 		return false
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	cur, ok := c.entries[taskID]
-	return ok && cur.lost && cur.epoch == epoch
+	if v, ok := c.fast.Load(taskID); ok {
+		cur := v.(*atomic.Pointer[leaseClockEntry]).Load()
+		return cur != nil && cur.lost && cur.epoch == epoch
+	}
+	return false
 }
 
 // Lose marks (taskID, epoch) as no longer held. A later Confirm of the same
@@ -112,7 +130,9 @@ func (c *LeaseClock) Lose(taskID string, epoch int64) {
 	if ok && cur.epoch > epoch {
 		return
 	}
-	c.entries[taskID] = leaseClockEntry{epoch: epoch, confirmedAt: cur.confirmedAt, ttl: cur.ttl, lost: true}
+	next := leaseClockEntry{epoch: epoch, confirmedAt: cur.confirmedAt, ttl: cur.ttl, lost: true}
+	c.entries[taskID] = next
+	c.storeFastLocked(taskID, next)
 }
 
 // Fresh reports whether (taskID, epoch) is still inside its trusted window.
@@ -121,10 +141,12 @@ func (c *LeaseClock) Fresh(taskID string, epoch int64) bool {
 	if c == nil {
 		return false
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	cur, ok := c.entries[taskID]
-	if !ok || cur.lost || cur.epoch != epoch {
+	v, ok := c.fast.Load(taskID)
+	if !ok {
+		return false
+	}
+	cur := v.(*atomic.Pointer[leaseClockEntry]).Load()
+	if cur == nil || cur.lost || cur.epoch != epoch {
 		return false
 	}
 	return c.now().Sub(cur.confirmedAt) < cur.ttl*freshNum/freshDen

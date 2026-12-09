@@ -138,28 +138,8 @@ type binlogSyncer interface {
 	Close()
 }
 
-type liveBinlogSyncer struct {
-	inner *replication.BinlogSyncer
-}
-
-func (s *liveBinlogSyncer) StartSync(pos gomysql.Position) (binlogStreamer, error) {
-	return s.inner.StartSync(pos)
-}
-
-func (s *liveBinlogSyncer) StartSyncGTID(set gomysql.GTIDSet) (binlogStreamer, error) {
-	return s.inner.StartSyncGTID(set)
-}
-
-func (s *liveBinlogSyncer) Close() {
-	s.inner.Close()
-}
-
-func (s *liveBinlogSyncer) LastConnectionID() uint32 {
-	if s == nil || s.inner == nil {
-		return 0
-	}
-	return s.inner.LastConnectionID()
-}
+// binlogSyncer is implemented by rawDumpSyncer in production and by fake
+// syncers in unit tests.
 
 // BindDumpSource stores the lookup the scheduler uses for the password
 // currently saved on the task. Close KILL uses it when the dump was opened
@@ -643,6 +623,7 @@ func (r *MySQLRunner) run(ctx context.Context, task tasks.Task, onReady func()) 
 		segDir = filepath.Join(r.dataDir, task.ID)
 	}
 	uploads := newAsyncUploadPool(r, ctx)
+	asyncCP := newAsyncCheckpointWriter(r, ctx)
 	seg := &openSegment{
 		r:         r,
 		ctx:       ctx,
@@ -652,6 +633,7 @@ func (r *MySQLRunner) run(ctx context.Context, task tasks.Task, onReady func()) 
 		carried:   plan.carried,
 		dir:       segDir,
 		uploads:   uploads,
+		asyncCP:   asyncCP,
 		name:      plan.session.serverName(plan.start.File),
 		pos:       plan.start.Pos,
 		startPos:  plan.start.Pos,
@@ -659,6 +641,9 @@ func (r *MySQLRunner) run(ctx context.Context, task tasks.Task, onReady func()) 
 	}
 	l.seg = seg
 	defer func() {
+		if cpErr := asyncCP.close(); cpErr != nil && runErr == nil {
+			runErr = cpErr
+		}
 		if uploadErr := uploads.drain(); uploadErr != nil {
 			runErr = errors.Join(runErr, uploadErr)
 		}
@@ -700,22 +685,24 @@ func (r *MySQLRunner) run(ctx context.Context, task tasks.Task, onReady func()) 
 	// 建立复制连接。
 	semiSyncRequested := task.Source.SemiSync
 	cfg := buildSyncerConfig(task)
-	tlsCfg, err := sourceSyncerTLS(ctx, task.Source)
-	if err != nil {
-		return err
+	if r.newSyncer != nil {
+		tlsCfg, err := sourceSyncerTLS(ctx, task.Source)
+		if err != nil {
+			return err
+		}
+		cfg.TLSConfig = tlsCfg
 	}
-	cfg.TLSConfig = tlsCfg
 	cfg.HeartbeatPeriod, cfg.ReadTimeout = r.heartbeatPeriod(), r.dumpReadTimeout()
 	cfg.Dialer = r.dumpDialer(task.ID)
 	l.dump = &dumpConn{cfg: cfg, newSyncer: r.newSyncer}
-	if semiSyncRequested {
+	if semiSyncRequested && r.newSyncer != nil {
 		// 半同步模式使用同步处理器：只有 HandleEvent 成功返回后才会 ACK。
 		// 这样可保证 ACK 发生在本地 fsync/checkpoint 成功之后（防止 ACK 早于持久化）。
 		l.dump.cfg.SynchronousEventHandler = r.semiSyncHandler(task.ID, l.handleEvent)
 	}
 	if l.dump.newSyncer == nil {
 		l.dump.newSyncer = func(cfg replication.BinlogSyncerConfig) binlogSyncer {
-			return &liveBinlogSyncer{inner: replication.NewBinlogSyncer(cfg)}
+			return newRawDumpSyncer(r, ctx, task, cfg)
 		}
 	}
 	if err := l.releaseNotedDump(); err != nil {
@@ -753,7 +740,11 @@ func (r *MySQLRunner) run(ctx context.Context, task tasks.Task, onReady func()) 
 		onReady()
 	}
 
-	// 拉流循环：半同步由 syncer 的 goroutine 调 handleEvent，这里只等错误或取消。
+	// 拉流循环：rawDumpStreamer 走零拷贝直连管道（同时支持 Async 与批处理 Semi-Sync）；
+	// 注入的 fake syncer 走旧 pump 路径保持单元测试兼容。
+	if _, raw := l.dump.streamer.(*rawDumpStreamer); raw {
+		return l.pumpRaw()
+	}
 	return l.pump(!semiSyncRequested)
 }
 
@@ -867,7 +858,11 @@ type recvMark struct {
 	session  binlogStreamer
 	mu       sync.Mutex
 	at       time.Time
-	resolved bool
+	resolved atomic.Bool
+}
+
+func (m *recvMark) isResolved() bool {
+	return m.resolved.Load()
 }
 
 func (m *recvMark) last() time.Time {
@@ -880,13 +875,9 @@ func (m *recvMark) last() time.Time {
 // time in this session, when an open DUMP_STALLED is resolved.
 func (m *recvMark) touch(now time.Time) bool {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.at = now
-	if m.resolved {
-		return false
-	}
-	m.resolved = true
-	return true
+	m.mu.Unlock()
+	return m.resolved.CompareAndSwap(false, true)
 }
 
 // noteReceived is every event path's receive mark. The async loop reaches it

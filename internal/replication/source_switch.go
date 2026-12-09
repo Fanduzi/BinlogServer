@@ -40,17 +40,32 @@ type sourceSession struct {
 	// dir is the directory that holds this task's segments. Takeover keeps
 	// writing there, so the identity chain lives next to those files and
 	// does not create a second task directory on the new worker.
-	dir        string
-	original   string
-	active     string
-	chain      []string
-	seenConn   uint32
-	resumeGTID string
+	dir            string
+	original       string
+	active         string
+	chain          []string
+	seenConn       uint32
+	resumeGTID     string
+	prefixCache    string
+	prefixChainLen int
+	prefixChainEnd string
 }
 
 // activePrefix is the file-name prefix of the last stint. The first stint has none.
 func (s *sourceSession) activePrefix() string {
-	return chainActivePrefix(s.chain)
+	n := len(s.chain)
+	if n <= 1 {
+		return ""
+	}
+	last := s.chain[n-1]
+	if s.prefixChainLen == n && s.prefixChainEnd == last {
+		return s.prefixCache
+	}
+	p := chainActivePrefix(s.chain)
+	s.prefixCache = p
+	s.prefixChainLen = n
+	s.prefixChainEnd = last
+	return p
 }
 
 func (s *sourceSession) diskName(serverFile string) string {
@@ -468,7 +483,7 @@ func (r *MySQLRunner) probeSwitch(ctx context.Context, source tasks.SourceConfig
 // A new connection to the same server continues.
 // A different server seals the open segment, then either restarts a GTID dump
 // or returns SOURCE_SWITCHOVER. The event itself is left unwritten.
-func (r *MySQLRunner) noteDumpIdentity(ctx context.Context, task tasks.Task, session *sourceSession, syncer binlogSyncer, ours, file string, pos uint32, seal func(owner string) error) error {
+func (r *MySQLRunner) noteDumpIdentity(ctx context.Context, task tasks.Task, session *sourceSession, syncer binlogSyncer, executed *executedGTID, file string, pos uint32, seal func(owner string) error) error {
 	if session == nil || syncer == nil {
 		return nil
 	}
@@ -488,7 +503,7 @@ func (r *MySQLRunner) noteDumpIdentity(ctx context.Context, task tasks.Task, ses
 		session.seenConn = id
 		return nil
 	}
-	return r.applySwitch(ctx, task, session, next, ours, file, pos, seal)
+	return r.applySwitch(ctx, task, session, next, executed.current(), file, pos, seal)
 }
 
 // noteStreamErrorIdentity runs when the dump returns an error before the next

@@ -57,11 +57,16 @@ type segmentStreamTap struct {
 	lastSIDValid bool
 }
 
-func newSegmentStreamTap(sourceName string) *segmentStreamTap {
-	return newSegmentStreamTapWithPartSize(sourceName, upload.MinioPartSize)
+// newSegmentStreamTapForUpload creates a write-time tap tuned for ingest:
+// always computes whole-file hardware SHA-256 + CRC32 + metadata; adds S3
+// 16 MiB multipart SHA-256 only when remote upload is configured and omits
+// slow unaccelerated software MD5 on the ingest hot path (S3 uses native
+// x-amz-checksum-sha256; legacy ETag-only stores use the streaming fallback).
+func newSegmentStreamTapForUpload(sourceName string, withS3Parts bool) *segmentStreamTap {
+	return newSegmentStreamTapOpts(sourceName, upload.MinioPartSize, withS3Parts, false)
 }
 
-func newSegmentStreamTapWithPartSize(sourceName string, partSize int64) *segmentStreamTap {
+func newSegmentStreamTapOpts(sourceName string, partSize int64, withPartSHA, withPartMD5 bool) *segmentStreamTap {
 	if partSize <= 0 {
 		partSize = upload.MinioPartSize
 	}
@@ -69,10 +74,14 @@ func newSegmentStreamTapWithPartSize(sourceName string, partSize int64) *segment
 		sourceName: sourceName,
 		partSize:   partSize,
 		sha:        sha256.New(),
-		partMD5:    md5.New(),
-		partSHA:    sha256.New(),
 		crcValid:   true,
 		summary:    binlog.SegmentSummary{GTIDs: binlog.GTIDSet{}},
+	}
+	if withPartMD5 {
+		t.partMD5 = md5.New()
+	}
+	if withPartSHA {
+		t.partSHA = sha256.New()
 	}
 	t.feedDigests(binlogMagic)
 	return t
@@ -84,6 +93,9 @@ func (t *segmentStreamTap) feedDigests(p []byte) {
 	}
 	t.sha.Write(p)
 	t.totalBytes += int64(len(p))
+	if t.partMD5 == nil && t.partSHA == nil {
+		return
+	}
 	for len(p) > 0 {
 		avail := t.partSize - t.partBytes
 		take := int64(len(p))
@@ -91,8 +103,12 @@ func (t *segmentStreamTap) feedDigests(p []byte) {
 			take = avail
 		}
 		chunk := p[:take]
-		t.partMD5.Write(chunk)
-		t.partSHA.Write(chunk)
+		if t.partMD5 != nil {
+			t.partMD5.Write(chunk)
+		}
+		if t.partSHA != nil {
+			t.partSHA.Write(chunk)
+		}
 		t.partBytes += take
 		p = p[take:]
 		if t.partBytes == t.partSize {
@@ -105,11 +121,15 @@ func (t *segmentStreamTap) flushPart() {
 	if t.partBytes == 0 {
 		return
 	}
-	t.md5Parts = append(t.md5Parts, t.partMD5.Sum(nil)...)
-	t.shaParts = append(t.shaParts, t.partSHA.Sum(nil)...)
+	if t.partMD5 != nil {
+		t.md5Parts = append(t.md5Parts, t.partMD5.Sum(nil)...)
+		t.partMD5.Reset()
+	}
+	if t.partSHA != nil {
+		t.shaParts = append(t.shaParts, t.partSHA.Sum(nil)...)
+		t.partSHA.Reset()
+	}
 	t.partCount++
-	t.partMD5.Reset()
-	t.partSHA.Reset()
 	t.partBytes = 0
 }
 
@@ -265,14 +285,20 @@ func (t *segmentStreamTap) finish() (binlog.PrimedSealFacts, int64) {
 
 	var etag, compositeSHA string
 	if t.totalBytes <= t.partSize {
-		etag = hex.EncodeToString(t.partMD5.Sum(nil))
+		if t.partMD5 != nil {
+			etag = hex.EncodeToString(t.partMD5.Sum(nil))
+		}
 		compositeSHA = base64.StdEncoding.EncodeToString(wholeSHA)
 	} else {
 		t.flushPart()
-		md5Final := md5.Sum(t.md5Parts)
-		etag = hex.EncodeToString(md5Final[:]) + "-" + strconv.Itoa(t.partCount)
-		shaFinal := sha256.Sum256(t.shaParts)
-		compositeSHA = base64.StdEncoding.EncodeToString(shaFinal[:]) + "-" + strconv.Itoa(t.partCount)
+		if t.partMD5 != nil && len(t.md5Parts) > 0 {
+			md5Final := md5.Sum(t.md5Parts)
+			etag = hex.EncodeToString(md5Final[:]) + "-" + strconv.Itoa(t.partCount)
+		}
+		if t.partSHA != nil && len(t.shaParts) > 0 {
+			shaFinal := sha256.Sum256(t.shaParts)
+			compositeSHA = base64.StdEncoding.EncodeToString(shaFinal[:]) + "-" + strconv.Itoa(t.partCount)
+		}
 	}
 
 	return binlog.PrimedSealFacts{
