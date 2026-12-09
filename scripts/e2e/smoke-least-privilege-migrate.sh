@@ -113,9 +113,13 @@ run_one() {
   run_migrate "$dsn" "$work/up.log" up
   grep -q "skipped innodb_trx precheck" "$work/up.log" || fail "$service up did not warn about the skipped precheck"
   grep -q "PROCESS" "$work/up.log" || fail "$service up warning did not name PROCESS"
-  grep -q "version=11 dirty=false" "$work/up.log" || fail "$service up version: $(cat "$work/up.log")"
+  grep -q "version=12 dirty=false" "$work/up.log" || fail "$service up version: $(cat "$work/up.log")"
   [[ "$(count_object "$service" "SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema='${db}' AND trigger_name='backup_tasks_bu_generation'")" == "0" ]] || fail "$service created a trigger"
   [[ "$(count_object "$service" "SELECT COUNT(*) FROM information_schema.routines WHERE routine_schema='${db}' AND routine_name='binlog_server_kill_trx'")" == "0" ]] || fail "$service created a procedure"
+
+  run_migrate "$dsn" "$work/down12.log" down --steps 1
+  grep -q "version=11 dirty=false" "$work/down12.log" || fail "$service down12 version: $(cat "$work/down12.log")"
+  [[ "$(count_object "$service" "SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema='${db}' AND table_name='binlog_files' AND index_name='idx_binlog_files_upload_state'")" == "0" ]] || fail "$service down12 left idx_binlog_files_upload_state"
 
   run_migrate "$dsn" "$work/down.log" down --steps 1
   grep -q "version=10 dirty=false" "$work/down.log" || fail "$service down version: $(cat "$work/down.log")"
@@ -123,13 +127,13 @@ run_one() {
 
   run_migrate "$dsn" "$work/up2.log" up
   grep -q "skipped innodb_trx precheck" "$work/up2.log" || fail "$service second up did not warn"
-  grep -q "version=11 dirty=false" "$work/up2.log" || fail "$service second up version: $(cat "$work/up2.log")"
+  grep -q "version=12 dirty=false" "$work/up2.log" || fail "$service second up version: $(cat "$work/up2.log")"
 
   run_migrate "$dsn" "$work/up3.log" up
   if grep -q "skipped innodb_trx precheck" "$work/up3.log"; then
-    fail "$service warned again while already at version 11"
+    fail "$service warned again while already at version 12"
   fi
-  grep -q "version=11 dirty=false" "$work/up3.log" || fail "$service idle up version: $(cat "$work/up3.log")"
+  grep -q "version=12 dirty=false" "$work/up3.log" || fail "$service idle up version: $(cat "$work/up3.log")"
   rm -rf "$work"
   echo "[lp] ${service} ok"
 }

@@ -205,7 +205,7 @@ restore_and_compare() { # flavor src restore task db
 
 assert_secret_safe() { # data_dir log
   local f="$1/.tasks.enc" mode
-  mode="$(stat -c '%a' "$f")"
+  mode="$(stat -c '%a' "$f" 2>/dev/null || stat -f '%Lp' "$f")"
   [[ "$mode" == 600 ]] || { echo "$f mode $mode, want 600" >&2; return 1; }
   if grep -aq -- "$SECRET" "$f"; then echo "$f contains the source password" >&2; return 1; fi
   if grep -aq -- "$SECRET" "$2"; then echo "server log contains the source password" >&2; return 1; fi

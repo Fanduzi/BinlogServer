@@ -116,7 +116,7 @@ wait_state "$sealed_id" "RUNNING"
 sealed_dir="$DATA_DIR/$sealed_id"
 open_path=""
 for _ in $(seq 1 60); do
-  open_path="$(find "$sealed_dir" -maxdepth 1 -type f -name '*.open.e*' -printf '%T@ %p\n' 2>/dev/null | sort -n | awk 'END { print $2 }' || true)"
+  open_path="$(ls -t "$sealed_dir"/*.open.e* 2>/dev/null | head -n 1 || true)"
   if [[ -n "$open_path" ]]; then
     break
   fi

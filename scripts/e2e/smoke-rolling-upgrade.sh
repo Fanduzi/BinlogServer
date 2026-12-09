@@ -239,10 +239,10 @@ echo "== build current binaries =="
 
 echo "== land meta at the old schema level =="
 e2e_ensure_meta_schema "$ROOT_DIR" "$META_DSN"
-# The suite guarantees schema HEAD (11). The old binary predates 000011, so
-# roll one step back before old processes start. No live registrations yet,
+# The suite guarantees schema HEAD (12). The old binary predates 000011, so
+# roll back to 10 before old processes start. No live registrations yet,
 # so the 000011 down precheck passes.
-migrate_new down --steps 1 --allow-destructive >/dev/null
+migrate_new goto 10 --allow-destructive >/dev/null
 [[ "$(schema_version)" == "10" ]] || { echo "schema at $(schema_version), want 10" >&2; exit 1; }
 
 echo "== old world: old control-plane + old worker =="
@@ -272,8 +272,8 @@ wait_no_live_registrations 90
 
 echo "== migrate up now lands =="
 migrate_new up
-[[ "$(schema_version)" == "11" ]] || { echo "schema at $(schema_version), want 11" >&2; exit 1; }
-echo "[ru:up] schema at 11"
+[[ "$(schema_version)" == "12" ]] || { echo "schema at $(schema_version), want 12" >&2; exit 1; }
+echo "[ru:up] schema at 12"
 
 echo "== old worker returns, re-registers at protocol 0 =="
 kill -CONT "$OLD_WORKER_PID"
@@ -357,7 +357,11 @@ wait_running_owner "$TASK_ID" "$NEW_WORKER_ID" 180
 [[ "$(dump_threads)" == "1" ]] || { echo "[ru] dump threads=$(dump_threads), want 1" >&2; exit 1; }
 echo "[ru:handover] task RUNNING on $NEW_WORKER_ID after operator copy + Start"
 
-echo "== fence 2: live protocol-11 registration refuses migrate down =="
+echo "== fence 2: live protocol-11 registration refuses migrate down to 10 =="
+# 000012 only adds optional indexes and rolls back cleanly while live; 000011
+# carries the live protocol-11 registration fence.
+migrate_new down --steps 1 --allow-destructive >/dev/null
+[[ "$(schema_version)" == "11" ]] || { echo "schema at $(schema_version), want 11 after dropping 000012" >&2; exit 1; }
 if migrate_new down --steps 1 --allow-destructive >/tmp/e2e-ru-${RUN_TAG}.down1.log 2>&1; then
   echo "migrate down unexpectedly succeeded while a protocol-11 registration was live" >&2
   exit 1

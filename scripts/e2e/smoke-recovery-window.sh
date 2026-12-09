@@ -135,7 +135,16 @@ replay_at() {
 clock_shift() {
   local instant="$1"
   local shift="$2"
-  date -u -d "${instant} ${shift}" '+%Y-%m-%d %H:%M:%S'
+  if date -u -d "${instant} ${shift}" '+%Y-%m-%d %H:%M:%S' 2>/dev/null; then
+    return 0
+  fi
+  python3 - "$instant" "$shift" <<'PY'
+import datetime, sys
+dt = datetime.datetime.fromisoformat(sys.argv[1].replace("Z", "+00:00"))
+parts = sys.argv[2].split()
+delta = int(parts[1]) * (-1 if parts[0] == "-" else 1)
+print((dt + datetime.timedelta(seconds=delta)).strftime("%Y-%m-%d %H:%M:%S"))
+PY
 }
 
 metric_value() {
