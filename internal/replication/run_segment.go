@@ -5,6 +5,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"path/filepath"
 	"time"
 
 	"binlog_server/internal/binlog"
@@ -23,9 +24,16 @@ type openSegment struct {
 	executed *executedGTID
 	carried  *tasks.BinlogFile
 	opener   writerOpenerFunc
+	dir      string
+	uploads  *asyncUploadPool
+	// initialized is true after the first segment open of this run has run
+	// startup/takeover maintenance; subsequent steady-state rotates use the
+	// fast rotate opener and run retention cleanup outside HoldChain.
+	initialized bool
 
 	file   io.Closer
 	writer *binlog.Writer
+	tap    *segmentStreamTap
 	// name is the source file name; pos the flushed cursor.
 	name      string
 	pos       uint32
@@ -40,10 +48,14 @@ type openSegment struct {
 	// does not rewind to that header position. A segment that already has
 	// events does not gain a second copy on the next start.
 	pendingFormat []byte
-	// In async mode, stage only the current transaction. Every commit still
-	// writes all of its bytes and fsyncs before publishing a checkpoint.
-	pendingBytes []byte
-	pendingEnd   binlog.Checkpoint
+	// pendingBytes buffers events for the active async group-commit batch.
+	// stagedCommit is non-nil when pendingBytes contains at least one complete
+	// committed transaction awaiting fdatasync; firstStagedCommitAt bounds the
+	// batch wait so idle-source RPO stays within groupCommitMaxDelay.
+	pendingBytes        []byte
+	pendingEnd          binlog.Checkpoint
+	stagedCommit        *binlog.Checkpoint
+	firstStagedCommitAt time.Time
 	// unsaved is the flushed checkpoint not yet written to the store: the
 	// events after the last transaction boundary, or a commit held by the
 	// batch window. It is never ahead of the flushed bytes.
@@ -60,13 +72,51 @@ var checkpointBatchWindow = 200 * time.Millisecond
 // error so the run's deferred close sees it.
 func (s *openSegment) openAt(name string, pos uint32) error {
 	var err error
+	s.tap = nil
+	if s.initialized && s.r != nil && s.r.writerOpener == nil && s.dir != "" {
+		diskName := s.session.diskName(name)
+		var (
+			f     *os.File
+			fresh bool
+		)
+		f, s.writer, s.path, fresh, err = s.r.openRotateSegmentIn(s.ctx, s.dir, s.task, diskName, pos, s.carried)
+		if f != nil {
+			s.file = f
+		} else {
+			s.file = nil
+		}
+		if err == nil && fresh {
+			s.tap = newSegmentStreamTap(diskName)
+		}
+		return err
+	}
 	s.file, s.writer, s.path, err = s.opener(s.task, name, pos)
+	if err == nil {
+		s.initialized = true
+		if s.path != "" && !segmentHasEvents(s.path) {
+			if info, statErr := os.Stat(s.path); statErr == nil && info.Size() == int64(len(binlogMagic)) {
+				s.tap = newSegmentStreamTap(s.session.diskName(name))
+			}
+		}
+	}
 	return err
 }
 
 // close is the run's deferred close of whatever file is still open.
 func (s *openSegment) close() error {
 	var flushErr error
+	// Flush any staged group-commit transactions before releasing the segment so
+	// persisted checkpoints reflect every committed transaction read from the dump.
+	if s.file != nil && s.hasStagedCommits() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), 5*time.Second)
+		runCtx := s.ctx
+		s.ctx = ctx
+		if err := s.flushGroupCommit(); err != nil {
+			flushErr = err
+		}
+		s.ctx = runCtx
+		cancel()
+	}
 	// A commit the batch window held is written before the run lets go,
 	// on a context the run's cancel does not end. It is a flushed
 	// boundary, so it is never ahead of the file.
@@ -81,7 +131,9 @@ func (s *openSegment) close() error {
 		cancel()
 	}
 	if s.file != nil {
-		flushErr = s.flushPendingBytes()
+		if err := s.flushPendingBytes(); err != nil && flushErr == nil {
+			flushErr = err
+		}
 		if err := s.file.Close(); err != nil {
 			logCloseFailed(s.path, err)
 			if flushErr == nil {
@@ -139,6 +191,15 @@ func (s *openSegment) appendAsync(raw []byte, next binlog.Checkpoint, commit boo
 // may advance, so non-commit events stay in the page cache and a crash drops
 // them back to the last flushed commit — the resume set refetches them.
 func (s *openSegment) appendAndPersist(raw []byte, next binlog.Checkpoint, commit bool) error {
+	if s.tap != nil {
+		s.tap.observeBytes(raw)
+	}
+	// Async group-commit fast path: coalesce multiple committed transactions
+	// into one write(2) + one fdatasync(2). Tests that set checkpointBatchWindow
+	// to 0 keep immediate per-commit sync & checkpoint publication.
+	if !s.task.Source.SemiSync && checkpointBatchWindow > 0 {
+		return s.stageGroupCommitBytes(raw, next, commit)
+	}
 	// A thawed owner reaches here with events it read before it froze.
 	if err := s.r.fenceWrite(s.task, "append"); err != nil {
 		return err
@@ -219,7 +280,8 @@ func (s *openSegment) flushCheckpoint() error {
 func (s *openSegment) persistRaw(raw []byte, next binlog.Checkpoint, commit bool) error {
 	payload := raw
 	if len(s.pendingFormat) > 0 {
-		if !segmentHasEvents(s.path) {
+		hasEvents := len(s.pendingBytes) > 0 || (s.tap != nil && s.tap.totalBytes > int64(len(binlogMagic))) || segmentHasEvents(s.path)
+		if !hasEvents {
 			payload = make([]byte, 0, len(s.pendingFormat)+len(raw))
 			payload = append(payload, s.pendingFormat...)
 			payload = append(payload, raw...)
@@ -250,6 +312,9 @@ func (s *openSegment) seal(owner string) error {
 	if s.file == nil {
 		return nil
 	}
+	if err := s.flushGroupCommit(); err != nil {
+		return err
+	}
 	if err := s.flushPendingBytes(); err != nil {
 		return err
 	}
@@ -264,6 +329,7 @@ func (s *openSegment) seal(owner string) error {
 	}
 	s.file = nil
 	s.writer = nil
+	s.tap = nil
 	s.path = ""
 	return s.r.sealOpenSegmentFile(s.ctx, s.task, path, owner)
 }
@@ -280,6 +346,9 @@ func (s *openSegment) rotate(logPos uint32, raw []byte, nextFile string, nextPos
 	// 不属于源文件，留下后 DurableCursor 会丢掉整段的续传位点。
 	sealPos := s.pos
 	if artificial {
+		if err := s.flushGroupCommit(); err != nil {
+			return err
+		}
 		if err := s.flushPendingBytes(); err != nil {
 			return err
 		}
@@ -289,16 +358,27 @@ func (s *openSegment) rotate(logPos uint32, raw []byte, nextFile string, nextPos
 	}
 	if !artificial {
 		rotateCheckpoint := s.checkpointAt(s.name, logPos)
-		// A rotate is outside any transaction; write it at once.
+		// A rotate is outside any transaction; flush it together with any
+		// staged group-commit bytes and publish the boundary checkpoint.
 		lastSaved := s.lastSavedAt
 		s.lastSavedAt = time.Time{}
 		if err := s.persistRaw(raw, rotateCheckpoint, true); err != nil {
 			s.lastSavedAt = lastSaved
 			return err
 		}
+		if err := s.flushGroupCommit(); err != nil {
+			s.lastSavedAt = lastSaved
+			return err
+		}
+		if err := s.flushCheckpoint(); err != nil {
+			s.lastSavedAt = lastSaved
+			return err
+		}
 		sealPos = rotateCheckpoint.Pos
 	}
 	s.pendingFormat = nil
+	tap := s.tap
+	s.tap = nil
 
 	if err := s.file.Close(); err != nil {
 		return err
@@ -322,6 +402,15 @@ func (s *openSegment) rotate(logPos uint32, raw []byte, nextFile string, nextPos
 	if discardEmpty {
 		if err := os.Remove(s.path); err != nil && !os.IsNotExist(err) {
 			return err
+		}
+		if r.fileMetaStore != nil {
+			if deleter, ok := r.fileMetaStore.(interface {
+				DeleteBinlogFile(context.Context, string, string, int64) error
+			}); ok {
+				if err := deleter.DeleteBinlogFile(ctx, task.ID, s.session.diskName(s.name), catalogEpoch(s.path, task.Epoch)); err != nil {
+					return tasks.NewMetadataStoreError("delete empty open binlog file", err)
+				}
+			}
 		}
 	} else {
 		// A takeover copy of an already uploaded epoch ends at the
@@ -355,7 +444,7 @@ func (s *openSegment) rotate(logPos uint32, raw []byte, nextFile string, nextPos
 			// leaves UPLOAD_FAILED, which the background retry already uploads.
 			// The next-file checkpoint is written before the put so a hung
 			// upload cannot pin the lease, and a timeout still continues here.
-			sealed, err = r.sealLocalFile(
+			sealed, err = r.sealLocalFileWithTap(
 				ctx,
 				task,
 				sourceServerUUID,
@@ -364,6 +453,7 @@ func (s *openSegment) rotate(logPos uint32, raw []byte, nextFile string, nextPos
 				sealPos,
 				s.createdAt,
 				time.Now(),
+				tap,
 			)
 			if err != nil {
 				return err
@@ -390,7 +480,18 @@ func (s *openSegment) rotate(logPos uint32, raw []byte, nextFile string, nextPos
 	}
 	release()
 	if !discardEmpty && !covered {
-		if err := r.uploadSealed(ctx, sealed); err != nil {
+		if s.uploads != nil {
+			if err := s.uploads.enqueue(sealed); err != nil {
+				return err
+			}
+		} else if err := r.uploadSealed(ctx, sealed); err != nil {
+			return err
+		}
+	}
+	// Run throttled retention cleanup outside HoldChain so catalog paging or
+	// object purges never stall evaluator snapshots or rotate lock release.
+	if s.initialized && s.dir != "" && s.path != "" {
+		if err := r.cleanupTaskBinlogs(ctx, task, s.dir, filepath.Base(s.path), sourceServerUUID, time.Now()); err != nil {
 			return err
 		}
 	}

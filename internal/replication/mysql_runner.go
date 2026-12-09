@@ -638,6 +638,11 @@ func (r *MySQLRunner) run(ctx context.Context, task tasks.Task, onReady func()) 
 	// 打开当前 open 文件并构造 writer。
 	// GTID 启动还没有源文件名。等 dump 的 Rotate 给出名字再打开，
 	// 不创建 task-{id}.binlog，也不把只有 magic 的占位文件封存上传。
+	segDir := plan.segmentDir
+	if segDir == "" && strings.TrimSpace(r.dataDir) != "" {
+		segDir = filepath.Join(r.dataDir, task.ID)
+	}
+	uploads := newAsyncUploadPool(r, ctx)
 	seg := &openSegment{
 		r:         r,
 		ctx:       ctx,
@@ -645,12 +650,19 @@ func (r *MySQLRunner) run(ctx context.Context, task tasks.Task, onReady func()) 
 		session:   plan.session,
 		executed:  plan.executed,
 		carried:   plan.carried,
+		dir:       segDir,
+		uploads:   uploads,
 		name:      plan.session.serverName(plan.start.File),
 		pos:       plan.start.Pos,
 		startPos:  plan.start.Pos,
 		createdAt: time.Now(),
 	}
 	l.seg = seg
+	defer func() {
+		if uploadErr := uploads.drain(); uploadErr != nil {
+			runErr = errors.Join(runErr, uploadErr)
+		}
+	}()
 	base := r.writerOpener
 	if base == nil {
 		base = func(task tasks.Task, fileName string, initialPos uint32) (io.Closer, *binlog.Writer, string, error) {
@@ -752,7 +764,11 @@ func logCloseFailed(path string, err error) {
 const idlePollInterval = 2 * time.Second
 
 func (r *MySQLRunner) nextEvent(ctx context.Context, streamer binlogStreamer, taskID string, source tasks.SourceConfig, file string, pos uint32, atTip *bool) (*replication.BinlogEvent, error) {
-	eventCtx, cancel := context.WithTimeout(ctx, idlePollInterval)
+	return r.nextEventWithPoll(ctx, streamer, idlePollInterval, false, taskID, source, file, pos, atTip)
+}
+
+func (r *MySQLRunner) nextEventWithPoll(ctx context.Context, streamer binlogStreamer, poll time.Duration, groupCommitWait bool, taskID string, source tasks.SourceConfig, file string, pos uint32, atTip *bool) (*replication.BinlogEvent, error) {
+	eventCtx, cancel := context.WithTimeout(ctx, poll)
 	mark := r.recvMark(taskID, streamer)
 	// Silence is measured at the socket: go-mysql reads ahead into a deep
 	// channel, so under load the last consumed event can be far newer than
@@ -781,6 +797,9 @@ func (r *MySQLRunner) nextEvent(ctx context.Context, streamer binlogStreamer, ta
 				r.signalFail(tasks.Finding{TaskID: taskID, Kind: tasks.FindingDumpStalled, Severity: tasks.FindingWarning,
 					Detail: fmt.Sprintf("dump received nothing, not even a heartbeat, for %s at %s:%d; reconnecting", silent.Truncate(time.Second), file, pos)})
 				return nil, dumpStalled(fmt.Sprintf("dump silent for %s at %s:%d", silent.Truncate(time.Second), file, pos))
+			}
+			if groupCommitWait {
+				return nil, errGroupCommitFlushDue
 			}
 			// Quiet dump wait is not at-tip by itself: FILE_POS/GTID catch-up can
 			// idle while still behind SHOW MASTER STATUS. Confirm file then pos.
@@ -971,102 +990,7 @@ func (r *MySQLRunner) sealLocalFile(
 	createdAt time.Time,
 	sealedAt time.Time,
 ) (tasks.BinlogFile, error) {
-	// 常见误解：
-	// 1) “上传失败就应该报错退出”不符合本项目策略；这里是 best-effort，失败仅记元数据。
-	// 2) “seal 只是改文件名”不完整；cluster 下 seal/upload 前必须再校验 lease ownership。
-	// Step 1: cluster 下先做 ownership 校验，防止失租后继续发布文件。
-	if task.Epoch > 0 && r.leaseVerifier != nil {
-		ok, err := r.leaseVerifier.Verify(ctx, task.ID, task.OwnerWorkerID, task.Epoch)
-		if err != nil {
-			return tasks.BinlogFile{}, err
-		}
-		if !ok {
-			return tasks.BinlogFile{}, ErrLeaseEpochMismatch
-		}
-	}
-
-	// Step 2: open 文件改名为 sealed 文件（并防止覆盖已有 sealed 文件）。
-	// A later epoch of a source name that already has a sealed segment uses
-	// name.sealed.e<epoch> so the earlier path and object key stay put.
-	sealedPath, sourceFile, err := sealPath(localPath, task.Epoch)
-	if err != nil {
-		return tasks.BinlogFile{}, err
-	}
-	if task.Epoch > 0 {
-		chosen, err := r.sealTarget(ctx, task, filepath.Dir(localPath), sourceFile)
-		if err != nil {
-			return tasks.BinlogFile{}, err
-		}
-		sealedPath = chosen
-	}
-	if localPath != sealedPath {
-		if _, err := os.Stat(sealedPath); err == nil {
-			return tasks.BinlogFile{}, tasks.NewPermanentError(tasks.CodeSealedFileExists, fmt.Sprintf("sealed file already exists: %s", sealedPath))
-		} else if !os.IsNotExist(err) {
-			return tasks.BinlogFile{}, err
-		}
-		if err := r.fenceWrite(task, "seal"); err != nil {
-			return tasks.BinlogFile{}, err
-		}
-		if err := renameNoReplace(localPath, sealedPath); err != nil {
-			return tasks.BinlogFile{}, err
-		}
-		if err := syncDir(filepath.Dir(sealedPath)); err != nil {
-			return tasks.BinlogFile{}, err
-		}
-	}
-
-	info, err := os.Stat(sealedPath)
-	if err != nil {
-		return tasks.BinlogFile{}, err
-	}
-	// The sealed bytes are the positions a DBA uses to pick a segment. The
-	// dump cursor can be 0, or a point at the resume position, while the file
-	// holds the events.
-	if spanStart, spanEnd, ok := binlog.EventSpan(sealedPath); ok {
-		startPos = spanStart
-		endPos = spanEnd
-	}
-	meta := tasks.BinlogFile{
-		TaskID:    task.ID,
-		FileName:  sourceFile,
-		FilePath:  sealedPath,
-		Epoch:     catalogEpoch(sealedPath, task.Epoch),
-		State:     "SEALED",
-		SizeBytes: info.Size(),
-		StartPos:  tasks.FilePos(startPos),
-		EndPos:    tasks.FilePos(endPos),
-		CreatedAt: createdAt,
-		SealedAt:  sealedAt,
-	}
-	meta = withSealFacts(meta)
-	if r.sealedHandler == nil {
-		meta.UploadState = "LOCAL_ONLY"
-		if r.fileMetaStore != nil {
-			if err := r.fileMetaStore.UpsertBinlogFile(ctx, meta); err != nil {
-				err = tasks.NewMetadataStoreError("upsert binlog file", err)
-				return tasks.BinlogFile{}, err
-			}
-		}
-		return meta, nil
-	}
-	if strings.TrimSpace(task.ClusterKey) == "" {
-		return tasks.BinlogFile{}, errors.New("cluster_key is required")
-	}
-	sourceServerUUID = strings.TrimSpace(sourceServerUUID)
-	if sourceServerUUID == "" {
-		return tasks.BinlogFile{}, errors.New("source server_uuid is required")
-	}
-	meta.ObjectKey = buildObjectKey(r.uploadPrefix, task.ClusterKey, sourceServerUUID, filepath.Base(sealedPath))
-	meta.UploadState = "UPLOAD_FAILED"
-	meta.UploadError = sealedUploadPending
-	if r.fileMetaStore != nil {
-		if err := r.fileMetaStore.UpsertBinlogFile(ctx, meta); err != nil {
-			err = tasks.NewMetadataStoreError("upsert binlog file", err)
-			return tasks.BinlogFile{}, err
-		}
-	}
-	return meta, nil
+	return r.sealLocalFileWithTap(ctx, task, sourceServerUUID, localPath, startPos, endPos, createdAt, sealedAt, nil)
 }
 
 // uploadSealed runs the post-seal put on a child context bounded by uploadTimeout.

@@ -42,6 +42,9 @@ func (l *runLoop) reportProgress(at time.Time) {
 // for TASK_NO_PROGRESS (design 0009 §24.9).
 func (l *runLoop) onHeartbeat(sourceEventAt time.Time) error {
 	if !l.txn.inTxn {
+		if err := l.seg.flushGroupCommit(); err != nil {
+			return err
+		}
 		if err := l.seg.flushCheckpoint(); err != nil {
 			return err
 		}

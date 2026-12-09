@@ -5,18 +5,30 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	goreplication "github.com/go-mysql-org/go-mysql/replication"
 )
 
-const sealGTIDsFile = ".seal-gtids-v1"
-const sealGTIDsLimit = 16 << 20
+const (
+	sealGTIDsFile      = ".seal-gtids-v1"
+	sealGTIDsLimit     = 64 << 20
+	sealGTIDsCompactAt = 4 << 20
+	sealGTIDsMagic     = "BSGJ1\n"
+)
+
+type sealGTIDRecord struct {
+	Name  string          `json:"n"`
+	Stamp sealedGTIDStamp `json:"s"`
+	GTIDs string          `json:"g"`
+}
 
 type sealedGTIDStamp struct {
 	Size, MTime, CTime int64
@@ -46,6 +58,20 @@ func (e sealedGTIDEntry) match(info os.FileInfo) (GTIDSet, bool) {
 	return set, err == nil && set.String() == e.GTIDs
 }
 
+func encodeSealGTIDLine(name string, e sealedGTIDEntry) ([]byte, error) {
+	body, err := json.Marshal(sealGTIDRecord{Name: name, Stamp: e.Stamp, GTIDs: e.GTIDs})
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(body)
+	line := make([]byte, 0, sha256.Size*2+1+len(body)+1)
+	line = hex.AppendEncode(line, sum[:])
+	line = append(line, ' ')
+	line = append(line, body...)
+	line = append(line, '\n')
+	return line, nil
+}
+
 func loadSealGTIDs(dir string) sealGTIDIndex {
 	f, err := Open(filepath.Join(dir, sealGTIDsFile))
 	if err != nil {
@@ -53,7 +79,47 @@ func loadSealGTIDs(dir string) sealGTIDIndex {
 	}
 	defer func() { _ = f.Close() }()
 	b, err := io.ReadAll(io.LimitReader(f, sealGTIDsLimit+1))
-	if err != nil || len(b) < sha256.Size || len(b) > sealGTIDsLimit {
+	if err != nil || len(b) == 0 || len(b) > sealGTIDsLimit {
+		return nil
+	}
+	// Journal format: "BSGJ1\n" followed by "<sha256-hex> <json>\n" lines.
+	// Every line must end with '\n' and pass its SHA-256 check; any corruption
+	// or truncation rejects the index so restart falls back to disk scan.
+	if bytes.HasPrefix(b, []byte(sealGTIDsMagic)) {
+		rest := b[len(sealGTIDsMagic):]
+		if len(rest) > 0 && rest[len(rest)-1] != '\n' {
+			return nil
+		}
+		idx := sealGTIDIndex{}
+		for len(rest) > 0 {
+			nl := bytes.IndexByte(rest, '\n')
+			if nl < 0 {
+				return nil
+			}
+			line := rest[:nl]
+			rest = rest[nl+1:]
+			if len(line) < sha256.Size*2+2 || line[sha256.Size*2] != ' ' {
+				return nil
+			}
+			var want [sha256.Size]byte
+			if _, err := hex.Decode(want[:], line[:sha256.Size*2]); err != nil {
+				return nil
+			}
+			payload := line[sha256.Size*2+1:]
+			got := sha256.Sum256(payload)
+			if !bytes.Equal(want[:], got[:]) {
+				return nil
+			}
+			var rec sealGTIDRecord
+			if err := json.Unmarshal(payload, &rec); err != nil || strings.TrimSpace(rec.Name) == "" {
+				return nil
+			}
+			idx[rec.Name] = sealedGTIDEntry{Stamp: rec.Stamp, GTIDs: rec.GTIDs}
+		}
+		return idx
+	}
+	// Legacy v1 whole-file snapshot: [32B sha256][JSON map].
+	if len(b) < sha256.Size {
 		return nil
 	}
 	body := b[sha256.Size:]
@@ -70,11 +136,67 @@ func loadSealGTIDs(dir string) sealGTIDIndex {
 
 var sealGTIDsMu sync.Mutex
 
-// updateSealGTIDs publishes a whole snapshot: a crash or concurrent writer
-// may lose cache entries, but never exposes a partial GTID claim.
+// appendSealGTIDSingle appends one verified record to an existing BSGJ1 journal
+// in O(1) without reading the directory or rewriting previous entries.
+func appendSealGTIDSingle(path, name string, e sealedGTIDEntry) (bool, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return false, nil
+	}
+	if info.Size() < int64(len(sealGTIDsMagic)) || info.Size() >= sealGTIDsCompactAt {
+		return false, nil
+	}
+	rf, err := os.Open(path)
+	if err != nil {
+		return false, nil
+	}
+	var magic [len(sealGTIDsMagic)]byte
+	_, rerr := io.ReadFull(rf, magic[:])
+	_ = rf.Close()
+	if rerr != nil || string(magic[:]) != sealGTIDsMagic {
+		return false, nil
+	}
+	line, err := encodeSealGTIDLine(name, e)
+	if err != nil {
+		return false, err
+	}
+	wf, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return false, err
+	}
+	if _, err := wf.Write(line); err != nil {
+		_ = wf.Close()
+		return false, err
+	}
+	if err := syncData(wf); err != nil {
+		_ = wf.Close()
+		return false, err
+	}
+	return true, wf.Close()
+}
+
+// appendSealGTID appends one verified record to .seal-gtids-v1 in O(1) during
+// hot-path rotation, falling back to full compaction if the journal does not
+// exist yet or has reached sealGTIDsCompactAt.
+func appendSealGTID(dir, name string, e sealedGTIDEntry) error {
+	sealGTIDsMu.Lock()
+	path := filepath.Join(dir, sealGTIDsFile)
+	appended, err := appendSealGTIDSingle(path, name, e)
+	sealGTIDsMu.Unlock()
+	if err != nil {
+		return err
+	}
+	if appended {
+		return nil
+	}
+	return updateSealGTIDs(dir, sealGTIDIndex{name: e}, "")
+}
+
+// updateSealGTIDs publishes a compacted, live-only journal snapshot atomically.
 func updateSealGTIDs(dir string, add sealGTIDIndex, forget string) error {
 	sealGTIDsMu.Lock()
 	defer sealGTIDsMu.Unlock()
+	path := filepath.Join(dir, sealGTIDsFile)
 	idx := loadSealGTIDs(dir)
 	if forget != "" {
 		if _, ok := idx[forget]; !ok {
@@ -92,18 +214,18 @@ func updateSealGTIDs(dir string, add sealGTIDIndex, forget string) error {
 	if err != nil {
 		return err
 	}
-	live := make(sealGTIDIndex, len(idx))
+	var buf bytes.Buffer
+	buf.WriteString(sealGTIDsMagic)
 	for _, f := range files {
 		if e, ok := idx[f.Name()]; ok && !f.IsDir() {
-			live[f.Name()] = e
+			line, err := encodeSealGTIDLine(f.Name(), e)
+			if err != nil {
+				return err
+			}
+			buf.Write(line)
 		}
 	}
-	body, err := json.Marshal(live)
-	if err != nil {
-		return err
-	}
-	path := filepath.Join(dir, sealGTIDsFile)
-	if len(body)+sha256.Size > sealGTIDsLimit {
+	if buf.Len() > sealGTIDsLimit {
 		return os.Remove(path)
 	}
 	f, err := os.CreateTemp(dir, sealGTIDsFile+".tmp-*")
@@ -112,11 +234,10 @@ func updateSealGTIDs(dir string, add sealGTIDIndex, forget string) error {
 	}
 	defer func() { _ = os.Remove(f.Name()) }()
 	defer func() { _ = f.Close() }()
-	sum := sha256.Sum256(body)
-	if _, err := f.Write(append(sum[:], body...)); err != nil {
+	if _, err := f.Write(buf.Bytes()); err != nil {
 		return err
 	}
-	if err := f.Sync(); err != nil {
+	if err := syncData(f); err != nil {
 		return err
 	}
 	if err := f.Close(); err != nil {
@@ -150,7 +271,7 @@ func RecordSealedGTIDs(path string) error {
 	if !scanned {
 		return nil
 	}
-	return updateSealGTIDs(filepath.Dir(path), sealGTIDIndex{name: entry}, "")
+	return appendSealGTID(filepath.Dir(path), name, entry)
 }
 
 // readSealedGTIDs returns either a stamp-validated hit or a newly verified

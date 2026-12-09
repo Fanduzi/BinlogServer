@@ -15,14 +15,19 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+
+	"binlog_server/internal/binlog"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 )
 
-// minioPartSize is the part size FPutObject uses when PartSize is 0 (minio-go v7 minPartSize).
-// ponytail: multipart ETag uses this fixed 16MiB until the object exceeds 16MiB*10000; update it if that SDK default changes.
-const minioPartSize int64 = 16 << 20
+// MinioPartSize is the part size FPutObject uses (16 MiB) for multipart ETag
+// and composite SHA-256 calculation.
+const MinioPartSize int64 = 16 << 20
+
+const minioPartSize int64 = MinioPartSize
 
 // S3Config 是 S3/兼容对象存储上传配置。
 type S3Config struct {
@@ -44,9 +49,10 @@ type S3Config struct {
 
 // S3Uploader 是基于 minio-go 的 S3 兼容上传实现。
 type S3Uploader struct {
-	client   *minio.Client
-	bucket   string
-	endpoint string
+	client              *minio.Client
+	bucket              string
+	endpoint            string
+	checksumUnsupported atomic.Bool
 }
 
 // NewS3Uploader 校验配置并创建上传客户端。
@@ -91,11 +97,40 @@ func NewS3Uploader(cfg S3Config) (*S3Uploader, error) {
 	}, nil
 }
 
-// UploadFile 上传本地文件到指定 object key。
+// UploadFile 上传本地文件到指定 object key。优先携带 S3 原生 SHA-256 校验和（不兼容端点自动降级）。
 func (u *S3Uploader) UploadFile(ctx context.Context, _ string, localPath, objectKey string) error {
 	ctx = withTLSSave(ctx)
-	_, err := u.client.FPutObject(ctx, u.bucket, filepath.ToSlash(objectKey), localPath, minio.PutObjectOptions{})
+	key := filepath.ToSlash(objectKey)
+	opts := minio.PutObjectOptions{
+		PartSize:   uint64(MinioPartSize),
+		NumThreads: 4,
+	}
+	if !u.checksumUnsupported.Load() {
+		opts.AutoChecksum = minio.ChecksumSHA256
+	}
+	_, err := u.client.FPutObject(ctx, u.bucket, key, localPath, opts)
+	if err != nil && opts.AutoChecksum != 0 && isChecksumUnsupportedErr(err) {
+		u.checksumUnsupported.Store(true)
+		opts.AutoChecksum = 0
+		_, err = u.client.FPutObject(ctx, u.bucket, key, localPath, opts)
+	}
 	return u.finishTLS(ctx, err)
+}
+
+func isChecksumUnsupportedErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	resp := minio.ToErrorResponse(err)
+	code := strings.ToLower(strings.TrimSpace(resp.Code))
+	msg := strings.ToLower(resp.Message + " " + err.Error())
+	switch code {
+	case "notimplemented", "xnotimplemented", "invalidargument", "invalidrequest", "badrequest":
+		if strings.Contains(msg, "checksum") || strings.Contains(msg, "sha256") || strings.Contains(msg, "header") || code == "notimplemented" || code == "xnotimplemented" {
+			return true
+		}
+	}
+	return resp.StatusCode == http.StatusNotImplemented
 }
 
 // ListObjects lists the keys under prefix with their sizes (design 0009
@@ -142,7 +177,7 @@ func (u *S3Uploader) SealedObjectMatches(ctx context.Context, localPath, objectK
 	if err != nil {
 		return false, err
 	}
-	info, err := u.client.StatObject(ctx, u.bucket, key, minio.StatObjectOptions{})
+	info, err := u.client.StatObject(ctx, u.bucket, key, minio.StatObjectOptions{Checksum: true})
 	if err != nil {
 		return false, u.finishTLS(ctx, err)
 	}
@@ -152,6 +187,12 @@ func (u *S3Uploader) SealedObjectMatches(ctx context.Context, localPath, objectK
 	got := strings.Trim(strings.TrimSpace(info.ETag), `"`)
 	if got == "" {
 		return false, nil
+	}
+	if cached, ok := binlog.CachedSealChecksums(localPath, st); ok && cached.ETag != "" {
+		if info.ChecksumSHA256 != "" && cached.CompositeSHA256 != "" && info.ChecksumSHA256 != cached.CompositeSHA256 {
+			return false, nil
+		}
+		return strings.EqualFold(got, cached.ETag), nil
 	}
 	want, err := sealedETag(localPath, minioPartSize)
 	if err != nil {
@@ -174,9 +215,10 @@ func sealedETag(localPath string, partSize int64) (string, error) {
 	if partSize <= 0 {
 		partSize = minioPartSize
 	}
+	copyBuf := make([]byte, 256<<10)
 	if st.Size() <= partSize {
 		h := md5.New()
-		if _, err := io.Copy(h, f); err != nil {
+		if _, err := io.CopyBuffer(h, f, copyBuf); err != nil {
 			return "", err
 		}
 		return hex.EncodeToString(h.Sum(nil)), nil
@@ -185,16 +227,16 @@ func sealedETag(localPath string, partSize int64) (string, error) {
 	parts := 0
 	for {
 		partHash := md5.New()
-		n, err := io.CopyN(partHash, f, partSize)
+		n, err := io.CopyBuffer(partHash, io.LimitReader(f, partSize), copyBuf)
 		if n > 0 {
 			concat = append(concat, partHash.Sum(nil)...)
 			parts++
 		}
-		if err == io.EOF {
-			break
-		}
 		if err != nil {
 			return "", err
+		}
+		if n < partSize {
+			break
 		}
 	}
 	if parts == 0 {

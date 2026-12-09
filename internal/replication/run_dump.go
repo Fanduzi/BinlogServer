@@ -121,6 +121,9 @@ func (l *runLoop) durableDumpStart() tasks.StartConfig {
 }
 
 func (l *runLoop) reopenDurableDump() error {
+	if err := l.seg.flushGroupCommit(); err != nil {
+		return err
+	}
 	if err := l.seg.flushPendingBytes(); err != nil {
 		return err
 	}
@@ -163,7 +166,28 @@ func (l *runLoop) fallbackToGTID() error {
 // readEvent is the next event, after any 1236 fallback or reconnect.
 func (l *runLoop) readEvent() (*replication.BinlogEvent, error) {
 	for {
-		event, err := l.r.nextEvent(l.ctx, l.dump.streamer, l.task.ID, l.task.Source, l.seg.name, l.seg.pos, &l.atTip)
+		var (
+			event *replication.BinlogEvent
+			err   error
+		)
+		if l.seg != nil && l.seg.hasStagedCommits() {
+			rem := l.seg.groupCommitRemaining()
+			if rem <= 0 {
+				if flushErr := l.seg.flushGroupCommit(); flushErr != nil {
+					return nil, flushErr
+				}
+				continue
+			}
+			event, err = l.r.nextEventWithPoll(l.ctx, l.dump.streamer, rem, true, l.task.ID, l.task.Source, l.seg.name, l.seg.pos, &l.atTip)
+			if errors.Is(err, errGroupCommitFlushDue) {
+				if flushErr := l.seg.flushGroupCommit(); flushErr != nil {
+					return nil, flushErr
+				}
+				continue
+			}
+		} else {
+			event, err = l.r.nextEvent(l.ctx, l.dump.streamer, l.task.ID, l.task.Source, l.seg.name, l.seg.pos, &l.atTip)
+		}
 		if err != nil {
 			if l.ctx.Err() != nil || errors.Is(err, context.Canceled) {
 				return nil, err

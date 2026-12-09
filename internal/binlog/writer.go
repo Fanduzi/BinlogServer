@@ -45,18 +45,46 @@ func (w *Writer) Append(event []byte, next Checkpoint) error {
 	return nil
 }
 
-// FlushAndCheckpoint 执行 fsync，并在成功后提交 pending checkpoint。
+// FlushAndCheckpoint 执行 fdatasync/fsync，并在成功后提交 pending checkpoint。
 func (w *Writer) FlushAndCheckpoint() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	if err := w.file.Sync(); err != nil {
+	if err := syncData(w.file); err != nil {
 		return err
 	}
 	if w.hasPending {
 		next := w.pending
 		next.UpdatedAt = time.Now()
 		w.current = next
+		w.hasPending = false
+	}
+	return nil
+}
+
+// AppendAndSync 在同一把锁下完成批量写入、fdatasync 落盘与 checkpoint 推进。
+func (w *Writer) AppendAndSync(data []byte, next Checkpoint) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if len(data) > 0 {
+		n, err := w.file.Write(data)
+		if err != nil {
+			return err
+		}
+		if n != len(data) {
+			return io.ErrShortWrite
+		}
+		w.pending = next
+		w.hasPending = true
+	}
+	if err := syncData(w.file); err != nil {
+		return err
+	}
+	if w.hasPending {
+		cp := w.pending
+		cp.UpdatedAt = time.Now()
+		w.current = cp
 		w.hasPending = false
 	}
 	return nil

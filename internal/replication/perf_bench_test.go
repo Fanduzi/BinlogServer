@@ -255,6 +255,10 @@ func BenchmarkWireIngest_Async(b *testing.B) {
 	runWireIngestBench(b, false, 1, 1000, 1650)
 }
 
+func BenchmarkWireIngest_Async_20k(b *testing.B) {
+	runWireIngestBench(b, false, 1, 20000, 1650)
+}
+
 func BenchmarkWireIngest_SemiSync_Serial(b *testing.B) {
 	runWireIngestBench(b, true, 1, 500, 1650)
 }
@@ -363,6 +367,55 @@ func BenchmarkSeal64MiB(b *testing.B) {
 		now := time.Now()
 		b.StartTimer()
 		if _, err := runner.sealLocalFile(context.Background(), task, benchSourceUUID, openPath, 4, lastPos, now, now); err != nil {
+			b.Fatal(err)
+		}
+		b.StopTimer()
+	}
+}
+
+func BenchmarkSeal64MiB_WithTap(b *testing.B) {
+	const targetBytes = 64 << 20
+	events := buildBenchStream(34000, 1650, 0)
+	var buf []byte
+	buf = append(buf, binlogMagic...)
+	var lastPos uint32 = 4
+	tapEvents := make([][]byte, 0, len(events))
+	for i := range events {
+		if i == 0 {
+			continue
+		}
+		buf = append(buf, events[i].raw...)
+		tapEvents = append(tapEvents, events[i].raw)
+		lastPos = events[i].endPos
+		if len(buf) >= targetBytes {
+			break
+		}
+	}
+
+	b.SetBytes(int64(len(buf)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		b.StopTimer()
+		dir := b.TempDir()
+		taskDir := filepath.Join(dir, "bench-seal-tap")
+		if err := os.MkdirAll(taskDir, 0o755); err != nil {
+			b.Fatal(err)
+		}
+		openPath := filepath.Join(taskDir, "mysql-bin.000001.open.e1")
+		if err := os.WriteFile(openPath, buf, 0o644); err != nil {
+			b.Fatal(err)
+		}
+		// Simulate write-time tap populated as events streamed in before rotate.
+		tap := newSegmentStreamTap("mysql-bin.000001")
+		for _, raw := range tapEvents {
+			tap.observeBytes(raw)
+		}
+		runner := NewMySQLRunner(dir, WithFileMetaStore(&takeoverCatalog{}))
+		task := tasks.Task{ID: "bench-seal-tap", ClusterKey: "bench-cluster", Epoch: 1}
+		now := time.Now()
+		b.StartTimer()
+		if _, err := runner.sealLocalFileWithTap(context.Background(), task, benchSourceUUID, openPath, 4, lastPos, now, now, tap); err != nil {
 			b.Fatal(err)
 		}
 		b.StopTimer()
