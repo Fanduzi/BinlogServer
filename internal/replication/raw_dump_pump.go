@@ -51,6 +51,16 @@ func (l *runLoop) nextRawWaitTimeout(st *rawDumpStreamer) (wait time.Duration, f
 		}
 		return rem, false, nil
 	}
+	if l.seg != nil && l.seg.hasUnsaved && checkpointBatchWindow > 0 {
+		rem := l.seg.unsavedCheckpointRemaining()
+		if rem <= 0 {
+			return 0, true, l.seg.flushCheckpointAsync()
+		}
+		if rawIdlePollForTest > 0 && rawIdlePollForTest < rem {
+			return rawIdlePollForTest, false, nil
+		}
+		return rem, false, nil
+	}
 	if rawIdlePollForTest > 0 {
 		return rawIdlePollForTest, false, nil
 	}
@@ -70,6 +80,9 @@ func (l *runLoop) handleRawReadTimeout(st *rawDumpStreamer, lastRead func() time
 	if !st.semiSyncActive && l.seg.hasStagedCommits() {
 		return l.seg.flushGroupCommit()
 	}
+	if l.seg != nil && l.seg.hasUnsaved && checkpointBatchWindow > 0 && l.seg.unsavedCheckpointRemaining() <= 0 {
+		return l.seg.flushCheckpointAsync()
+	}
 	l.runIdleTipProbe(lastRead)
 	return nil
 }
@@ -84,9 +97,12 @@ func (l *runLoop) pumpRawSession(st *rawDumpStreamer) error {
 
 	mark := l.r.recvMark(l.task.ID, st)
 	stopWatch := make(chan struct{})
+	ckptFatalCh := l.seg.asyncCheckpointFatalCh()
 	go func() {
 		select {
 		case <-l.ctx.Done():
+			st.abort()
+		case <-ckptFatalCh:
 			st.abort()
 		case <-stopWatch:
 		}
@@ -123,6 +139,9 @@ func (l *runLoop) pumpRawSession(st *rawDumpStreamer) error {
 	readTimeout := l.r.dumpReadTimeout()
 
 	for {
+		if ckptErr := l.seg.asyncCheckpointErr(); ckptErr != nil {
+			return ckptErr
+		}
 		if st.br.Buffered() == 0 {
 			if pendingACK {
 				if err := flushAndACK(); err != nil {
@@ -140,6 +159,9 @@ func (l *runLoop) pumpRawSession(st *rawDumpStreamer) error {
 				if l.ctx.Err() != nil {
 					return l.ctx.Err()
 				}
+				if ckptErr := l.seg.asyncCheckpointErr(); ckptErr != nil {
+					return ckptErr
+				}
 				var netErr net.Error
 				if errors.As(err, &netErr) && netErr.Timeout() {
 					if err := l.handleRawReadTimeout(st, lastRead, flushAndACK, pendingACK); err != nil {
@@ -155,6 +177,9 @@ func (l *runLoop) pumpRawSession(st *rawDumpStreamer) error {
 		if err != nil {
 			if l.ctx.Err() != nil {
 				return l.ctx.Err()
+			}
+			if ckptErr := l.seg.asyncCheckpointErr(); ckptErr != nil {
+				return ckptErr
 			}
 			return l.handleRawStreamError(err, lastRead)
 		}

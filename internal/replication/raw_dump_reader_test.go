@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -355,4 +356,68 @@ func (s *slowCombinedStore) UpsertBinlogFile(context.Context, tasks.BinlogFile) 
 func (s *slowCombinedStore) UpsertCheckpointAndOpenFile(_ context.Context, _ string, cp binlog.Checkpoint, _ tasks.BinlogFile) error {
 	s.combinedCalls.Add(1)
 	return s.onWrite(cp)
+}
+
+func TestRawDumpReader_AsyncCheckpointFailureAbortsIdleStreamImmediately(t *testing.T) {
+	// Stream 2 commits then keep the TCP dump completely silent (no trailing
+	// heartbeat, no EOF). Commit 1 saves synchronously (lastSavedAt was zero);
+	// commit 2 flushes asynchronously after checkpointBatchWindow and hits a
+	// metadata store outage. Even with zero further events arriving, Run must
+	// wake up and return the metadata error promptly instead of sitting idle
+	// for 15+ seconds waiting for a heartbeat or poll timeout.
+	events := buildBenchStream(2, 64, 0)
+	holdIdle := make(chan struct{})
+	t.Cleanup(func() { close(holdIdle) })
+
+	srv := startMockMySQLDumpServer(t, events, false, 1, nil)
+	srv.holdIdle = holdIdle
+
+	var calls atomic.Int32
+	metaErr := errors.New("dial tcp 127.0.0.1:13316: connect: connection refused")
+	store := &slowCombinedStore{
+		onWrite: func(binlog.Checkpoint) error {
+			if calls.Add(1) >= 2 {
+				return metaErr
+			}
+			return nil
+		},
+	}
+
+	r := NewMySQLRunner(t.TempDir(), WithCheckpointStore(store), WithFileMetaStore(store))
+	r.readTimeout = 10 * time.Second
+	r.fetcher = &fakeSourceMetaFetcher{
+		status:     MasterStatus{File: "mysql-bin.000001", Pos: 4},
+		serverUUID: benchSourceUUID,
+	}
+	r.killDump = func(tasks.SourceConfig, uint32) error { return nil }
+
+	task := tasks.Task{
+		ID:         "raw-async-ckpt-fail",
+		ClusterKey: "cluster-raw",
+		Epoch:      1,
+		Source: tasks.SourceConfig{
+			Host:     "127.0.0.1",
+			Port:     uint16(srv.port()),
+			User:     "repl",
+			Password: "pw",
+			Flavor:   "mysql",
+			ServerID: 9104,
+		},
+		Start: tasks.StartConfig{Mode: tasks.StartModeFilePos, File: "mysql-bin.000001", Pos: 4},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	err := r.Run(ctx, task)
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("expected metadata checkpoint write error, got nil")
+	}
+	if !strings.Contains(err.Error(), "connection refused") {
+		t.Fatalf("expected checkpoint write error, got: %v", err)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("idle stream took %s to propagate async checkpoint failure (want < 2s)", elapsed)
+	}
 }

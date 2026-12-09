@@ -303,6 +303,34 @@ func (s *openSegment) flushCheckpointAsync() error {
 	return nil
 }
 
+func (s *openSegment) asyncCheckpointFatalCh() <-chan struct{} {
+	if s == nil || s.asyncCP == nil {
+		return nil
+	}
+	return s.asyncCP.fatal()
+}
+
+func (s *openSegment) asyncCheckpointErr() error {
+	if s == nil || s.asyncCP == nil {
+		return nil
+	}
+	return s.asyncCP.err()
+}
+
+func (s *openSegment) unsavedCheckpointRemaining() time.Duration {
+	if s == nil || !s.hasUnsaved || checkpointBatchWindow <= 0 {
+		return 0
+	}
+	if s.lastSavedAt.IsZero() {
+		return 0
+	}
+	rem := checkpointBatchWindow - time.Since(s.lastSavedAt)
+	if rem < 0 {
+		return 0
+	}
+	return rem
+}
+
 // persistRaw appends raw, preceded by a held format description when the
 // segment has no events yet.
 func (s *openSegment) persistRaw(raw []byte, next binlog.Checkpoint, commit bool) error {

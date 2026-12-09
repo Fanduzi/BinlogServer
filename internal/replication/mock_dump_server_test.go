@@ -24,6 +24,7 @@ type mockMySQLDumpServer struct {
 	continuousSeq  bool
 	inflightWindow int // max un-ACKed commits in flight (semiSync only; <=0 means 1)
 	events         []benchRawEvent
+	holdIdle       <-chan struct{}
 	onStreamDone   func()
 
 	ackPackets  atomic.Int64
@@ -284,6 +285,10 @@ func (s *mockMySQLDumpServer) streamEvents(br *bufio.Reader, bw *bufio.Writer, s
 		}
 	}
 	if err := bw.Flush(); err != nil {
+		return
+	}
+	if s.holdIdle != nil {
+		<-s.holdIdle
 		return
 	}
 	if semiSync {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"binlog_server/internal/binlog"
@@ -36,14 +37,17 @@ type asyncCheckpointWriter struct {
 	r   *MySQLRunner
 	ctx context.Context
 
-	mu       sync.Mutex
-	pending  *checkpointPublishJob
-	inFlight bool
-	fatalErr error
-	closed   bool
-	notify   chan struct{}
-	idle     chan struct{}
-	done     chan struct{}
+	mu        sync.Mutex
+	pending   *checkpointPublishJob
+	inFlight  bool
+	fatalErr  error
+	hasFatal  atomic.Bool
+	fatalOnce sync.Once
+	fatalCh   chan struct{}
+	closed    bool
+	notify    chan struct{}
+	idle      chan struct{}
+	done      chan struct{}
 }
 
 func newAsyncCheckpointWriter(r *MySQLRunner, ctx context.Context) *asyncCheckpointWriter {
@@ -51,14 +55,35 @@ func newAsyncCheckpointWriter(r *MySQLRunner, ctx context.Context) *asyncCheckpo
 		return nil
 	}
 	w := &asyncCheckpointWriter{
-		r:      r,
-		ctx:    ctx,
-		notify: make(chan struct{}, 1),
-		idle:   make(chan struct{}, 1),
-		done:   make(chan struct{}),
+		r:       r,
+		ctx:     ctx,
+		fatalCh: make(chan struct{}),
+		notify:  make(chan struct{}, 1),
+		idle:    make(chan struct{}, 1),
+		done:    make(chan struct{}),
 	}
 	go w.loop()
 	return w
+}
+
+// fatal returns a channel closed the instant an async publish fails so an idle
+// stream reader wakes up immediately instead of waiting for the next heartbeat.
+func (w *asyncCheckpointWriter) fatal() <-chan struct{} {
+	if w == nil {
+		return nil
+	}
+	return w.fatalCh
+}
+
+// err returns the first async publish error, if any, with an atomic fast path.
+func (w *asyncCheckpointWriter) err() error {
+	if w == nil || !w.hasFatal.Load() {
+		return nil
+	}
+	w.mu.Lock()
+	err := w.fatalErr
+	w.mu.Unlock()
+	return err
 }
 
 func (w *asyncCheckpointWriter) loop() {
@@ -96,6 +121,8 @@ func (w *asyncCheckpointWriter) loop() {
 				w.fatalErr = err
 			}
 			w.mu.Unlock()
+			w.hasFatal.Store(true)
+			w.fatalOnce.Do(func() { close(w.fatalCh) })
 		}
 	}
 }
