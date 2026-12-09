@@ -314,6 +314,10 @@ type Options struct {
 	LastVerified       map[string]time.Time
 	LastRead           map[string]ReadMark
 	CatalogComplete    bool
+	// DeepAuditEvery performs a full-GET deep audit on 1 in N routine segments
+	// even when S3 returns native x-amz-checksum-sha256 (0 defaults to 100;
+	// <0 disables sampled GETs). Forced rechecks and parse-needed rows always GET.
+	DeepAuditEvery int
 }
 
 // CheckRecentSharePercent rejects a recent share outside 1–100. 0 is the
@@ -483,11 +487,13 @@ type seg struct {
 	row      VerifyRow
 	cov      Coverage
 	path     string
-	size     int64 // local size from stat
-	mtime    time.Time
-	parse    bool  // the local file may be parsed
-	objSize  int64 // object size from HEAD
-	hash     bool  // the object may be hashed
+	size              int64 // local size from stat
+	mtime             time.Time
+	localInfo         os.FileInfo
+	parse             bool   // the local file may be parsed
+	objSize           int64  // object size from HEAD
+	objChecksumSHA256 string // S3 x-amz-checksum-sha256 from HEAD when supported
+	hash              bool   // the object may be hashed
 	localSHA string
 	last     time.Time
 	tier     int
@@ -646,6 +652,7 @@ func (p *pass) free(dir string, rows []VerifyRow) ([]*seg, bool, error) {
 				break
 			}
 			s.mtime = info.ModTime()
+			s.localInfo = info
 			if noDigest {
 				rep.NoDigestLocal++
 			}
@@ -719,7 +726,7 @@ func (p *pass) store(segs []*seg) {
 func (p *pass) head(s *seg, noDigest bool) error {
 	row := s.row
 	key := strings.TrimSpace(row.ObjectKey)
-	size, err := p.objects.Head(p.ctx, key)
+	size, sumSHA256, err := p.headObject(key)
 	if errors.Is(err, os.ErrNotExist) {
 		s.cov.Object = Check{Method: MethodMissing, Reason: "HEAD answered not found"}
 		p.rep.Findings = append(p.rep.Findings, *objectFinding(KindObjectMissing, row.Name, "uploaded object is missing", "key="+key))
@@ -729,6 +736,7 @@ func (p *pass) head(s *seg, noDigest bool) error {
 		return err
 	}
 	s.objSize = size
+	s.objChecksumSHA256 = sumSHA256
 	s.cov.Object = Check{Method: MethodHead, Reason: reasonNotScheduled, Found: true, SizeChecked: row.Size > 0}
 	if row.Size > 0 && size != row.Size {
 		s.cov.Object.Reason = "size differs from the catalog row; body not read"
@@ -1202,6 +1210,9 @@ func (p *pass) hashObject(w work) error {
 	// An open VERIFY_FAILED with no local file left can only close on the
 	// object: parse it while hashing, from the same bytes (design §6.2).
 	parse := source == "catalog" && s.cov.Local.Method == MethodAbsent && p.openKind(row.Name, KindVerifyFailed)
+	if p.tryVerifyObjectChecksum(w, digest, source, parse) {
+		return nil
+	}
 	key := strings.TrimSpace(row.ObjectKey)
 	body, err := p.objects.Open(p.ctx, key)
 	if err == nil {

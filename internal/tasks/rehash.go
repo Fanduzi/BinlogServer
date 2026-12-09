@@ -38,11 +38,15 @@ type Rehasher struct {
 	limiter *rate.Limiter
 	chunk   int
 
-	mu         sync.Mutex
-	cursorTask string
-	cursorSeg  string
-	loaded     bool
-	queue      []rehashTarget
+	mu               sync.Mutex
+	cursorTask       string
+	cursorSeg        string
+	loaded           bool
+	queue            []rehashTarget
+	batchCursor      bool
+	unsavedSteps     int
+	lastCursorSaveAt time.Time
+	cursorDirty      bool
 
 	bytes, segments, mismatches, unavailable atomic.Int64
 }
@@ -152,12 +156,40 @@ func (r *Rehasher) loadCursor(ctx context.Context) {
 	}
 }
 
+const (
+	rehashCursorBatchSteps = 16
+	rehashCursorBatchDelay = 5 * time.Second
+)
+
 func (r *Rehasher) advance(ctx context.Context, t rehashTarget) {
 	r.mu.Lock()
 	r.cursorTask, r.cursorSeg = t.taskID, t.name
+	r.cursorDirty = true
+	r.unsavedSteps++
+	shouldFlush := !r.batchCursor ||
+		len(r.queue) == 0 ||
+		r.unsavedSteps >= rehashCursorBatchSteps ||
+		r.lastCursorSaveAt.IsZero() ||
+		time.Since(r.lastCursorSaveAt) >= rehashCursorBatchDelay
+	r.mu.Unlock()
+	if shouldFlush {
+		r.flushCursor(ctx)
+	}
+}
+
+func (r *Rehasher) flushCursor(ctx context.Context) {
+	r.mu.Lock()
+	if !r.cursorDirty {
+		r.mu.Unlock()
+		return
+	}
+	taskID, seg := r.cursorTask, r.cursorSeg
+	r.cursorDirty = false
+	r.unsavedSteps = 0
+	r.lastCursorSaveAt = time.Now()
 	r.mu.Unlock()
 	if cs := r.e.cfg.RehashCursor; cs != nil {
-		if err := cs.SaveRehashCursor(ctx, t.taskID, t.name); err != nil && !errors.Is(err, context.Canceled) {
+		if err := cs.SaveRehashCursor(ctx, taskID, seg); err != nil && !errors.Is(err, context.Canceled) {
 			log.Printf("rehash cursor save: %v", err)
 		}
 	}
@@ -265,6 +297,14 @@ func (r *Rehasher) hashFile(ctx context.Context, path string) (string, int64, er
 // Run re-checks segments until ctx ends, on one goroutine at idle I/O
 // priority where the OS allows it.
 func (r *Rehasher) Run(ctx context.Context) {
+	r.mu.Lock()
+	r.batchCursor = true
+	r.mu.Unlock()
+	defer func() {
+		flushCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		r.flushCursor(flushCtx)
+		cancel()
+	}()
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	setIdleIOPriority()

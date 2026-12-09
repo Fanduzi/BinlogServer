@@ -74,6 +74,13 @@ func listTaskBinlogFilesOnDisk(dataDir, taskID string, limit int) ([]BinlogFile,
 		if stable {
 			break
 		}
+		// Under sustained high-TPS rotation, brand-new tip segments can keep
+		// appearing between ReadDir calls. Once no segment in our read vanished
+		// (so every open->sealed rename is resolved), accept the consistent
+		// point-in-time snapshot after a few rounds instead of livelocking 50x.
+		if !vanished && attempt >= 3 {
+			break
+		}
 		if attempt+1 >= diskListAttempts {
 			return nil, fmt.Errorf("%w in %s", errSegmentVanished, dir)
 		}

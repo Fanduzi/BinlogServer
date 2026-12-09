@@ -8,7 +8,10 @@ package tasks
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -17,12 +20,77 @@ import (
 	"binlog_server/internal/health"
 )
 
+type headOpenerStore struct{ c ObjectHeadOpener }
+
+// NewObjectStore adapts a HEAD/GET client to the verifier's object store.
+// A nil client is a nil store: the pass does not judge objects.
+func NewObjectStore(c ObjectHeadOpener) assurance.ObjectStore {
+	if c == nil {
+		return nil
+	}
+	return headOpenerStore{c}
+}
+
+func (s headOpenerStore) Head(ctx context.Context, key string) (int64, error) {
+	return s.c.HeadObject(ctx, key)
+}
+
+func (s headOpenerStore) HeadWithChecksum(ctx context.Context, key string) (int64, string, error) {
+	if cs, ok := s.c.(interface {
+		HeadObjectWithChecksum(context.Context, string) (int64, string, error)
+	}); ok {
+		return cs.HeadObjectWithChecksum(ctx, key)
+	}
+	n, err := s.c.HeadObject(ctx, key)
+	return n, "", err
+}
+
+func (s headOpenerStore) Open(ctx context.Context, key string) (io.ReadCloser, error) {
+	rc, _, err := s.c.OpenObject(ctx, key)
+	return rc, err
+}
+
 const (
-	defaultObjectListInterval = 300 * time.Second
-	defaultObjectListLimit    = 10000
-	objectRelistMin           = 30 * time.Second
-	objectListTimeout         = 30 * time.Second
+	defaultObjectListInterval    = 300 * time.Second
+	defaultObjectListLimit       = 250000
+	objectRelistMin              = 30 * time.Second
+	objectListTimeout            = 30 * time.Second
+	objectIncrementalHeadMaxKeys = 64
+	sealFactsProbeCacheTTL       = 30 * time.Second
 )
+
+type sealProbeCache struct {
+	at  time.Time
+	ver int
+	ok  bool
+}
+
+// probeSealFactsCached caches healthy (absent == false) schema probes for 30s
+// process-wide so multi-task sweeps do not hammer MySQL with redundant probes.
+// Absent columns and errors are never cached so online migrations heal at once.
+func (e *Evaluator) probeSealFactsCached(ctx context.Context, p sealFactsProber) (int, bool, error) {
+	now := e.cfg.Now()
+	e.mu.Lock()
+	c := e.sealProbe
+	e.mu.Unlock()
+	if c.ok && !now.Before(c.at) && now.Sub(c.at) < sealFactsProbeCacheTTL {
+		return c.ver, false, nil
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ver, absent, err := p.ProbeSealFacts(probeCtx)
+	cancel()
+	if err != nil {
+		return 0, false, err
+	}
+	e.mu.Lock()
+	if !absent {
+		e.sealProbe = sealProbeCache{at: now, ver: ver, ok: true}
+	} else {
+		e.sealProbe = sealProbeCache{}
+	}
+	e.mu.Unlock()
+	return ver, absent, nil
+}
 
 // objectKinds are the assurance kinds judged from an object listing.
 var objectKinds = map[assurance.Kind]bool{assurance.I6MissingObject: true, assurance.I6ObjectSizeMismatch: true, assurance.I6OrphanRow: true}
@@ -152,8 +220,9 @@ func (e *Evaluator) objectView(taskID string, now time.Time, rows []assurance.Ro
 }
 
 // listing returns the cached listing of prefix for the task, relisting it
-// when the interval passed, or when a key uploaded since is neither known
-// nor listed and objectRelistMin passed.
+// when the interval passed, or incrementally HEADing a small batch of newly
+// uploaded keys after objectRelistMin to avoid full-prefix relist storms on
+// high-TPS streams.
 func (e *Evaluator) listing(lister ObjectLister, taskID, prefix string, now time.Time, rows []assurance.Row) *objectListing {
 	ck := taskID + "\x00" + prefix
 	e.mu.Lock()
@@ -161,12 +230,22 @@ func (e *Evaluator) listing(lister ObjectLister, taskID, prefix string, now time
 	e.mu.Unlock()
 	stale := l == nil || now.Sub(l.at) >= e.cfg.ObjectListInterval || now.Before(l.at)
 	if !stale && now.Sub(l.at) >= objectRelistMin {
+		var missing []string
 		for _, r := range rows {
 			k := strings.TrimSpace(r.ObjectKey)
 			if _, listed := l.objs[k]; !l.known[k] && !listed {
-				stale = true
-				break
+				missing = append(missing, k)
 			}
+		}
+		if len(missing) > 0 {
+			if l.ok && len(missing) <= objectIncrementalHeadMaxKeys {
+				if headClient, ok := lister.(ObjectHeadOpener); ok {
+					if updated, ok := e.refreshListingHeads(ck, l, headClient, missing); ok {
+						return updated
+					}
+				}
+			}
+			stale = true
 		}
 	}
 	if !stale {
@@ -185,4 +264,40 @@ func (e *Evaluator) listing(lister ObjectLister, taskID, prefix string, now time
 	e.listings[ck] = nl
 	e.mu.Unlock()
 	return nl
+}
+
+func (e *Evaluator) refreshListingHeads(ck string, base *objectListing, headClient ObjectHeadOpener, keys []string) (*objectListing, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), objectListTimeout)
+	defer cancel()
+	addedObjs := make(map[string]int64, len(keys))
+	for _, k := range keys {
+		sz, err := headClient.HeadObject(ctx, k)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return nil, false
+		}
+		addedObjs[k] = sz
+	}
+	objs := make(map[string]int64, len(base.objs)+len(addedObjs))
+	for k, v := range base.objs {
+		objs[k] = v
+	}
+	for k, v := range addedObjs {
+		objs[k] = v
+	}
+	known := make(map[string]bool, len(base.known)+len(keys))
+	for k := range base.known {
+		known[k] = true
+	}
+	for _, k := range keys {
+		known[k] = true
+	}
+	e.mu.Lock()
+	e.listingGen++
+	nl := &objectListing{at: base.at, objs: objs, ok: true, known: known, gen: e.listingGen}
+	e.listings[ck] = nl
+	e.mu.Unlock()
+	return nl, true
 }

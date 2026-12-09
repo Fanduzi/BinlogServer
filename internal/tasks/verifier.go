@@ -50,26 +50,6 @@ func ProbeObjectHead(ctx context.Context, c ObjectHeadOpener) error {
 	return err
 }
 
-type headOpenerStore struct{ c ObjectHeadOpener }
-
-// NewObjectStore adapts a HEAD/GET client to the verifier's object store.
-// A nil client is a nil store: the pass does not judge objects.
-func NewObjectStore(c ObjectHeadOpener) assurance.ObjectStore {
-	if c == nil {
-		return nil
-	}
-	return headOpenerStore{c}
-}
-
-func (s headOpenerStore) Head(ctx context.Context, key string) (int64, error) {
-	return s.c.HeadObject(ctx, key)
-}
-
-func (s headOpenerStore) Open(ctx context.Context, key string) (io.ReadCloser, error) {
-	rc, _, err := s.c.OpenObject(ctx, key)
-	return rc, err
-}
-
 // VerifierConfig is how the process runs Verify. BudgetBytesPerSec 0 uses
 // the 4 MiB/s default. A negative rate is unlimited (tests). Every 0 means
 // the caller drives Pass itself and the pass has no deadline.
@@ -162,9 +142,8 @@ func defaultVerifyFileOps() verifyFileOps {
 
 var verifyFiles = defaultVerifyFileOps()
 
-// verifyEncode is json.MarshalIndent. A test returns an error the real
-// encoder does not produce for verifyStateFile.
-var verifyEncode = json.MarshalIndent
+// verifyEncode marshals verifyStateFile compactly. Tests override it to inject errors.
+var verifyEncode = func(v any, _, _ string) ([]byte, error) { return json.Marshal(v) }
 
 type verifyStateFile struct {
 	Tasks map[string]verifyTaskState `json:"tasks"`

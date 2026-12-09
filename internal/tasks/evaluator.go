@@ -188,6 +188,7 @@ type Evaluator struct {
 	listings     map[string]*objectListing
 	listingGen   int64
 	objectConfig string
+	sealProbe    sealProbeCache
 	phase        map[string]string
 
 	// schemaAbsent: the store has no 000009 (ErrSchemaAbsent on the last
@@ -1091,9 +1092,7 @@ func (e *Evaluator) fillStoreFacts(ctx context.Context, facts *health.Facts) {
 		facts.Complete[health.ScopeStore] = true
 		return
 	}
-	c, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	ver, absent, err := p.ProbeSealFacts(c)
+	ver, absent, err := e.probeSealFactsCached(ctx, p)
 	if err != nil {
 		log.Printf("health: seal fact probe task=%s: %v", facts.TaskID, err)
 		return
@@ -1196,17 +1195,16 @@ func (e *Evaluator) chainFactsInto(task Task, now time.Time, facts *health.Facts
 		},
 	}
 	uploadLag := uploadLagOf(obj.storage, rows, cached, hit && cached.fp == fp && !catalog, now)
+	chain := assurance.ChainOf(in)
 	if hit && cached.fp == fp && cached.orderKey == orderKey {
 		violations = append([]assurance.Violation(nil), cached.violations...)
 	} else {
-		bodyIn := in
-		bodyIn.Checkpoint = assurance.Checkpoint{} // body cache must not depend on C
-		violations = assurance.ChainOf(bodyIn).CheckBody(now)
+		violations = chain.CheckBody(now)
 		e.mu.Lock()
 		e.chainCache[task.ID] = chainCacheEntry{fp: fp, orderKey: orderKey, order: order, violations: violations, uploadLag: uploadLag}
 		e.mu.Unlock()
 	}
-	violations = append(violations, assurance.ChainOf(in).CheckCheckpoint()...)
+	violations = append(violations, chain.CheckCheckpoint()...)
 	out := &health.ChainFacts{}
 	for _, v := range violations {
 		if objectKinds[v.Kind] && anyIn(v.Segments, obj.unjudged) {

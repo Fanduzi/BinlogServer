@@ -188,11 +188,13 @@ func (u *S3Uploader) SealedObjectMatches(ctx context.Context, localPath, objectK
 	if got == "" {
 		return false, nil
 	}
-	if cached, ok := binlog.CachedSealChecksums(localPath, st); ok && cached.ETag != "" {
-		if info.ChecksumSHA256 != "" && cached.CompositeSHA256 != "" && info.ChecksumSHA256 != cached.CompositeSHA256 {
-			return false, nil
+	if cached, ok := binlog.CachedSealChecksums(localPath, st); ok {
+		if info.ChecksumSHA256 != "" && cached.CompositeSHA256 != "" {
+			return info.ChecksumSHA256 == cached.CompositeSHA256, nil
 		}
-		return strings.EqualFold(got, cached.ETag), nil
+		if cached.ETag != "" {
+			return strings.EqualFold(got, cached.ETag), nil
+		}
 	}
 	want, err := sealedETag(localPath, minioPartSize)
 	if err != nil {
@@ -274,22 +276,30 @@ func (u *S3Uploader) probeErr(err error) error {
 
 // HeadObject reports the size of one stored object. A missing object is os.ErrNotExist.
 func (u *S3Uploader) HeadObject(ctx context.Context, objectKey string) (int64, error) {
+	size, _, err := u.HeadObjectWithChecksum(ctx, objectKey)
+	return size, err
+}
+
+// HeadObjectWithChecksum reports the size and S3 native x-amz-checksum-sha256
+// metadata (when returned by the storage backend) in one HEAD request.
+// A missing object is os.ErrNotExist.
+func (u *S3Uploader) HeadObjectWithChecksum(ctx context.Context, objectKey string) (int64, string, error) {
 	if u == nil || u.client == nil {
-		return 0, fmt.Errorf("object storage is not configured")
+		return 0, "", fmt.Errorf("object storage is not configured")
 	}
 	key := filepath.ToSlash(strings.TrimSpace(objectKey))
 	if key == "" {
-		return 0, fmt.Errorf("empty object key")
+		return 0, "", fmt.Errorf("empty object key")
 	}
 	ctx = withTLSSave(ctx)
-	info, err := u.client.StatObject(ctx, u.bucket, key, minio.StatObjectOptions{})
+	info, err := u.client.StatObject(ctx, u.bucket, key, minio.StatObjectOptions{Checksum: true})
 	if err != nil {
 		if objectMissing(err) {
-			return 0, os.ErrNotExist
+			return 0, "", os.ErrNotExist
 		}
-		return 0, u.finishTLS(ctx, err)
+		return 0, "", u.finishTLS(ctx, err)
 	}
-	return info.Size, nil
+	return info.Size, strings.TrimSpace(info.ChecksumSHA256), nil
 }
 
 // OpenObject opens one stored object and reports its size at open.
