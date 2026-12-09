@@ -1,34 +1,13 @@
 package assurance
 
 import (
-	"sort"
-	"strings"
-
 	"binlog_server/internal/binlog"
 )
 
-// gtidHole is a transaction committed after the last event stored in prev
-// and before next. A capture that starts mid-file keeps that file's header,
-// so sequences between the header and the first stored event are not a hole.
-func gtidHole(prev, next binlog.SegmentGTIDLog) bool {
-	if !prev.HasPrevious && len(prev.Events) == 0 && !next.HasPrevious && len(next.Events) == 0 {
-		return false
-	}
-	if next.HasPrevious {
-		nextSet, err := binlog.ParseGTIDSet(next.Previous)
-		if err != nil {
-			return false
-		}
-		if !eventsContained(nextSet, prev.Events) {
-			return true
-		}
-		return previousContainsBeyond(nextSet, prev.Events)
-	}
-	return eventSeqHole(prev.Events, next.Events)
-}
-
-// summaryGTIDHole is gtidHole on interval summaries: the same judgement
-// from each segment's transaction set instead of its per-event refs.
+// summaryGTIDHole is a transaction committed after the last event stored in
+// prev and before next, derived from each segment's interval summary. A
+// capture that starts mid-file keeps that file's header, so sequences between
+// the header and the first stored event are not a hole.
 func summaryGTIDHole(prev, next binlog.SegmentSummary) bool {
 	if !prev.HasPrevious && prev.EventCount == 0 && !next.HasPrevious && next.EventCount == 0 {
 		return false
@@ -46,20 +25,8 @@ func summaryGTIDHole(prev, next binlog.SegmentSummary) bool {
 	return setSeqHole(prev.GTIDs, next.GTIDs)
 }
 
-// switchHole is a transaction the new server had before its first stored
-// file that the chain holds nowhere.
-func switchHole(stored binlog.GTIDSet, before []binlog.GTIDEventRef, next binlog.SegmentGTIDLog) bool {
-	if !next.HasPrevious {
-		return eventSeqHole(before, next.Events)
-	}
-	header, err := binlog.ParseGTIDSet(next.Previous)
-	if err != nil {
-		return false
-	}
-	return !stored.Contains(header)
-}
-
-// summarySwitchHole is switchHole on interval summaries.
+// summarySwitchHole is a transaction the new server had before its first
+// stored file that the chain holds nowhere, derived from interval summaries.
 func summarySwitchHole(stored, before binlog.GTIDSet, next binlog.SegmentSummary) bool {
 	if !next.HasPrevious {
 		return setSeqHole(before, next.GTIDs)
@@ -71,32 +38,8 @@ func summarySwitchHole(stored, before binlog.GTIDSet, next binlog.SegmentSummary
 	return !stored.Contains(header)
 }
 
-func eventsContained(set binlog.GTIDSet, events []binlog.GTIDEventRef) bool {
-	for _, ev := range events {
-		if !set.HasEvent(ev) {
-			return false
-		}
-	}
-	return true
-}
-
-func previousContainsBeyond(prev binlog.GTIDSet, events []binlog.GTIDEventRef) bool {
-	maxSeq := map[string]int64{}
-	for _, ev := range events {
-		if ev.Seq > maxSeq[ev.UUID] {
-			maxSeq[ev.UUID] = ev.Seq
-		}
-	}
-	for uuid, max := range maxSeq {
-		if prev.Has(strings.ToLower(uuid), max+1) {
-			return true
-		}
-	}
-	return false
-}
-
-// previousContainsBeyondSet is previousContainsBeyond on a transaction set:
-// each key's maximum stored sequence is the top of its last range.
+// previousContainsBeyondSet reports whether prev contains a sequence strictly
+// beyond any key's maximum stored sequence in events.
 func previousContainsBeyondSet(prev, events binlog.GTIDSet) bool {
 	for uuid, ranges := range events {
 		if len(ranges) == 0 {
@@ -109,35 +52,8 @@ func previousContainsBeyondSet(prev, events binlog.GTIDSet) bool {
 	return false
 }
 
-func intraSegmentHole(events []binlog.GTIDEventRef) (string, int64, bool) {
-	byUUID := map[string][]int64{}
-	for _, ev := range events {
-		if ev.UUID == "" || ev.Seq <= 0 {
-			continue
-		}
-		byUUID[ev.UUID] = append(byUUID[ev.UUID], ev.Seq)
-	}
-	var foundUUID string
-	var foundSeq int64
-	found := false
-	for uuid, seqs := range byUUID {
-		sort.Slice(seqs, func(i, j int) bool { return seqs[i] < seqs[j] })
-		for i := 1; i < len(seqs); i++ {
-			if seqs[i] <= seqs[i-1]+1 {
-				continue
-			}
-			missing := seqs[i-1] + 1
-			if !found || missing < foundSeq || (missing == foundSeq && uuid < foundUUID) {
-				found, foundUUID, foundSeq = true, uuid, missing
-			}
-			break
-		}
-	}
-	return foundUUID, foundSeq, found
-}
-
-// summaryIntraHole is intraSegmentHole on a transaction set: sorted, merged
-// ranges make every interior gap the space between two ranges.
+// summaryIntraHole finds the lowest missing interior sequence inside set:
+// sorted, merged ranges make every interior gap the space between two ranges.
 func summaryIntraHole(set binlog.GTIDSet) (string, int64, bool) {
 	var foundUUID string
 	var foundSeq int64
@@ -154,32 +70,8 @@ func summaryIntraHole(set binlog.GTIDSet) (string, int64, bool) {
 	return foundUUID, foundSeq, found
 }
 
-func eventSeqHole(prev, next []binlog.GTIDEventRef) bool {
-	if len(prev) == 0 || len(next) == 0 {
-		return false
-	}
-	maxPrev := map[string]int64{}
-	minNext := map[string]int64{}
-	for _, ev := range prev {
-		if ev.Seq > maxPrev[ev.UUID] {
-			maxPrev[ev.UUID] = ev.Seq
-		}
-	}
-	for _, ev := range next {
-		if cur, ok := minNext[ev.UUID]; !ok || ev.Seq < cur {
-			minNext[ev.UUID] = ev.Seq
-		}
-	}
-	for uuid, max := range maxPrev {
-		if min, ok := minNext[uuid]; ok && min > max+1 {
-			return true
-		}
-	}
-	return false
-}
-
-// setSeqHole is eventSeqHole on transaction sets: a hole is a key whose next
-// set starts more than one sequence above the prev set's maximum.
+// setSeqHole reports a key whose next set starts more than one sequence above
+// the prev set's maximum.
 func setSeqHole(prev, next binlog.GTIDSet) bool {
 	for uuid, prs := range prev {
 		nrs, ok := next[uuid]

@@ -46,6 +46,12 @@ func (h StorageHealth) Found() bool { return h.Kind != StorageOK }
 // storageHealth is the verdict for task. checkpointGTID only fills the
 // damaged class's Missing set; it never changes the kind.
 func (s *Scheduler) storageHealth(task Task, checkpointGTID string) StorageHealth {
+	return s.storageHealthWithOrder(task, checkpointGTID, nil)
+}
+
+// storageHealthWithOrder reuses a caller's precomputed replay order when
+// provided, avoiding a duplicate ListFiles + SelectReplayFiles scan.
+func (s *Scheduler) storageHealthWithOrder(task Task, checkpointGTID string, order []string) StorageHealth {
 	if s == nil {
 		return StorageHealth{}
 	}
@@ -56,13 +62,16 @@ func (s *Scheduler) storageHealth(task Task, checkpointGTID string) StorageHealt
 	if !ok {
 		return StorageHealth{}
 	}
+	if order == nil {
+		order = s.replayOrder(task.ID)
+	}
 	ledger := binlog.LedgerAt(dir)
 	chain := assurance.ChainOf(assurance.Inputs{
 		Flavor:     task.Source.Flavor,
 		StartGTID:  StartGTIDText(task),
 		Checkpoint: assurance.Checkpoint{GTIDSet: checkpointGTID},
 		Local:      ledger,
-		Order:      s.replayOrder(task.ID),
+		Order:      order,
 		Plan:       func() []assurance.Violation { return s.plannedProblems(task, dir, ledger) },
 	})
 	v, found := chain.Health()

@@ -71,7 +71,7 @@ func TestHealthStoreStampsUTCAndFactTimes(t *testing.T) {
 		t.Fatalf("OPEN: %v", err)
 	}
 
-	mock.ExpectExec("INSERT IGNORE INTO task_health").WillReturnResult(sqlmock.NewResult(0, 0))
+	// Second ApplyTransitions for the same task skips INSERT IGNORE once the row is ensured.
 	mock.ExpectBegin()
 	mock.ExpectQuery("SELECT fence_mode").WillReturnRows(sqlmock.NewRows([]string{"m", "e", "n", "i", "g", "c"}).AddRow("standalone", 0, "standalone", "i1", 1, ""))
 	mock.ExpectQuery("FROM finding_transitions").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))

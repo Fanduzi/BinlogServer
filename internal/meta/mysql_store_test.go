@@ -1214,11 +1214,13 @@ func TestMySQLTaskStore_UpsertAndListBinlogFiles(t *testing.T) {
 	rows := sqlmock.NewRows([]string{
 		"task_id", "file_name", "file_path", "state", "size_bytes", "start_pos", "end_pos", "created_at", "sealed_at",
 		"object_key", "upload_state", "upload_error", "uploaded_at", "checksum", "epoch",
+		"sha256", "first_event_at", "last_event_at",
 	}).AddRow(
 		"1", "mysql-bin.000001", "/tmp/mysql-bin.000001", "SEALED", int64(1024), uint32(4), uint32(1200), time.Now().Add(-time.Minute), time.Now(),
 		"prefix/1/mysql-bin.000001", "UPLOADED", "", time.Now(), tasks.ChecksumMatch, int64(0),
+		"deadbeef", nil, nil,
 	)
-	mock.ExpectQuery(regexp.QuoteMeta(listBinlogFilesSQL)).
+	mock.ExpectQuery(regexp.QuoteMeta(listBinlogFilesWithSealFactsSQL)).
 		WithArgs("1").
 		WillReturnRows(rows)
 
@@ -1281,13 +1283,14 @@ func TestMySQLTaskStore_UpsertUnknownEndOmitsEndPos(t *testing.T) {
 	cols := []string{
 		"task_id", "file_name", "file_path", "state", "size_bytes", "start_pos", "end_pos", "created_at", "sealed_at",
 		"object_key", "upload_state", "upload_error", "uploaded_at", "checksum", "epoch",
+		"sha256", "first_event_at", "last_event_at",
 	}
 	now := time.Now()
-	mock.ExpectQuery(regexp.QuoteMeta(listBinlogFilesSQL)).
+	mock.ExpectQuery(regexp.QuoteMeta(listBinlogFilesWithSealFactsSQL)).
 		WithArgs("1").
 		WillReturnRows(sqlmock.NewRows(cols).
-			AddRow("1", "mysql-bin.000008", "/tmp/mysql-bin.000008", "SEALED", int64(4), nil, nil, now, now, "", "LOCAL_ONLY", "", nil, nil, int64(0)).
-			AddRow("1", "mysql-bin.000009", "/tmp/mysql-bin.000009", "SEALED", int64(4), int64(0), int64(0), now, now, "", "UPLOADED", "", nil, tasks.ChecksumMatch, int64(0)))
+			AddRow("1", "mysql-bin.000008", "/tmp/mysql-bin.000008", "SEALED", int64(4), nil, nil, now, now, "", "LOCAL_ONLY", "", nil, nil, int64(0), nil, nil, nil).
+			AddRow("1", "mysql-bin.000009", "/tmp/mysql-bin.000009", "SEALED", int64(4), int64(0), int64(0), now, now, "", "UPLOADED", "", nil, tasks.ChecksumMatch, int64(0), nil, nil, nil))
 	files, err := store.ListBinlogFiles(context.Background(), "1", 10)
 	if err != nil {
 		t.Fatal(err)
@@ -1319,18 +1322,19 @@ func TestMySQLTaskStore_ListBinlogFilesReplayOrder(t *testing.T) {
 	cols := []string{
 		"task_id", "file_name", "file_path", "state", "size_bytes", "start_pos", "end_pos", "created_at", "sealed_at",
 		"object_key", "upload_state", "upload_error", "uploaded_at", "checksum", "epoch",
+		"sha256", "first_event_at", "last_event_at",
 	}
 	// Row order is newest sealed_at first, which used to be the list order.
 	// 000002 sealed is newer than 000003. 000002's open epoch is newer than its seal.
 	catalogRows := func() *sqlmock.Rows {
 		return sqlmock.NewRows(cols).
-			AddRow("1", "mysql-bin.000002", "/data/1/mysql-bin.000002", "SEALED", int64(20), uint32(4), uint32(20), older, newest, "", "LOCAL_ONLY", "", nil, nil, int64(0)).
-			AddRow("1", "mysql-bin.000002.open.e1", "/data/1/mysql-bin.000002.open.e1", "OPEN", int64(8), uint32(4), uint32(8), newest, newest, "", "LOCAL_ONLY", "", nil, nil, int64(1)).
-			AddRow("1", "mysql-bin.000001", "/data/1/mysql-bin.000001", "SEALED", int64(10), uint32(4), uint32(10), oldest, oldest, "", "UPLOADED", "", nil, tasks.ChecksumMatch, int64(0)).
-			AddRow("1", "mysql-bin.000003", "/data/1/mysql-bin.000003.open.e4", "OPEN", int64(30), uint32(4), uint32(30), older, older, "", "LOCAL_ONLY", "", nil, nil, int64(4))
+			AddRow("1", "mysql-bin.000002", "/data/1/mysql-bin.000002", "SEALED", int64(20), uint32(4), uint32(20), older, newest, "", "LOCAL_ONLY", "", nil, nil, int64(0), nil, nil, nil).
+			AddRow("1", "mysql-bin.000002.open.e1", "/data/1/mysql-bin.000002.open.e1", "OPEN", int64(8), uint32(4), uint32(8), newest, newest, "", "LOCAL_ONLY", "", nil, nil, int64(1), nil, nil, nil).
+			AddRow("1", "mysql-bin.000001", "/data/1/mysql-bin.000001", "SEALED", int64(10), uint32(4), uint32(10), oldest, oldest, "", "UPLOADED", "", nil, tasks.ChecksumMatch, int64(0), nil, nil, nil).
+			AddRow("1", "mysql-bin.000003", "/data/1/mysql-bin.000003.open.e4", "OPEN", int64(30), uint32(4), uint32(30), older, older, "", "LOCAL_ONLY", "", nil, nil, int64(4), nil, nil, nil)
 	}
 
-	mock.ExpectQuery(regexp.QuoteMeta(listBinlogFilesSQL)).
+	mock.ExpectQuery(regexp.QuoteMeta(listBinlogFilesWithSealFactsSQL)).
 		WithArgs("1").
 		WillReturnRows(catalogRows())
 	files, err := store.ListBinlogFiles(context.Background(), "1", 10)
@@ -1363,7 +1367,7 @@ func TestMySQLTaskStore_ListBinlogFilesReplayOrder(t *testing.T) {
 		t.Fatalf("first source index is not lower than last: %s then %s", files[0].FileName, files[len(files)-1].FileName)
 	}
 
-	mock.ExpectQuery(regexp.QuoteMeta(listBinlogFilesSQL)).
+	mock.ExpectQuery(regexp.QuoteMeta(listBinlogFilesWithSealFactsSQL)).
 		WithArgs("1").
 		WillReturnRows(catalogRows())
 	window, err := store.ListBinlogFiles(context.Background(), "1", 2)
@@ -2115,6 +2119,13 @@ func TestMySQLTaskStore_ListBinlogFilesPageIsBounded(t *testing.T) {
 		t.Fatal("replay window query must stay unlimited so Go can order by source index")
 	}
 
+	if !strings.Contains(listBinlogFilesPageFirstSQL, "ORDER BY source_file, epoch") || !strings.Contains(listBinlogFilesPageSQL, "ORDER BY source_file, epoch") {
+		t.Fatal("binlog file page queries must order by indexed uk_task_source_epoch (source_file, epoch)")
+	}
+	if !strings.Contains(deleteBinlogFileSQL, "source_file = ?") {
+		t.Fatal("deleteBinlogFileSQL must filter by indexed source_file")
+	}
+
 	db, mock, err := sqlmock.New()
 	if err != nil {
 		t.Fatalf("sqlmock.New returned error: %v", err)
@@ -2124,24 +2135,25 @@ func TestMySQLTaskStore_ListBinlogFilesPageIsBounded(t *testing.T) {
 	cols := []string{
 		"task_id", "file_name", "file_path", "state", "size_bytes", "start_pos", "end_pos", "created_at", "sealed_at",
 		"object_key", "upload_state", "upload_error", "uploaded_at", "checksum", "epoch",
+		"sha256", "first_event_at", "last_event_at",
 	}
-	mock.ExpectQuery(regexp.QuoteMeta(listBinlogFilesPageFirstSQL)).
+	mock.ExpectQuery(regexp.QuoteMeta(listBinlogFilesPageFirstWithSealFactsSQL)).
 		WithArgs("1", 2).
 		WillReturnRows(sqlmock.NewRows(cols).
-			AddRow("1", "mysql-bin.000001", "/data/1/mysql-bin.000001", "SEALED", int64(10), uint32(4), uint32(10), time.Now(), time.Now(), "", "LOCAL_ONLY", "", nil, nil, int64(0)).
-			AddRow("1", "mysql-bin.000002", "/data/1/mysql-bin.000002", "SEALED", int64(10), uint32(4), uint32(10), time.Now(), time.Now(), "", "UPLOADED", "", nil, tasks.ChecksumMatch, int64(1)))
+			AddRow("1", "mysql-bin.000001", "/data/1/mysql-bin.000001", "SEALED", int64(10), uint32(4), uint32(10), time.Now(), time.Now(), "", "LOCAL_ONLY", "", nil, nil, int64(0), "sha1", nil, nil).
+			AddRow("1", "mysql-bin.000002", "/data/1/mysql-bin.000002", "SEALED", int64(10), uint32(4), uint32(10), time.Now(), time.Now(), "", "UPLOADED", "", nil, tasks.ChecksumMatch, int64(1), "sha2", nil, nil))
 	page, err := store.ListBinlogFilesPage(context.Background(), "1", "", 0, true, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(page) != 2 || page[0].FileName != "mysql-bin.000001" || page[1].Epoch != 1 || page[1].Checksum != tasks.ChecksumMatch {
+	if len(page) != 2 || page[0].FileName != "mysql-bin.000001" || page[0].SHA256 != "sha1" || page[1].Epoch != 1 || page[1].Checksum != tasks.ChecksumMatch || page[1].SHA256 != "sha2" {
 		t.Fatalf("first page = %+v", page)
 	}
 
-	mock.ExpectQuery(regexp.QuoteMeta(listBinlogFilesPageSQL)).
+	mock.ExpectQuery(regexp.QuoteMeta(listBinlogFilesPageWithSealFactsSQL)).
 		WithArgs("1", "mysql-bin.000002", "mysql-bin.000002", int64(1), 2).
 		WillReturnRows(sqlmock.NewRows(cols).
-			AddRow("1", "mysql-bin.000003", "/data/1/mysql-bin.000003", "SEALED", int64(10), uint32(4), uint32(10), time.Now(), time.Now(), "", "LOCAL_ONLY", "", nil, nil, int64(0)))
+			AddRow("1", "mysql-bin.000003", "/data/1/mysql-bin.000003", "SEALED", int64(10), uint32(4), uint32(10), time.Now(), time.Now(), "", "LOCAL_ONLY", "", nil, nil, int64(0), nil, nil, nil))
 	next, err := store.ListBinlogFilesPage(context.Background(), "1", page[1].FileName, page[1].Epoch, false, 2)
 	if err != nil {
 		t.Fatal(err)

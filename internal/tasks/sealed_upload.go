@@ -3,7 +3,9 @@ package tasks
 import (
 	"context"
 	"log"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -15,6 +17,28 @@ import (
 
 // uploadTLSFailures counts upload attempts whose error is a TLS transport failure.
 var uploadTLSFailures atomic.Uint64
+
+// inFlightSealedUploads tracks (taskID, fileName, epoch) segments currently
+// uploading so background upload retry does not double-upload an active segment.
+var inFlightSealedUploads sync.Map
+
+func sealedUploadKey(file BinlogFile) string {
+	return file.TaskID + "\x00" + strings.TrimSpace(file.FileName) + "\x00" + strconv.FormatInt(file.Epoch, 10)
+}
+
+func beginSealedUpload(file BinlogFile) func() {
+	key := sealedUploadKey(file)
+	if key == "\x00\x000" {
+		return func() {}
+	}
+	inFlightSealedUploads.Store(key, struct{}{})
+	return func() { inFlightSealedUploads.Delete(key) }
+}
+
+func isSealedUploadInFlight(file BinlogFile) bool {
+	_, ok := inFlightSealedUploads.Load(sealedUploadKey(file))
+	return ok
+}
 
 // UploadTLSFailures is how many upload attempts failed the TLS handshake.
 func UploadTLSFailures() uint64 { return uploadTLSFailures.Load() }
@@ -56,6 +80,8 @@ func ApplySealedUpload(ctx context.Context, uploader FileUploader, writer Binlog
 	if uploader == nil {
 		return file, nil
 	}
+	done := beginSealedUpload(file)
+	defer done()
 	err := uploader.UploadFile(ctx, file.TaskID, file.FilePath, file.ObjectKey)
 	if err != nil {
 		file.UploadState = "UPLOAD_FAILED"

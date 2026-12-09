@@ -3234,10 +3234,7 @@ func (r *MySQLRunner) markRetentionRemoved(ctx context.Context, taskID string, r
 
 func (r *MySQLRunner) noteRetentionRemoved(key string) {
 	r.retentionMu.Lock()
-	if r.retentionRemovedNoted == nil {
-		r.retentionRemovedNoted = map[string]struct{}{}
-	}
-	r.retentionRemovedNoted[key] = struct{}{}
+	putBoundedSet(&r.retentionRemovedNoted, key)
 	r.retentionMu.Unlock()
 }
 
@@ -3358,10 +3355,7 @@ func (r *MySQLRunner) announceRetentionSkip(ctx context.Context, taskID, name, u
 		return
 	}
 	r.retentionMu.Lock()
-	if r.retentionSkipNoted == nil {
-		r.retentionSkipNoted = map[string]struct{}{}
-	}
-	r.retentionSkipNoted[key] = struct{}{}
+	putBoundedSet(&r.retentionSkipNoted, key)
 	r.retentionMu.Unlock()
 }
 

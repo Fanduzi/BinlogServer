@@ -465,15 +465,25 @@ func (s *MySQLTaskStore) ApplyTransitions(ctx context.Context, taskID string, fe
 	}
 	var out healthstore.Applied
 	for attempt := 0; ; attempt++ {
-		if err = s.insertHealthRow(ctx, taskID); err != nil {
-			if isDeadlock(err) && attempt == 0 {
-				continue
+		if _, ensured := s.healthRowEnsured.Load(taskID); !ensured {
+			if err = s.insertHealthRow(ctx, taskID); err != nil {
+				if isDeadlock(err) && attempt == 0 {
+					continue
+				}
+				break
 			}
-			break
 		}
 		out, err = s.applyOnce(ctx, taskID, fence, ts, h, alias)
+		if errors.Is(err, sql.ErrNoRows) && attempt == 0 {
+			// The row was removed after this process cached its presence.
+			s.healthRowEnsured.Delete(taskID)
+			continue
+		}
 		if isDeadlock(err) && attempt == 0 {
 			continue
+		}
+		if err == nil {
+			s.healthRowEnsured.Store(taskID, struct{}{})
 		}
 		break
 	}

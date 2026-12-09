@@ -62,9 +62,9 @@ func TestUpsertBinlogFile_WritesSealFacts(t *testing.T) {
 	if err := store.UpsertBinlogFile(ctx, sealed); err != nil {
 		t.Fatalf("schema 7 catalog: %v", err)
 	}
-	mock.ExpectExec(regexp.QuoteMeta(upsertBinlogFileSQL)).WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectQuery(regexp.QuoteMeta(probeSealColumnsSQL)).
 		WillReturnError(&mysqlDriver.MySQLError{Number: 1054, Message: "Unknown column 'first_event_at'"})
+	mock.ExpectExec(regexp.QuoteMeta(upsertBinlogFileSQL)).WillReturnResult(sqlmock.NewResult(1, 1))
 	if err := store.UpsertBinlogFile(ctx, sealed); err != nil {
 		t.Fatal(err)
 	}
@@ -95,9 +95,9 @@ func TestSealFacts_ProbeResumesAfterColumnsReturn(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	mock.ExpectExec(regexp.QuoteMeta(upsertBinlogFileSQL)).WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT first_event_at FROM binlog_files LIMIT 0")).
 		WillReturnRows(sqlmock.NewRows([]string{"first_event_at"}))
+	mock.ExpectExec(regexp.QuoteMeta(upsertBinlogFileSQL)).WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectExec(regexp.QuoteMeta(upsertSealFactsSQL)).
 		WithArgs(first.UTC(), first.UTC(), "ab", "1", "mysql-bin.000003", int64(1)).
 		WillReturnResult(sqlmock.NewResult(0, 1))

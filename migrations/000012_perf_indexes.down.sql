@@ -1,0 +1,4 @@
+DROP INDEX idx_task_events_task_type_id ON task_events;
+DROP INDEX idx_binlog_files_task_state_epoch ON binlog_files;
+DROP INDEX idx_binlog_files_global_upload_state ON binlog_files;
+DROP INDEX idx_binlog_files_upload_state ON binlog_files;

@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"container/list"
 	"errors"
 	"fmt"
 	"os"
@@ -14,7 +15,8 @@ import (
 )
 
 type cachedObjectWindow struct {
-	log     binlog.SegmentGTIDLog
+	key     string
+	summary binlog.SegmentSummary
 	first   time.Time
 	last    time.Time
 	spanOK  bool
@@ -24,24 +26,43 @@ type cachedObjectWindow struct {
 const maxWindowObjectCacheEntries = 2048
 
 var (
-	windowObjectCacheMu sync.Mutex
-	windowObjectCache   = map[string]cachedObjectWindow{}
+	windowObjectCacheMu  sync.Mutex
+	windowObjectCache    = map[string]*list.Element{}
+	windowObjectCacheLRU = list.New()
 )
 
 func lookupWindowObject(key string) (cachedObjectWindow, bool) {
 	windowObjectCacheMu.Lock()
 	defer windowObjectCacheMu.Unlock()
-	v, ok := windowObjectCache[key]
-	return v, ok
+	el, ok := windowObjectCache[key]
+	if !ok {
+		return cachedObjectWindow{}, false
+	}
+	windowObjectCacheLRU.MoveToFront(el)
+	return *el.Value.(*cachedObjectWindow), true
 }
 
 func storeWindowObject(key string, v cachedObjectWindow) {
 	windowObjectCacheMu.Lock()
 	defer windowObjectCacheMu.Unlock()
-	if len(windowObjectCache) >= maxWindowObjectCacheEntries {
-		clear(windowObjectCache)
+	v.key = key
+	if el, ok := windowObjectCache[key]; ok {
+		*el.Value.(*cachedObjectWindow) = v
+		windowObjectCacheLRU.MoveToFront(el)
+		return
 	}
-	windowObjectCache[key] = v
+	for len(windowObjectCache) >= maxWindowObjectCacheEntries {
+		back := windowObjectCacheLRU.Back()
+		if back == nil {
+			break
+		}
+		evicted := back.Value.(*cachedObjectWindow)
+		delete(windowObjectCache, evicted.key)
+		windowObjectCacheLRU.Remove(back)
+	}
+	entry := v
+	el := windowObjectCacheLRU.PushFront(&entry)
+	windowObjectCache[key] = el
 }
 
 func (s *Scheduler) hasLocalSegment(taskID, name string) bool {
@@ -102,8 +123,14 @@ func (s *Scheduler) RecoveryWindow(taskID string) (RecoveryWindow, error) {
 	// A damaged task keeps only the segments before the damage, the same
 	// cutoff /replay uses, and reports the damage as a break.
 	chosen := SelectReplayFiles(files)
+	chosenOrder := make([]string, 0, len(chosen))
+	for _, f := range chosen {
+		if base := segmentInventoryBasename(f); base != "" {
+			chosenOrder = append(chosenOrder, base)
+		}
+	}
 	var damage *RecoveryBreak
-	if health := s.storageHealth(task, ""); health.Found() {
+	if health := s.storageHealthWithOrder(task, "", chosenOrder); health.Found() {
 		problem := health.Problem
 		kept := health.replayCut(files, chosen)
 		damage = damagedSegmentBreak(problem.Segment, chosen, kept)
@@ -120,7 +147,9 @@ func (s *Scheduler) RecoveryWindow(taskID string) (RecoveryWindow, error) {
 	}
 	s.mu.Lock()
 	objectStorage := s.fileUploader != nil
+	dataDir := s.dataDir
 	s.mu.Unlock()
+	localDir, hasLocalDir := taskBinlogDir(dataDir, taskID)
 
 	segs := make([]assurance.WindowSegment, 0, len(chosen))
 	for _, file := range chosen {
@@ -129,14 +158,44 @@ func (s *Scheduler) RecoveryWindow(taskID string) (RecoveryWindow, error) {
 			segs = append(segs, seg)
 			continue
 		}
+		var (
+			summary binlog.SegmentSummary
+			first   time.Time
+			last    time.Time
+			ok      bool
+			scanErr error
+		)
+		// Fast path for regular local files: Lstat + ReadWindowSummaryAtInfo
+		// hits the LRU stamp cache without open(2)/close(2) or O(N^2) inventory scan.
+		if hasLocalDir && validSegmentBasename(seg.Base) {
+			full := filepath.Join(localDir, seg.Base)
+			if info, lerr := binlog.Lstat(full); lerr == nil && info.Mode().IsRegular() {
+				summary, first, last, ok, scanErr = binlog.ReadWindowSummaryAtInfo(full, info, !seg.Open)
+				if errors.Is(scanErr, binlog.ErrCorruptEventSize) {
+					segs = append(segs, seg)
+					continue
+				}
+				if scanErr != nil {
+					return RecoveryWindow{}, scanErr
+				}
+				seg.Readable = true
+				seg.SpanOK = ok
+				seg.First, seg.Last = first, last
+				seg.Summary = summary
+				seg.HasSummary = true
+				segs = append(segs, seg)
+				continue
+			}
+		}
 		if !seg.Open && file.ObjectKey != "" && !s.hasLocalSegment(taskID, seg.Base) {
 			cacheKey := fmt.Sprintf("%s\x00%d\x00%s", file.ObjectKey, file.SizeBytes, file.SHA256)
-			if cached, ok := lookupWindowObject(cacheKey); ok {
+			if cached, hit := lookupWindowObject(cacheKey); hit {
 				if !cached.corrupt {
 					seg.Readable = true
 					seg.SpanOK = cached.spanOK
 					seg.First, seg.Last = cached.first, cached.last
-					seg.Log = cached.log
+					seg.Summary = cached.summary
+					seg.HasSummary = true
 				}
 				segs = append(segs, seg)
 				continue
@@ -150,23 +209,16 @@ func (s *Scheduler) RecoveryWindow(taskID string) (RecoveryWindow, error) {
 			}
 			return RecoveryWindow{}, openErr
 		}
-		var (
-			contents binlog.SegmentContents
-			first    time.Time
-			last     time.Time
-			ok       bool
-			scanErr  error
-			closeErr error
-		)
+		var closeErr error
 		if lf, isLocal := body.(*limitedFile); isLocal && lf != nil && lf.File != nil {
 			localPath := lf.File.Name()
 			closeErr = body.Close()
 			if closeErr != nil {
 				return RecoveryWindow{}, closeErr
 			}
-			contents, first, last, ok, scanErr = binlog.ReadWindowSegmentAt(localPath, !seg.Open)
+			summary, first, last, ok, scanErr = binlog.ReadWindowSummaryAt(localPath, !seg.Open)
 		} else {
-			contents, first, last, ok, scanErr = binlog.ReadSegmentContentsAndSpan(body, size, !seg.Open)
+			summary, first, last, ok, scanErr = binlog.ReadSegmentSummaryAndSpan(body, size, !seg.Open)
 			closeErr = body.Close()
 			if closeErr != nil && scanErr == nil {
 				return RecoveryWindow{}, closeErr
@@ -174,7 +226,7 @@ func (s *Scheduler) RecoveryWindow(taskID string) (RecoveryWindow, error) {
 			if !seg.Open && file.ObjectKey != "" && (scanErr == nil || errors.Is(scanErr, binlog.ErrCorruptEventSize)) {
 				cacheKey := fmt.Sprintf("%s\x00%d\x00%s", file.ObjectKey, file.SizeBytes, file.SHA256)
 				storeWindowObject(cacheKey, cachedObjectWindow{
-					log:     contents.Log,
+					summary: summary,
 					first:   first,
 					last:    last,
 					spanOK:  ok,
@@ -192,7 +244,8 @@ func (s *Scheduler) RecoveryWindow(taskID string) (RecoveryWindow, error) {
 		seg.Readable = true
 		seg.SpanOK = ok
 		seg.First, seg.Last = first, last
-		seg.Log = contents.Log
+		seg.Summary = summary
+		seg.HasSummary = true
 		segs = append(segs, seg)
 	}
 	derived, err := assurance.WindowOf(segs, task.Source.Flavor, objectStorage, StartGTIDText(task))

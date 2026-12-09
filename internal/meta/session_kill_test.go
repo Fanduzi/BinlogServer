@@ -129,13 +129,7 @@ func TestLeaseReadbackIncludesIdleTransactionTimeout(t *testing.T) {
 		}).AddRow("task-1", "worker-a", int64(7), now.Add(ttl), now))
 	mock.ExpectQuery(regexp.QuoteMeta(currentDBTimeSQL)).
 		WillReturnRows(sqlmock.NewRows([]string{"NOW(6)"}).AddRow(now))
-	mock.ExpectQuery("SELECT @@session.wait_timeout").
-		WillReturnRows(sqlmock.NewRows([]string{"t"}).AddRow(5))
-	mock.ExpectQuery("SELECT @@session.net_read_timeout").
-		WillReturnRows(sqlmock.NewRows([]string{"t"}).AddRow(5))
-	mock.ExpectQuery("SELECT @@session.net_write_timeout").
-		WillReturnRows(sqlmock.NewRows([]string{"t"}).AddRow(5))
-	mock.ExpectQuery("SELECT @@session.idle_transaction_timeout").
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT @@session.wait_timeout, @@session.net_read_timeout, @@session.net_write_timeout, @@session.idle_transaction_timeout")).
 		WillReturnError(errors.New("read failed"))
 	mock.ExpectCommit()
 	epoch, ok, err := store.Acquire(context.Background(), "task-1", "worker-a", ttl)

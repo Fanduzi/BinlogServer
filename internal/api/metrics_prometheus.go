@@ -321,6 +321,10 @@ func (c *apiMetricsCollector) collectReplicationBacklog(
 ) {
 	emitted := false
 	for _, task := range items {
+		switch task.State {
+		case tasks.StateStopped, tasks.StateStopping, tasks.StateFailed:
+			continue
+		}
 		progress, hasProgress := progressByTask[task.ID]
 		checkpoint, hasCheckpoint := checkpointByTask[task.ID]
 		if !hasProgress || !hasCheckpoint {

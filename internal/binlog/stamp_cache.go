@@ -1,6 +1,7 @@
 package binlog
 
 import (
+	"container/list"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,39 +31,73 @@ func (s FileStamp) Equal(o FileStamp) bool {
 	return s.Size == o.Size && s.MTime.Equal(o.MTime) && s.CTime == o.CTime
 }
 
-// stampCacheCap bounds each cache. A full cache is cleared rather than
-// tracked per entry: segments that retention removed would otherwise stay
-// forever, and refilling costs one read per live segment.
+// stampCacheCap bounds each cache via O(1) LRU eviction so exceeding the cap
+// evicts only the oldest segment instead of wiping every hot entry at once.
 const stampCacheCap = 1 << 14
 
 type stampEntry[T any] struct {
+	key   string
 	stamp FileStamp
 	v     T
 }
 
 type stampCache[T any] struct {
-	mu sync.Mutex
-	m  map[string]stampEntry[T]
+	mu  sync.Mutex
+	cap int
+	m   map[string]*list.Element
+	lru *list.List
+}
+
+func (c *stampCache[T]) limit() int {
+	if c.cap > 0 {
+		return c.cap
+	}
+	return stampCacheCap
 }
 
 func (c *stampCache[T]) get(key string, st FileStamp) (T, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	e, ok := c.m[key]
-	if !ok || !e.stamp.Equal(st) {
+	el, ok := c.m[key]
+	if !ok {
 		var zero T
 		return zero, false
 	}
+	e := el.Value.(*stampEntry[T])
+	if !e.stamp.Equal(st) {
+		var zero T
+		return zero, false
+	}
+	c.lru.MoveToFront(el)
 	return e.v, true
 }
 
 func (c *stampCache[T]) put(key string, st FileStamp, v T) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.m == nil || len(c.m) >= stampCacheCap {
-		c.m = map[string]stampEntry[T]{}
+	if c.m == nil {
+		c.m = make(map[string]*list.Element)
+		c.lru = list.New()
 	}
-	c.m[key] = stampEntry[T]{stamp: st, v: v}
+	if el, ok := c.m[key]; ok {
+		e := el.Value.(*stampEntry[T])
+		e.stamp = st
+		e.v = v
+		c.lru.MoveToFront(el)
+		return
+	}
+	capLimit := c.limit()
+	for len(c.m) >= capLimit {
+		back := c.lru.Back()
+		if back == nil {
+			break
+		}
+		evicted := back.Value.(*stampEntry[T])
+		delete(c.m, evicted.key)
+		c.lru.Remove(back)
+	}
+	el := c.lru.PushFront(&stampEntry[T]{key: key, stamp: st, v: v})
+	c.m[key] = el
 }
 
 func (c *stampCache[T]) len() int {
@@ -74,15 +109,19 @@ func (c *stampCache[T]) len() int {
 func (c *stampCache[T]) forget(key string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	delete(c.m, key)
+	if el, ok := c.m[key]; ok {
+		delete(c.m, key)
+		c.lru.Remove(el)
+	}
 }
 
 func (c *stampCache[T]) forgetPrefix(prefix string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for k := range c.m {
+	for k, el := range c.m {
 		if strings.HasPrefix(k, prefix) {
 			delete(c.m, k)
+			c.lru.Remove(el)
 		}
 	}
 }
@@ -96,7 +135,7 @@ func ForgetFile(path string) {
 	contentsCache.forget(path)
 	summaryCache.forget(path)
 	sealedCorruptCache.forget(path)
-	windowSegmentCache.forgetPrefix(path + "\x00")
+	windowSummaryCache.forgetPrefix(path + "\x00")
 	damageCache.forgetPrefix(path + "\x00")
 	sealSumsCache.forget(path)
 	sealSumsCache.forget(filepath.Join(filepath.Dir(path), SealSumsFileName))

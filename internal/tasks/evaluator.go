@@ -1215,15 +1215,27 @@ func (e *Evaluator) chainFactsInto(task Task, now time.Time, facts *health.Facts
 		out.Violations = append(out.Violations, v)
 	}
 	// #413: copy the mismatches under e.mu; setRehash writes this inner map
-	// under the lock, so it must never be read after Unlock.
+	// under the lock, so it must never be read after Unlock. Also prune entries
+	// for segments that retention has already removed so e.rehash stays bounded
+	// to live segments.
+	liveOrder := make(map[string]struct{}, len(order))
+	for _, name := range order {
+		liveOrder[name] = struct{}{}
+	}
 	e.mu.Lock()
 	var results map[string]rehashResult
-	for name, r := range e.rehash[task.ID] {
-		if !r.ok {
-			if results == nil {
-				results = map[string]rehashResult{}
+	if taskRehash := e.rehash[task.ID]; len(taskRehash) > 0 {
+		for name, r := range taskRehash {
+			if _, alive := liveOrder[name]; !alive {
+				delete(taskRehash, name)
+				continue
 			}
-			results[name] = r
+			if !r.ok {
+				if results == nil {
+					results = map[string]rehashResult{}
+				}
+				results[name] = r
+			}
 		}
 	}
 	e.mu.Unlock()

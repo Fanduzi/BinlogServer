@@ -235,3 +235,69 @@ func TestApplySealedUpload_FillKeepsStoredEventTimes(t *testing.T) {
 		t.Fatalf("event times not filled: %+v", empty)
 	}
 }
+
+type blockingTestUploader struct {
+	started chan struct{}
+	release chan struct{}
+	calls   int
+}
+
+func (u *blockingTestUploader) UploadFile(_ context.Context, _, _, _ string) error {
+	u.calls++
+	close(u.started)
+	<-u.release
+	return nil
+}
+
+func TestRetryFailedUploads_SkipsInFlightSealedUpload(t *testing.T) {
+	local := filepath.Join(t.TempDir(), "mysql-bin.000007")
+	if err := os.WriteFile(local, []byte{0xfe, 'b', 'i', 'n'}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	file := BinlogFile{
+		TaskID:      "1",
+		FileName:    "mysql-bin.000007",
+		FilePath:    local,
+		Epoch:       2,
+		State:       "SEALED",
+		UploadState: "UPLOAD_FAILED",
+		UploadError: "upload pending",
+		ObjectKey:   "prefix/k/uuid/mysql-bin.000007",
+	}
+	blocker := &blockingTestUploader{started: make(chan struct{}), release: make(chan struct{})}
+	done := make(chan error, 1)
+	go func() {
+		_, err := ApplySealedUpload(context.Background(), blocker, &sealedUploadWriter{}, file)
+		done <- err
+	}()
+	<-blocker.started
+
+	if !isSealedUploadInFlight(file) {
+		t.Fatal("expected segment to be marked in-flight while ApplySealedUpload is running")
+	}
+	store := newRetryTestFileStore()
+	store.files["1"] = []BinlogFile{file}
+	retryUp := &retryTestUploader{}
+	s := NewScheduler(WithFileStore(store), WithFileUploader(retryUp))
+	if _, err := s.CreateTask("retry-inflight", "retry-inflight-key"); err != nil {
+		t.Fatal(err)
+	}
+	stats, err := s.RetryFailedUploads("1", 10)
+	if err != nil {
+		t.Fatalf("RetryFailedUploads: %v", err)
+	}
+	if stats.Skipped != 1 || stats.Succeeded != 0 || stats.Failed != 0 {
+		t.Fatalf("in-flight upload was not skipped: stats=%+v", stats)
+	}
+	if retryUp.callCount() != 0 {
+		t.Fatalf("expected 0 duplicate upload calls, got %d", retryUp.callCount())
+	}
+
+	close(blocker.release)
+	if err := <-done; err != nil {
+		t.Fatalf("ApplySealedUpload: %v", err)
+	}
+	if isSealedUploadInFlight(file) {
+		t.Fatal("in-flight mark leaked after ApplySealedUpload completed")
+	}
+}

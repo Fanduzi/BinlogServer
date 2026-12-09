@@ -409,14 +409,24 @@ func (st *sessionState) readArmed(ctx context.Context, q rowQuery) {
 	if st.flavor == "mariadb" {
 		vars = append(vars, pair{"idle_transaction_timeout", st.expectSec})
 	}
-	for _, v := range vars {
-		var got int
-		if err := q.QueryRowContext(ctx, "SELECT @@session."+v.name).Scan(&got); err != nil {
-			st.noteReadbackFailed(fmt.Errorf("%s: %w", v.name, err))
-			return
-		}
-		if got != v.want {
-			st.noteExact(v.name, got, v.want)
+	cols := make([]string, len(vars))
+	vals := make([]int, len(vars))
+	dest := make([]any, len(vars))
+	for i, v := range vars {
+		cols[i] = "@@session." + v.name
+		dest[i] = &vals[i]
+	}
+	query := "SELECT " + strings.Join(cols, ", ")
+	if err := q.QueryRowContext(ctx, query).Scan(dest...); err != nil {
+		// Fall back to reporting the combined failure with the variable list
+		// so callers still see which session variables were checked without
+		// multiplying round trips inside the lease lock on the happy path.
+		st.noteReadbackFailed(fmt.Errorf("%s: %w", strings.Join(cols, ","), err))
+		return
+	}
+	for i, v := range vars {
+		if vals[i] != v.want {
+			st.noteExact(v.name, vals[i], v.want)
 			return
 		}
 	}

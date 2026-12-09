@@ -138,7 +138,7 @@ func TestApplyTransitionsRetriesDeadlockOnce(t *testing.T) {
 
 	mock.ExpectExec("INSERT IGNORE INTO task_health").WillReturnError(deadlock)
 	mock.ExpectExec("INSERT IGNORE INTO task_health").WillReturnError(deadlock)
-	_, err = store.ApplyTransitions(context.Background(), "t1", health.Fence{Mode: health.FenceStandalone, Node: "n", Instance: "i"}, nil, health.TaskHealth{TaskID: "t1"})
+	_, err = store.ApplyTransitions(context.Background(), "t2", health.Fence{Mode: health.FenceStandalone, Node: "n", Instance: "i"}, nil, health.TaskHealth{TaskID: "t2"})
 	if errors.Is(err, healthstore.ErrLockWait) || !isDeadlock(err) {
 		t.Fatalf("second 1213: %v", err)
 	}
@@ -175,11 +175,9 @@ func TestApplyTransitionsRetriesLeaseDeadlockOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	mock.ExpectExec("INSERT IGNORE INTO task_health").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectBegin()
 	mock.ExpectQuery(lease).WillReturnError(deadlock)
 	mock.ExpectRollback()
-	mock.ExpectExec("INSERT IGNORE INTO task_health").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectBegin()
 	mock.ExpectQuery(lease).WillReturnError(deadlock)
 	mock.ExpectRollback()

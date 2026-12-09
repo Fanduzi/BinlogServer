@@ -199,3 +199,50 @@ func TestMetricsBacklog_SentinelWhenGTIDUnavailable(t *testing.T) {
 		t.Fatalf("expected empty-task sentinel for backlog metric, got:\n%s", body)
 	}
 }
+
+type blockingBenchRunner struct{}
+
+func (blockingBenchRunner) Run(ctx context.Context, _ tasks.Task) error {
+	<-ctx.Done()
+	return nil
+}
+
+func TestMetricsBacklog_OmitsStoppedAndFailedTasks(t *testing.T) {
+	const uA = "edd5a29b-f089-11f1-b28e-aa5da959b20d"
+
+	checkpoints := &mutableCheckpointReader{}
+	scheduler := tasks.NewScheduler(
+		tasks.WithCheckpointReader(checkpoints),
+		tasks.WithRunner(blockingBenchRunner{}),
+	)
+	stoppedTask, err := scheduler.CreateTask("stopped-task", "stopped-key")
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	if err := scheduler.ConfigureSource(stoppedTask.ID, tasks.SourceConfig{
+		Host: "127.0.0.1", Port: 3306, User: "repl", Password: "secret", Flavor: "mysql",
+	}); err != nil {
+		t.Fatalf("ConfigureSource: %v", err)
+	}
+	if err := scheduler.StartTask(stoppedTask.ID); err != nil {
+		t.Fatalf("StartTask: %v", err)
+	}
+	if err := scheduler.StopTask(stoppedTask.ID); err != nil {
+		t.Fatalf("StopTask: %v", err)
+	}
+	scheduler.ReportSourceGTID(stoppedTask.ID, uA+":1-50000")
+	checkpoints.set(stoppedTask.ID, binlog.Checkpoint{
+		File:    "mysql-bin.000001",
+		Pos:     4096,
+		GTIDSet: uA + ":1-1000",
+	})
+
+	body := scrapeMetrics(t, NewServer(scheduler))
+	stale := `binlog_server_replication_backlog_transactions{task_id="` + stoppedTask.ID + `"}`
+	if strings.Contains(body, stale) {
+		t.Fatalf("stopped task emitted stale backlog metric (%s):\n%s", stale, body)
+	}
+	if !strings.Contains(body, `binlog_server_replication_backlog_transactions{task_id=""} 0`) {
+		t.Fatalf("expected empty sentinel when only stopped task exists, got:\n%s", body)
+	}
+}

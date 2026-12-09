@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -304,16 +305,12 @@ func TestStartupReadbackMismatch(t *testing.T) {
 	store := newMySQLTaskStoreFromDB(db, time.Second)
 	store.session = &sessionState{expectSec: 5, lockWaitSec: 4, flavor: "mariadb"}
 	expectSession := func(wait, netRead, netWrite, lock, idle int, failIdle bool) {
-		mock.ExpectQuery("SELECT @@session.wait_timeout").WillReturnRows(sqlmock.NewRows([]string{"t"}).AddRow(wait))
-		mock.ExpectQuery("SELECT @@session.net_read_timeout").WillReturnRows(sqlmock.NewRows([]string{"t"}).AddRow(netRead))
-		mock.ExpectQuery("SELECT @@session.net_write_timeout").WillReturnRows(sqlmock.NewRows([]string{"t"}).AddRow(netWrite))
-		mock.ExpectQuery("SELECT @@session.innodb_lock_wait_timeout").WillReturnRows(sqlmock.NewRows([]string{"t"}).AddRow(lock))
-		q := mock.ExpectQuery("SELECT @@session.idle_transaction_timeout")
+		q := mock.ExpectQuery(regexp.QuoteMeta("SELECT @@session.wait_timeout, @@session.net_read_timeout, @@session.net_write_timeout, @@session.innodb_lock_wait_timeout, @@session.idle_transaction_timeout"))
 		if failIdle {
 			q.WillReturnError(errors.New("stripped"))
 			return
 		}
-		q.WillReturnRows(sqlmock.NewRows([]string{"t"}).AddRow(idle))
+		q.WillReturnRows(sqlmock.NewRows([]string{"w", "r", "wr", "l", "i"}).AddRow(wait, netRead, netWrite, lock, idle))
 	}
 	expectSession(5, 5, 5, 4, 28800, false)
 	store.readArmedOnFreshConn(context.Background())

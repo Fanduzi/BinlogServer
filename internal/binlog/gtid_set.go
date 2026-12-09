@@ -21,11 +21,18 @@ type GTIDSet map[string][]GTIDRange
 // rejects is an error, and its canonical form decides keys and tags. An
 // empty or blank text is an empty set.
 func ParseGTIDSet(text string) (GTIDSet, error) {
-	out := GTIDSet{}
 	text = strings.TrimSpace(text)
 	if text == "" {
-		return out, nil
+		return GTIDSet{}, nil
 	}
+	// Fast path for canonical untagged/tagged MySQL GTID sets: avoids the
+	// go-mysql ParseGTIDSet + String() + Split round-trip on hot sweep paths.
+	// Any non-canonical or malformed input falls through to go-mysql so
+	// acceptance and error semantics stay identical.
+	if fast, ok := parseGTIDSetFast(text); ok {
+		return fast, nil
+	}
+	out := GTIDSet{}
 	set, err := gomysql.ParseGTIDSet(gomysql.MySQLFlavor, text)
 	if err != nil {
 		return nil, err
@@ -47,6 +54,134 @@ func ParseGTIDSet(text string) (GTIDSet, error) {
 		}
 	}
 	return out, nil
+}
+
+// parseGTIDSetFast parses standard MySQL GTID text directly into GTIDSet with
+// minimal allocations. It returns ok=false on any syntax it is not 100% sure
+// go-mysql would accept, letting ParseGTIDSet defer to go-mysql.
+func parseGTIDSetFast(text string) (GTIDSet, bool) {
+	out := make(GTIDSet, 2)
+	s := text
+	for len(s) > 0 {
+		// Trim leading whitespace/newlines.
+		for len(s) > 0 && (s[0] == ' ' || s[0] == '\t' || s[0] == '\n' || s[0] == '\r') {
+			s = s[1:]
+		}
+		if len(s) == 0 {
+			break
+		}
+		comma := strings.IndexByte(s, ',')
+		var item string
+		if comma >= 0 {
+			item = s[:comma]
+			s = s[comma+1:]
+		} else {
+			item = s
+			s = ""
+		}
+		item = strings.TrimSpace(item)
+		if item == "" {
+			return nil, false
+		}
+		colon := strings.IndexByte(item, ':')
+		if colon != 36 {
+			return nil, false
+		}
+		uuidPart := item[:36]
+		if !looksUUID(uuidPart) {
+			return nil, false
+		}
+		baseKey := uuidPart
+		for i := 0; i < len(uuidPart); i++ {
+			if uuidPart[i] >= 'A' && uuidPart[i] <= 'F' {
+				baseKey = strings.ToLower(uuidPart)
+				break
+			}
+		}
+		key := baseKey
+		rest := item[37:]
+		if rest == "" {
+			return nil, false
+		}
+		sawRangeForKey := false
+		for len(rest) > 0 {
+			next := strings.IndexByte(rest, ':')
+			var tok string
+			if next >= 0 {
+				tok = rest[:next]
+				rest = rest[next+1:]
+				if rest == "" {
+					return nil, false
+				}
+			} else {
+				tok = rest
+				rest = ""
+			}
+			if tok == "" {
+				return nil, false
+			}
+			if tok[0] >= '0' && tok[0] <= '9' {
+				lo, hi, ok := parseFastGTIDInterval(tok)
+				if !ok {
+					return nil, false
+				}
+				out.Add(key, lo, hi)
+				sawRangeForKey = true
+			} else {
+				// MySQL 8.4 tag: defer anything with non-alnum/underscore or >32 chars to go-mysql.
+				if len(tok) > 32 {
+					return nil, false
+				}
+				for i := 0; i < len(tok); i++ {
+					c := tok[i]
+					if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+						return nil, false
+					}
+				}
+				key = baseKey + ":" + strings.ToLower(tok)
+				sawRangeForKey = false
+			}
+		}
+		if !sawRangeForKey {
+			return nil, false
+		}
+	}
+	if len(out) == 0 {
+		return nil, false
+	}
+	return out, true
+}
+
+func parseFastGTIDInterval(tok string) (int64, int64, bool) {
+	dash := strings.IndexByte(tok, '-')
+	if dash == 0 || dash == len(tok)-1 {
+		return 0, 0, false
+	}
+	if dash < 0 {
+		v, ok := parsePositiveInt64(tok)
+		return v, v, ok
+	}
+	lo, ok1 := parsePositiveInt64(tok[:dash])
+	hi, ok2 := parsePositiveInt64(tok[dash+1:])
+	if !ok1 || !ok2 || hi < lo {
+		return 0, 0, false
+	}
+	return lo, hi, true
+}
+
+func parsePositiveInt64(s string) (int64, bool) {
+	if len(s) == 0 || len(s) > 18 {
+		return 0, false
+	}
+	var n int64
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		n = n*10 + int64(c-'0')
+	}
+	return n, n > 0
 }
 
 // ParseGTIDSetLenient reads a MySQL GTID set without go-mysql: uuids must

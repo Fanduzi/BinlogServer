@@ -2,6 +2,7 @@ package binlog
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -134,13 +135,59 @@ func scanSegmentSummaryBounded(r io.Reader, remaining int64, sealed bool) (Segme
 	return sum, err
 }
 
+// maxReusableEventBody caps the scratch buffer kept across events inside one
+// scanSegment pass so a single huge event does not pin tens of megabytes.
+const maxReusableEventBody = 1 << 20
+
+type sidCache struct {
+	sid   [goreplication.SidLength]byte
+	str   string
+	valid bool
+}
+
+func (c *sidCache) resolve(raw []byte) string {
+	if c.valid && bytes.Equal(raw, c.sid[:]) {
+		return c.str
+	}
+	formatted := formatSID(raw)
+	if formatted == "" {
+		return ""
+	}
+	lower := strings.ToLower(formatted)
+	copy(c.sid[:], raw)
+	c.str = lower
+	c.valid = true
+	return lower
+}
+
+func recordGTIDEvent(body []byte, offset uint64, hdr []byte, keepEvents bool, cache *sidCache, sum *SegmentSummary, out *SegmentGTIDLog) {
+	const need = 1 + goreplication.SidLength + 8
+	if len(body) < need {
+		return
+	}
+	seq := int64(binary.LittleEndian.Uint64(body[1+goreplication.SidLength : need]))
+	if seq <= 0 {
+		return
+	}
+	uuid := cache.resolve(body[1 : 1+goreplication.SidLength])
+	if uuid == "" {
+		return
+	}
+	sum.GTIDs.Add(uuid, seq, seq)
+	sum.EventCount++
+	if keepEvents {
+		when := time.Unix(int64(binary.LittleEndian.Uint32(hdr[0:4])), 0).UTC()
+		out.Events = append(out.Events, GTIDEventRef{UUID: uuid, Seq: seq, Offset: offset, When: when})
+	}
+}
+
 // scanSegment is the shared walk. keepEvents keeps the per-event refs in the
 // returned log; the summary is always built.
 func scanSegment(r io.Reader, remaining int64, sealed, keepEvents bool, inspect func(hdr, body []byte)) (SegmentGTIDLog, SegmentSummary, error) {
 	var out SegmentGTIDLog
 	sum := SegmentSummary{GTIDs: GTIDSet{}}
-	magic := make([]byte, 4)
-	if n, err := io.ReadFull(r, magic); err != nil {
+	var magic [4]byte
+	if n, err := io.ReadFull(r, magic[:]); err != nil {
 		if err == io.EOF || err == io.ErrUnexpectedEOF {
 			if sealed {
 				return SegmentGTIDLog{}, SegmentSummary{}, segmentCutShort("it holds %d bytes, fewer than the binlog magic", n)
@@ -149,17 +196,19 @@ func scanSegment(r io.Reader, remaining int64, sealed, keepEvents bool, inspect 
 		}
 		return out, sum, err
 	}
-	if string(magic) != string(durableMagic) {
+	if !bytes.Equal(magic[:], durableMagic) {
 		return out, sum, nil
 	}
 	if remaining >= 0 {
 		remaining -= 4 // magic already read
 	}
 	offset := uint64(4)
-	hdr := make([]byte, goreplication.EventHeaderSize)
+	var hdr [goreplication.EventHeaderSize]byte
+	var scratch []byte
+	var sids sidCache
 	hasCRC := false
 	for {
-		if _, err := io.ReadFull(r, hdr); err != nil {
+		if _, err := io.ReadFull(r, hdr[:]); err != nil {
 			if err == io.ErrUnexpectedEOF && sealed {
 				return SegmentGTIDLog{}, SegmentSummary{}, segmentCutShort("it ends inside an event header at offset %d", offset)
 			}
@@ -187,7 +236,14 @@ func scanSegment(r io.Reader, remaining int64, sealed, keepEvents bool, inspect 
 		}
 		var body []byte
 		if rest > 0 {
-			body = makeEventBody(rest)
+			if rest <= cap(scratch) {
+				body = scratch[:rest]
+			} else {
+				body = makeEventBody(rest)
+				if cap(body) <= maxReusableEventBody {
+					scratch = body
+				}
+			}
 			if _, err := io.ReadFull(r, body); err != nil {
 				if sealed {
 					return SegmentGTIDLog{}, SegmentSummary{}, ErrCorruptEventSize
@@ -199,7 +255,7 @@ func scanSegment(r io.Reader, remaining int64, sealed, keepEvents bool, inspect 
 			remaining -= int64(rest)
 		}
 		eventType := goreplication.EventType(hdr[4])
-		if sealed && (hasCRC || (eventType == goreplication.FORMAT_DESCRIPTION_EVENT && fdChecksum(body))) && !eventCRCOK(hdr, body) {
+		if sealed && (hasCRC || (eventType == goreplication.FORMAT_DESCRIPTION_EVENT && fdChecksum(body))) && !eventCRCOK(hdr[:], body) {
 			return SegmentGTIDLog{}, SegmentSummary{}, fmt.Errorf("%w: %w at offset %d", ErrCorruptEventSize, ErrEventChecksum, offset)
 		}
 		switch eventType {
@@ -217,15 +273,9 @@ func scanSegment(r io.Reader, remaining int64, sealed, keepEvents bool, inspect 
 			sum.HasPrevious = true
 			sum.Previous = text
 		case goreplication.GTID_EVENT:
-			if ref, ok := gtidEventRef(body, offset, hdr); ok {
-				sum.GTIDs.Add(strings.ToLower(ref.UUID), ref.Seq, ref.Seq)
-				sum.EventCount++
-				if keepEvents {
-					out.Events = append(out.Events, ref)
-				}
-			}
+			recordGTIDEvent(body, offset, hdr[:], keepEvents, &sids, &sum, &out)
 		case goreplication.GTID_TAGGED_LOG_EVENT:
-			if ref, ok := gtidTaggedEventRef(body, offset, hdr); ok {
+			if ref, ok := gtidTaggedEventRef(body, offset, hdr[:]); ok {
 				sum.GTIDs.Add(strings.ToLower(ref.UUID), ref.Seq, ref.Seq)
 				sum.EventCount++
 				if keepEvents {
@@ -234,7 +284,7 @@ func scanSegment(r io.Reader, remaining int64, sealed, keepEvents bool, inspect 
 			}
 		}
 		if inspect != nil {
-			inspect(hdr, body)
+			inspect(hdr[:], body)
 		}
 		offset += eventSize
 	}
@@ -329,14 +379,14 @@ func gtidEventRef(body []byte, offset uint64, hdr []byte) (GTIDEventRef, bool) {
 	return GTIDEventRef{UUID: uuid, Seq: seq, Offset: offset, When: when}, true
 }
 
-// ReadSegmentContentsAndSpan streams one segment in a single pass, returning
-// both its GTID log and copied event time span without buffering the whole
-// segment into memory.
-func ReadSegmentContentsAndSpan(r io.Reader, size int64, sealed bool) (SegmentContents, time.Time, time.Time, bool, error) {
+// ReadSegmentSummaryAndSpan streams one segment in a single pass, returning
+// its interval GTID summary and copied event time span without retaining
+// per-event GTIDEventRef slices in memory.
+func ReadSegmentSummaryAndSpan(r io.Reader, size int64, sealed bool) (SegmentSummary, time.Time, time.Time, bool, error) {
 	var first, last time.Time
 	spanOK := false
 	br := bufio.NewReaderSize(r, 64<<10)
-	log, _, err := scanSegment(br, size, sealed, true, func(hdr, _ []byte) {
+	_, sum, err := scanSegment(br, size, sealed, false, func(hdr, _ []byte) {
 		if !spanEventCounts(hdr[4]) {
 			return
 		}
@@ -354,58 +404,64 @@ func ReadSegmentContentsAndSpan(r io.Reader, size int64, sealed bool) (SegmentCo
 		spanOK = true
 	})
 	if err != nil {
-		return SegmentContents{}, time.Time{}, time.Time{}, false, err
+		return SegmentSummary{}, time.Time{}, time.Time{}, false, err
 	}
-	return SegmentContents{Log: log}, first, last, spanOK, nil
+	return sum, first, last, spanOK, nil
 }
 
-type windowSegmentEntry struct {
-	contents SegmentContents
-	first    time.Time
-	last     time.Time
-	spanOK   bool
-	corrupt  bool
+type windowSummaryEntry struct {
+	summary SegmentSummary
+	first   time.Time
+	last    time.Time
+	spanOK  bool
+	corrupt bool
 }
 
-var windowSegmentCache stampCache[windowSegmentEntry]
+var windowSummaryCache stampCache[windowSummaryEntry]
 
-// ReadWindowSegmentAt returns the GTID log and event time span for a local
-// segment file, stamp-cached by (size, mtime, ctime) so repeated /metrics or
-// /window reads avoid re-scanning unchanged segments.
-func ReadWindowSegmentAt(path string, sealed bool) (SegmentContents, time.Time, time.Time, bool, error) {
+// ReadWindowSummaryAt returns the interval GTID summary and event time span
+// for a local segment file, LRU stamp-cached by (size, mtime, ctime) so
+// repeated /metrics or /window reads stay O(segments) in CPU and memory.
+func ReadWindowSummaryAt(path string, sealed bool) (SegmentSummary, time.Time, time.Time, bool, error) {
 	info, err := Stat(path)
 	if err != nil {
-		return SegmentContents{}, time.Time{}, time.Time{}, false, err
+		return SegmentSummary{}, time.Time{}, time.Time{}, false, err
 	}
+	return ReadWindowSummaryAtInfo(path, info, sealed)
+}
+
+// ReadWindowSummaryAtInfo is ReadWindowSummaryAt when the caller already has
+// info from Stat/Lstat, avoiding a second Stat syscall on cache hits.
+func ReadWindowSummaryAtInfo(path string, info os.FileInfo, sealed bool) (SegmentSummary, time.Time, time.Time, bool, error) {
 	st := StampOf(info)
 	key := path + "\x00open"
 	if sealed {
 		key = path + "\x00sealed"
 	}
-	if e, ok := windowSegmentCache.get(key, st); ok {
+	if e, ok := windowSummaryCache.get(key, st); ok {
 		if e.corrupt {
-			return SegmentContents{}, time.Time{}, time.Time{}, false, ErrCorruptEventSize
+			return SegmentSummary{}, time.Time{}, time.Time{}, false, ErrCorruptEventSize
 		}
-		return e.contents, e.first, e.last, e.spanOK, nil
+		return e.summary, e.first, e.last, e.spanOK, nil
 	}
 	f, err := Open(path)
 	if err != nil {
-		return SegmentContents{}, time.Time{}, time.Time{}, false, err
+		return SegmentSummary{}, time.Time{}, time.Time{}, false, err
 	}
-	contents, first, last, spanOK, scanErr := ReadSegmentContentsAndSpan(f, info.Size(), sealed)
+	summary, first, last, spanOK, scanErr := ReadSegmentSummaryAndSpan(f, info.Size(), sealed)
 	closeErr := f.Close()
 	if errors.Is(scanErr, ErrCorruptEventSize) {
-		windowSegmentCache.put(key, st, windowSegmentEntry{corrupt: true})
-		return SegmentContents{}, time.Time{}, time.Time{}, false, scanErr
+		windowSummaryCache.put(key, st, windowSummaryEntry{corrupt: true})
+		return SegmentSummary{}, time.Time{}, time.Time{}, false, scanErr
 	}
 	if scanErr != nil {
-		return SegmentContents{}, time.Time{}, time.Time{}, false, scanErr
+		return SegmentSummary{}, time.Time{}, time.Time{}, false, scanErr
 	}
 	if closeErr != nil {
-		return SegmentContents{}, time.Time{}, time.Time{}, false, closeErr
+		return SegmentSummary{}, time.Time{}, time.Time{}, false, closeErr
 	}
-	windowSegmentCache.put(key, st, windowSegmentEntry{contents: contents, first: first, last: last, spanOK: spanOK})
-	return contents, first, last, spanOK, nil
+	windowSummaryCache.put(key, st, windowSummaryEntry{summary: summary, first: first, last: last, spanOK: spanOK})
+	return summary, first, last, spanOK, nil
 }
 
 // gtidTaggedEventRef decodes a MySQL 8.4 GTID_TAGGED_LOG_EVENT header/body.

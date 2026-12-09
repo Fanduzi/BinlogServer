@@ -46,11 +46,27 @@ type WindowSegment struct {
 	ChecksumMismatch   bool
 	UploadState        string
 	// Readable is false when the bytes are not on this process.
-	Readable bool
-	SpanOK   bool
-	First    time.Time
-	Last     time.Time
-	Log      binlog.SegmentGTIDLog
+	Readable   bool
+	SpanOK     bool
+	First      time.Time
+	Last       time.Time
+	Summary    binlog.SegmentSummary
+	HasSummary bool
+	Log        binlog.SegmentGTIDLog
+}
+
+func (s WindowSegment) summary() binlog.SegmentSummary {
+	if s.HasSummary {
+		return s.Summary
+	}
+	set := binlog.GTIDSet{}
+	set.AddEvents(s.Log.Events)
+	return binlog.SegmentSummary{
+		GTIDs:       set,
+		Previous:    s.Log.Previous,
+		HasPrevious: s.Log.HasPrevious,
+		EventCount:  len(s.Log.Events),
+	}
 }
 
 func (s WindowSegment) name() string {
@@ -86,7 +102,7 @@ func (p windowPart) sourceName() string {
 func WindowOf(segs []WindowSegment, flavor string, objectStorage bool, startGTID string) (Window, error) {
 	out := Window{Continuous: true, Breaks: []Break{}}
 	mysql := strings.EqualFold(strings.TrimSpace(flavor), "mysql")
-	var events []binlog.GTIDEventRef
+	allGTIDs := binlog.GTIDSet{}
 	parts := groupWindow(segs)
 	var stored binlog.GTIDSet
 	if mysql {
@@ -95,7 +111,7 @@ func WindowOf(segs []WindowSegment, flavor string, objectStorage bool, startGTID
 			return Window{}, err
 		}
 	}
-	var before []binlog.GTIDEventRef
+	before := binlog.GTIDSet{}
 	for i, part := range parts {
 		for _, s := range part.segs {
 			out.Breaks = append(out.Breaks, segmentBreaks(s, objectStorage)...)
@@ -106,9 +122,10 @@ func WindowOf(segs []WindowSegment, flavor string, objectStorage bool, startGTID
 			if !s.Readable {
 				continue
 			}
-			events = append(events, s.Log.Events...)
+			sum := s.summary()
 			if mysql {
-				if uuid, seq, hole := intraSegmentHole(s.Log.Events); hole {
+				allGTIDs.AddAll(sum.GTIDs)
+				if uuid, seq, hole := summaryIntraHole(sum.GTIDs); hole {
 					out.Breaks = append(out.Breaks, Break{Files: []string{s.name()}, Reason: fmt.Sprintf(breakIntraGTID, s.name(), uuid, seq)})
 				}
 			}
@@ -120,13 +137,14 @@ func WindowOf(segs []WindowSegment, flavor string, objectStorage bool, startGTID
 		if part.prefix == next.prefix && next.seq > part.seq+1 {
 			out.Breaks = append(out.Breaks, missingIndexBreak(part, next))
 		}
-		before = append(before, mergeLogs(part.segs).Events...)
+		partSum := mergeSummaries(part.segs)
+		before.AddAll(partSum.GTIDs)
 		if !mysql {
 			continue
 		}
-		nextLog := mergeLogs(next.segs)
-		if nextLog.HasPrevious {
-			if _, err := binlog.ParseGTIDSet(nextLog.Previous); err != nil {
+		nextSum := mergeSummaries(next.segs)
+		if nextSum.HasPrevious {
+			if _, err := binlog.ParseGTIDSet(nextSum.Previous); err != nil {
 				return Window{}, err
 			}
 		}
@@ -134,9 +152,9 @@ func WindowOf(segs []WindowSegment, flavor string, objectStorage bool, startGTID
 		if part.prefix != next.prefix {
 			// A server switch: the new server's header predates the last
 			// transactions replicated into the file, which the dump skipped.
-			hole = switchHole(stored, before, nextLog)
+			hole = summarySwitchHole(stored, before, nextSum)
 		} else {
-			hole = gtidHole(mergeLogs(part.segs), nextLog)
+			hole = summaryGTIDHole(partSum, nextSum)
 		}
 		if hole {
 			out.Breaks = append(out.Breaks, Break{
@@ -151,12 +169,8 @@ func WindowOf(segs []WindowSegment, flavor string, objectStorage bool, startGTID
 		}
 	}
 	out.Continuous = len(out.Breaks) == 0
-	if mysql && len(events) > 0 {
-		set := binlog.GTIDSet{}
-		set.AddEvents(events)
-		if !set.IsEmpty() {
-			out.GTIDSet = set.String()
-		}
+	if mysql && !allGTIDs.IsEmpty() {
+		out.GTIDSet = allGTIDs.String()
 	}
 	return out, nil
 }
@@ -262,17 +276,19 @@ func later(cur *time.Time, candidate time.Time) *time.Time {
 	return cur
 }
 
-func mergeLogs(segs []WindowSegment) binlog.SegmentGTIDLog {
-	var out binlog.SegmentGTIDLog
+func mergeSummaries(segs []WindowSegment) binlog.SegmentSummary {
+	out := binlog.SegmentSummary{GTIDs: binlog.GTIDSet{}}
 	for _, s := range segs {
 		if !s.Readable {
 			continue
 		}
-		if !out.HasPrevious && s.Log.HasPrevious {
+		sum := s.summary()
+		if !out.HasPrevious && sum.HasPrevious {
 			out.HasPrevious = true
-			out.Previous = s.Log.Previous
+			out.Previous = sum.Previous
 		}
-		out.Events = append(out.Events, s.Log.Events...)
+		out.GTIDs.AddAll(sum.GTIDs)
+		out.EventCount += sum.EventCount
 	}
 	return out
 }
@@ -282,8 +298,12 @@ func mergeLogs(segs []WindowSegment) binlog.SegmentGTIDLog {
 func windowStoredSet(segs []WindowSegment, startGTID string) (binlog.GTIDSet, error) {
 	start := ""
 	for _, s := range segs {
-		if s.Readable && s.Log.HasPrevious {
-			start = s.Log.Previous
+		if !s.Readable {
+			continue
+		}
+		sum := s.summary()
+		if sum.HasPrevious {
+			start = sum.Previous
 			break
 		}
 	}
@@ -296,7 +316,7 @@ func windowStoredSet(segs []WindowSegment, startGTID string) (binlog.GTIDSet, er
 	}
 	for _, s := range segs {
 		if s.Readable {
-			set.AddEvents(s.Log.Events)
+			set.AddAll(s.summary().GTIDs)
 		}
 	}
 	return set, nil
@@ -321,8 +341,7 @@ func interiorHoleBreak(segs []WindowSegment, startGTID string, breaks []Break) (
 		if !s.Readable {
 			continue
 		}
-		one := binlog.GTIDSet{}
-		one.AddEvents(s.Log.Events)
+		one := s.summary().GTIDs
 		sets = append(sets, named{name: s.name(), set: one})
 		stored.AddAll(one)
 	}

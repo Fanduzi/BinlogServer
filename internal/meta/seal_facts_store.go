@@ -22,23 +22,27 @@ WHERE task_id = ? AND source_file = ? AND epoch = ?;
 // when the column exists.
 const probeSealColumnsSQL = "SELECT first_event_at FROM binlog_files LIMIT 0"
 
-func (s *MySQLTaskStore) writeSealFacts(ctx context.Context, f tasks.BinlogFile) error {
+func (s *MySQLTaskStore) shouldWriteSealFacts(ctx context.Context, f tasks.BinlogFile) (bool, error) {
 	if state := strings.TrimSpace(f.State); state != "" && !strings.EqualFold(state, "SEALED") {
-		return nil
+		return false, nil
 	}
 	if f.FirstEventAt == nil && f.LastEventAt == nil && strings.TrimSpace(f.SHA256) == "" && !f.ResetSealFacts {
-		return nil
+		return false, nil
 	}
 	if s.sealFactsAbsent.Load() {
 		present, err := s.probeSealColumns(ctx)
 		if err != nil {
-			return err
+			return false, err
 		}
 		s.noteSealColumns(present, 0)
 		if !present {
-			return nil
+			return false, nil
 		}
 	}
+	return true, nil
+}
+
+func (s *MySQLTaskStore) execSealFactsUpdate(ctx context.Context, q fenceExecer, f tasks.BinlogFile) error {
 	var first, last, sum any
 	if f.FirstEventAt != nil {
 		first = f.FirstEventAt.UTC()
@@ -49,10 +53,7 @@ func (s *MySQLTaskStore) writeSealFacts(ctx context.Context, f tasks.BinlogFile)
 	if v := strings.TrimSpace(f.SHA256); v != "" {
 		sum = v
 	}
-	err := s.execUnderFence(ctx, f.TaskID, func(ctx context.Context, q fenceExecer) error {
-		_, err := q.ExecContext(ctx, upsertSealFactsSQL, first, last, sum, f.TaskID, f.FileName, f.Epoch)
-		return err
-	})
+	_, err := q.ExecContext(ctx, upsertSealFactsSQL, first, last, sum, f.TaskID, f.FileName, f.Epoch)
 	if isMySQLUnknownColumnError(err) {
 		s.noteSealColumns(false, 0)
 		return nil
