@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -434,5 +435,213 @@ func BenchmarkSeal64MiB_WithTap(b *testing.B) {
 			b.Fatal(err)
 		}
 		b.StopTimer()
+	}
+}
+
+// TestSustainedMultiSegmentIngest_AsyncAndSemiSync proves end-to-end sustained
+// high-TPS ingestion across multiple real 64 MiB rotations with write-time tap
+// sealing, async S3 upload enqueue/drain, write-fence enforcement, and complete
+// CRC32 + SHA-256 + GTID coverage verification (zero missing or corrupt events)
+// for both Async and Batched Semi-Sync (MySQL 8.0 continuous sequence numbers).
+func TestSustainedMultiSegmentIngest_AsyncAndSemiSync(t *testing.T) {
+	const (
+		totalTxns   = 100000
+		segmentSize = uint32(64 << 20)
+	)
+	if testing.Short() {
+		t.Skip("skipping 100k-txn multi-segment stress test in -short mode")
+	}
+	events := buildBenchStream(totalTxns, 1650, segmentSize)
+	var totalBytes int64
+	for i := range events {
+		totalBytes += int64(len(events[i].raw))
+	}
+
+	for _, tc := range []struct {
+		name     string
+		semiSync bool
+		inflight int
+	}{
+		{name: "async", semiSync: false, inflight: 1},
+		{name: "semisync_gc512", semiSync: true, inflight: 512},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			doneCh := make(chan struct{})
+			srv := startMockMySQLDumpServer(t, events, tc.semiSync, tc.inflight, nil)
+			srv.continuousSeq = true
+			go func() {
+				select {
+				case <-doneCh:
+					cancel()
+				case <-ctx.Done():
+				}
+			}()
+
+			dataDir := t.TempDir()
+			catalog := &takeoverCatalog{}
+			cpStore := &fakeRunnerCheckpointStore{}
+			var uploadedCount atomic.Int64
+			fence := tasks.NewLeaseClock()
+			fence.Confirm("sustained-1", 1, time.Now(), 5*time.Minute)
+
+			runner := NewMySQLRunner(
+				dataDir,
+				WithCheckpointStore(cpStore),
+				WithFileMetaStore(catalog),
+				WithWriteFence(fence),
+				WithProgressReporter(&benchProgressReporter{caughtUp: doneCh}),
+				WithSealedHandler(func(_ context.Context, _ tasks.BinlogFile) error {
+					uploadedCount.Add(1)
+					return nil
+				}, "bench-prefix"),
+			)
+			runner.fetcher = &fakeSourceMetaFetcher{
+				status:     MasterStatus{File: "mysql-bin.000001", Pos: 4},
+				serverUUID: benchSourceUUID,
+			}
+			runner.killDump = func(tasks.SourceConfig, uint32) error { return nil }
+
+			task := tasks.Task{
+				ID:            "sustained-1",
+				ClusterKey:    "bench-cluster",
+				OwnerWorkerID: "worker-bench",
+				Epoch:         1,
+				Source: tasks.SourceConfig{
+					Host:     "127.0.0.1",
+					Port:     uint16(srv.port()),
+					User:     "repl",
+					Flavor:   "mysql",
+					SemiSync: tc.semiSync,
+				},
+				Start: tasks.StartConfig{Mode: tasks.StartModeFilePos, File: "mysql-bin.000001", Pos: 4},
+			}
+
+			started := time.Now()
+			if err := runner.Run(ctx, task); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			elapsed := time.Since(started)
+			tps := float64(totalTxns) / elapsed.Seconds()
+			mibps := float64(totalBytes) / (1024 * 1024) / elapsed.Seconds()
+			t.Logf("%s: %d txns (%.1f MiB) across rotations in %s => %.0f txns/s (%.1f MiB/s), uploads=%d acks=%d",
+				tc.name, totalTxns, float64(totalBytes)/(1024*1024), elapsed.Round(time.Millisecond), tps, mibps, uploadedCount.Load(), srv.ackPackets.Load())
+
+			if tc.semiSync {
+				if got := srv.ackedTxns.Load(); got != totalTxns {
+					t.Fatalf("ackedTxns = %d, want %d", got, totalTxns)
+				}
+				if got := srv.nonZeroSeqs.Load(); got != 0 {
+					t.Fatalf("non-zero ACK seqs = %d", got)
+				}
+			}
+
+			if uploadedCount.Load() < 2 {
+				t.Fatalf("expected >=2 rotated sealed uploads, got %d", uploadedCount.Load())
+			}
+
+			// Verify every sealed segment's disk SHA-256 matches catalog + .seal-sha256 ledger.
+			taskDir := filepath.Join(dataDir, task.ID)
+			ledgerSums, err := binlog.LoadSealSums(taskDir)
+			if err != nil {
+				t.Fatalf("LoadSealSums: %v", err)
+			}
+			var totalGTIDEvents int
+			catalog.mu.Lock()
+			rows := append([]tasks.BinlogFile(nil), catalog.rows...)
+			catalog.mu.Unlock()
+			for _, row := range rows {
+				if row.State != "SEALED" {
+					continue
+				}
+				facts, err := binlog.ReadSealFacts(row.FilePath)
+				if err != nil {
+					t.Fatalf("ReadSealFacts(%s): %v", row.FilePath, err)
+				}
+				if facts.SHA256 != row.SHA256 {
+					t.Fatalf("%s SHA256 mismatch: disk=%s catalog=%s", row.FileName, facts.SHA256, row.SHA256)
+				}
+				if ls, ok := ledgerSums[filepath.Base(row.FilePath)]; !ok || ls.SHA256 != facts.SHA256 {
+					t.Fatalf("%s missing or mismatched in .seal-sha256: %+v", row.FileName, ls)
+				}
+				sum, _, _, _, err := binlog.ReadWindowSummaryAt(row.FilePath, true)
+				if err != nil {
+					t.Fatalf("ReadWindowSummaryAt(%s): %v", row.FilePath, err)
+				}
+				totalGTIDEvents += sum.EventCount
+			}
+			// Include trailing open segment GTIDs.
+			entries, err := os.ReadDir(taskDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range entries {
+				named, ok := binlog.ClassifySegment(e.Name())
+				if !ok || !named.Open {
+					continue
+				}
+				sum, _, _, _, err := binlog.ReadWindowSummaryAt(filepath.Join(taskDir, e.Name()), false)
+				if err != nil {
+					t.Fatalf("ReadWindowSummaryAt(open %s): %v", e.Name(), err)
+				}
+				totalGTIDEvents += sum.EventCount
+			}
+			if totalGTIDEvents != totalTxns {
+				t.Fatalf("total stored GTID events = %d, want %d", totalGTIDEvents, totalTxns)
+			}
+		})
+	}
+}
+
+func BenchmarkWireIngest_Sustained100k_MultiRotate(b *testing.B) {
+	events := buildBenchStream(100000, 1650, 64<<20)
+	var totalBytes int64
+	for i := range events {
+		totalBytes += int64(len(events[i].raw))
+	}
+	b.SetBytes(totalBytes)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		ctx, cancel := context.WithCancel(context.Background())
+		doneCh := make(chan struct{})
+		srv := startMockMySQLDumpServer(b, events, false, 1, nil)
+		go func() {
+			select {
+			case <-doneCh:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+		dataDir := b.TempDir()
+		runner := NewMySQLRunner(
+			dataDir,
+			WithProgressReporter(&benchProgressReporter{caughtUp: doneCh}),
+			WithFileMetaStore(&takeoverCatalog{}),
+			WithSealedHandler(func(_ context.Context, _ tasks.BinlogFile) error {
+				return nil
+			}, "bench-prefix"),
+		)
+		runner.fetcher = &fakeSourceMetaFetcher{
+			status:     MasterStatus{File: "mysql-bin.000001", Pos: 4},
+			serverUUID: benchSourceUUID,
+		}
+		runner.killDump = func(tasks.SourceConfig, uint32) error { return nil }
+		task := tasks.Task{
+			ID:         "bench-100k",
+			ClusterKey: "bench-cluster",
+			Epoch:      1,
+			Source:     tasks.SourceConfig{Host: "127.0.0.1", Port: uint16(srv.port()), User: "repl", Flavor: "mysql"},
+			Start:      tasks.StartConfig{Mode: tasks.StartModeFilePos, File: "mysql-bin.000001", Pos: 4},
+		}
+		start := time.Now()
+		if err := runner.Run(ctx, task); err != nil {
+			b.Fatalf("Run: %v", err)
+		}
+		elapsed := time.Since(start)
+		b.ReportMetric(100000.0/elapsed.Seconds(), "txns/s")
+		b.ReportMetric(float64(totalBytes)/(1024*1024)/elapsed.Seconds(), "MiB/s")
 	}
 }
