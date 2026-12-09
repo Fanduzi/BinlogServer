@@ -65,6 +65,18 @@ const (
 	dumpTCPSendBuf = 1 << 20
 )
 
+// tuneDumpTCP applies best-effort socket buffer and TCP_NODELAY hints for
+// high-throughput binlog streaming and low-latency semi-sync ACKs.
+func tuneDumpTCP(conn net.Conn) {
+	tcp, ok := conn.(*net.TCPConn)
+	if !ok {
+		return
+	}
+	_ = tcp.SetReadBuffer(dumpTCPRecvBuf)
+	_ = tcp.SetWriteBuffer(dumpTCPSendBuf)
+	_ = tcp.SetNoDelay(true)
+}
+
 // dumpDialer dials the source for a dump of taskID; every connection is a
 // new session with its own socket clock.
 func (r *MySQLRunner) dumpDialer(taskID string) func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -74,11 +86,7 @@ func (r *MySQLRunner) dumpDialer(taskID string) func(ctx context.Context, networ
 		if err != nil {
 			return nil, err
 		}
-		if tcp, ok := conn.(*net.TCPConn); ok {
-			_ = tcp.SetReadBuffer(dumpTCPRecvBuf)
-			_ = tcp.SetWriteBuffer(dumpTCPSendBuf)
-			_ = tcp.SetNoDelay(true)
-		}
+		tuneDumpTCP(conn)
 		sc := &socketClock{}
 		r.sockets.Store(taskID, sc)
 		return &livenessConn{Conn: conn, clock: r.livenessClock(taskID), socket: sc}, nil

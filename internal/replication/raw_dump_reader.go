@@ -105,8 +105,7 @@ func (s *rawDumpSyncer) StartSync(pos gomysql.Position) (binlogStreamer, error) 
 		return nil, err
 	}
 	if err := s.writeBinlogDumpCommand(conn, pos); err != nil {
-		_ = conn.Close()
-		return nil, err
+		return nil, errors.Join(err, conn.Close())
 	}
 	return s.finishStart(conn, pos, semiSync), nil
 }
@@ -123,8 +122,7 @@ func (s *rawDumpSyncer) StartSyncGTID(gset gomysql.GTIDSet) (binlogStreamer, err
 		errDump = s.writeBinlogDumpMysqlGTIDCommand(conn, gset)
 	}
 	if errDump != nil {
-		_ = conn.Close()
-		return nil, errDump
+		return nil, errors.Join(errDump, conn.Close())
 	}
 	return s.finishStart(conn, gomysql.Position{Pos: 4}, semiSync), nil
 }
@@ -169,11 +167,6 @@ func (s *rawDumpSyncer) prepare() (*sqlclient.Conn, bool, error) {
 		s.mu.Unlock()
 		return nil, false, errors.New("raw dump syncer already running")
 	}
-	if s.conn != nil {
-		_ = s.conn.Close()
-		s.conn = nil
-		s.rawConn = nil
-	}
 	s.mu.Unlock()
 
 	dialCtx := withSourceDialer(s.ctx, s.cfg.Dialer)
@@ -186,13 +179,11 @@ func (s *rawDumpSyncer) prepare() (*sqlclient.Conn, bool, error) {
 	// Match go-mysql's BinlogSyncer.registerSlave + enableSemiSync protocol
 	// handshake verbatim so MySQL 5.7/8.0/8.4 and MariaDB 10/11 behave identically.
 	if err := s.setupSession(conn); err != nil {
-		_ = conn.Close()
-		return nil, false, err
+		return nil, false, errors.Join(err, conn.Close())
 	}
 	semiSync, err := s.enableSemiSync(conn)
 	if err != nil {
-		_ = conn.Close()
-		return nil, false, err
+		return nil, false, errors.Join(err, conn.Close())
 	}
 	return conn, semiSync, nil
 }
@@ -373,7 +364,9 @@ type rawDumpStreamer struct {
 // pumpRaw directly on the streaming goroutine for zero-copy, zero-channel speed.
 func (s *rawDumpStreamer) GetEvent(ctx context.Context) (*replication.BinlogEvent, error) {
 	if dl, ok := ctx.Deadline(); ok {
-		_ = s.rawConn.SetReadDeadline(dl)
+		if err := s.rawConn.SetReadDeadline(dl); err != nil {
+			return nil, err
+		}
 	}
 	for {
 		ev, _, eof, err := s.readNextEvent()
@@ -423,8 +416,9 @@ func (s *rawDumpStreamer) readPacketInto() ([]byte, error) {
 			if pktLen < rawDumpMaxPacketLen && 4+pktLen <= s.br.Buffered() {
 				frame, err := s.br.Peek(4 + pktLen)
 				if err == nil {
-					_, _ = s.br.Discard(4 + pktLen)
-					return frame[4:], nil
+					if _, discardErr := s.br.Discard(4 + pktLen); discardErr == nil {
+						return frame[4:], nil
+					}
 				}
 			}
 		}
@@ -581,16 +575,16 @@ func (s *rawDumpStreamer) waitNextByte(wait, readTimeout time.Duration) error {
 		return nil
 	}
 	if wait > 0 {
-		_ = s.rawConn.SetReadDeadline(time.Now().Add(wait))
+		if err := s.rawConn.SetReadDeadline(time.Now().Add(wait)); err != nil {
+			return err
+		}
 	}
 	_, err := s.br.Peek(1)
 	if err != nil {
 		return err
 	}
 	if readTimeout > 0 {
-		_ = s.rawConn.SetReadDeadline(time.Now().Add(readTimeout))
-	} else {
-		_ = s.rawConn.SetReadDeadline(time.Time{})
+		return s.rawConn.SetReadDeadline(time.Now().Add(readTimeout))
 	}
-	return nil
+	return s.rawConn.SetReadDeadline(time.Time{})
 }

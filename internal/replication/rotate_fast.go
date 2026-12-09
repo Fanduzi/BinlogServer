@@ -30,15 +30,13 @@ func (r *MySQLRunner) openRotateSegmentIn(ctx context.Context, dir string, task 
 	}
 	info, err := f.Stat()
 	if err != nil {
-		_ = f.Close()
-		return nil, nil, "", false, r.missingOpenHandoff(ctx, task, path, err)
+		return nil, nil, "", false, r.missingOpenHandoff(ctx, task, path, errors.Join(err, f.Close()))
 	}
 	fresh := false
 	size := info.Size()
 	if size == 0 {
 		if _, err := f.Write(binlogMagic); err != nil {
-			_ = f.Close()
-			return nil, nil, "", false, err
+			return nil, nil, "", false, errors.Join(err, f.Close())
 		}
 		size = int64(len(binlogMagic))
 		fresh = true
@@ -59,8 +57,7 @@ func (r *MySQLRunner) openRotateSegmentIn(ctx context.Context, dir string, task 
 			CreatedAt:   createdAt,
 			UploadState: "LOCAL_ONLY",
 		}, carried)); err != nil {
-			_ = f.Close()
-			return nil, nil, "", false, tasks.NewMetadataStoreError("upsert binlog file", err)
+			return nil, nil, "", false, tasks.NewMetadataStoreError("upsert binlog file", errors.Join(err, f.Close()))
 		}
 	}
 	writer := binlog.NewWriter(f, binlog.Checkpoint{

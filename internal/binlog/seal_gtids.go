@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"os"
@@ -152,8 +153,8 @@ func appendSealGTIDSingle(path, name string, e sealedGTIDEntry) (bool, error) {
 	}
 	var magic [len(sealGTIDsMagic)]byte
 	_, rerr := io.ReadFull(rf, magic[:])
-	_ = rf.Close()
-	if rerr != nil || string(magic[:]) != sealGTIDsMagic {
+	cerr := rf.Close()
+	if rerr != nil || cerr != nil || string(magic[:]) != sealGTIDsMagic {
 		return false, nil
 	}
 	line, err := encodeSealGTIDLine(name, e)
@@ -165,12 +166,10 @@ func appendSealGTIDSingle(path, name string, e sealedGTIDEntry) (bool, error) {
 		return false, err
 	}
 	if _, err := wf.Write(line); err != nil {
-		_ = wf.Close()
-		return false, err
+		return false, errors.Join(err, wf.Close())
 	}
 	if err := syncData(wf); err != nil {
-		_ = wf.Close()
-		return false, err
+		return false, errors.Join(err, wf.Close())
 	}
 	return true, wf.Close()
 }

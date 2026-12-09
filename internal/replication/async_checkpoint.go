@@ -176,33 +176,26 @@ func publishCheckpointNow(r *MySQLRunner, ctx context.Context, job checkpointPub
 	if err := r.fenceWrite(job.task, "checkpoint"); err != nil {
 		return err
 	}
-	var (
-		hasFileRow bool
-		openRow    tasks.BinlogFile
-	)
-	if r.fileMetaStore != nil {
-		info, err := os.Stat(job.path)
-		if err != nil {
-			return r.missingOpenHandoff(ctx, job.task, job.path, err)
-		}
-		openRow = carryUpload(tasks.BinlogFile{
-			TaskID:      job.task.ID,
-			FileName:    job.diskName,
-			FilePath:    job.path,
-			Epoch:       catalogEpoch(job.path, job.task.Epoch),
-			State:       "OPEN",
-			SizeBytes:   info.Size(),
-			StartPos:    tasks.FilePos(job.startPos),
-			EndPos:      tasks.FilePos(job.checkpoint.Pos),
-			CreatedAt:   job.createdAt,
-			UploadState: "LOCAL_ONLY",
-		}, job.carried)
-		hasFileRow = true
-	}
 	// Combined single-TX fast path when checkpointStore and fileMetaStore are
 	// the same store instance (production meta.MySQLTaskStore).
-	if hasFileRow && r.checkpointStore != nil {
+	if r.fileMetaStore != nil && r.checkpointStore != nil {
 		if combined, ok := r.checkpointStore.(checkpointAndOpenFileWriter); ok && any(r.checkpointStore) == any(r.fileMetaStore) {
+			info, err := os.Stat(job.path)
+			if err != nil {
+				return r.missingOpenHandoff(ctx, job.task, job.path, err)
+			}
+			openRow := carryUpload(tasks.BinlogFile{
+				TaskID:      job.task.ID,
+				FileName:    job.diskName,
+				FilePath:    job.path,
+				Epoch:       catalogEpoch(job.path, job.task.Epoch),
+				State:       "OPEN",
+				SizeBytes:   info.Size(),
+				StartPos:    tasks.FilePos(job.startPos),
+				EndPos:      tasks.FilePos(job.checkpoint.Pos),
+				CreatedAt:   job.createdAt,
+				UploadState: "LOCAL_ONLY",
+			}, job.carried)
 			if err := combined.UpsertCheckpointAndOpenFile(ctx, job.task.ID, job.checkpoint, openRow); err != nil {
 				return checkpointWriteError(err)
 			}
@@ -214,7 +207,23 @@ func publishCheckpointNow(r *MySQLRunner, ctx context.Context, job checkpointPub
 			return checkpointWriteError(err)
 		}
 	}
-	if hasFileRow {
+	if r.fileMetaStore != nil {
+		info, err := os.Stat(job.path)
+		if err != nil {
+			return r.missingOpenHandoff(ctx, job.task, job.path, err)
+		}
+		openRow := carryUpload(tasks.BinlogFile{
+			TaskID:      job.task.ID,
+			FileName:    job.diskName,
+			FilePath:    job.path,
+			Epoch:       catalogEpoch(job.path, job.task.Epoch),
+			State:       "OPEN",
+			SizeBytes:   info.Size(),
+			StartPos:    tasks.FilePos(job.startPos),
+			EndPos:      tasks.FilePos(job.checkpoint.Pos),
+			CreatedAt:   job.createdAt,
+			UploadState: "LOCAL_ONLY",
+		}, job.carried)
 		if err := r.fileMetaStore.UpsertBinlogFile(ctx, openRow); err != nil {
 			return tasks.NewMetadataStoreError("upsert binlog file", err)
 		}

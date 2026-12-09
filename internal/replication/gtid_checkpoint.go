@@ -501,7 +501,9 @@ func (t *executedGTID) union(gtid string) {
 		return
 	}
 	if t.useBin {
-		_ = t.binSet.unionText(gtid)
+		if !t.binSet.unionText(gtid) {
+			return
+		}
 		return
 	}
 	if t.set == nil {
