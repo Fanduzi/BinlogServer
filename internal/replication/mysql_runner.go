@@ -1923,16 +1923,18 @@ func (r *MySQLRunner) promoteEpochZeroOpen(taskID, dir, fileName string, epoch i
 
 func plainOpenRow(files []tasks.BinlogFile, plain string) bool {
 	clean := filepath.Clean(plain)
+	wantBase := filepath.Base(clean)
 	for _, row := range files {
 		if !strings.EqualFold(strings.TrimSpace(row.State), "OPEN") {
 			continue
 		}
 		path := strings.TrimSpace(row.FilePath)
-		named, classOK := binlog.ClassifySegment(filepath.Base(path))
+		base := filepath.Base(path)
+		named, classOK := binlog.ClassifySegment(base)
 		if path == "" || !classOK || named.Open || named.Epoch >= 0 {
 			continue
 		}
-		if filepath.Clean(path) == clean {
+		if filepath.Clean(path) == clean || base == wantBase {
 			return true
 		}
 	}

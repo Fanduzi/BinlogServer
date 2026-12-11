@@ -87,10 +87,10 @@ func ResolveTakeover(dataDir string, task Task, checkpoint binlog.Checkpoint, ch
 	if _, _, ok := binlog.DurableResume(dataDir, task.ID); ok {
 		return TakeoverResume{}
 	}
-	if label := unreadableTail(files); label != "" {
+	if label := unreadableTail(dataDir, task.ID, files, checkpoint); label != "" {
 		return TakeoverResume{Missing: label}
 	}
-	if dir := readableSegmentDir(files); dir != "" {
+	if dir := readableSegmentDir(dataDir, task.ID, files); dir != "" {
 		if pathUnderDataDir(dir, dataDir) {
 			if file, pos, ok := binlog.DurableResumeDir(dir); ok {
 				return TakeoverResume{Apply: true, Dir: dir, Checkpoint: resumeCheckpoint(file, pos, checkpoint, checkpointOK)}
@@ -101,7 +101,7 @@ func ResolveTakeover(dataDir string, task Task, checkpoint binlog.Checkpoint, ch
 			return TakeoverResume{Missing: label}
 		}
 	}
-	if dir, file, pos, ok := readablePlainOpen(files); ok {
+	if dir, file, pos, ok := readablePlainOpen(dataDir, task.ID, files); ok {
 		if !pathUnderDataDir(dir, dataDir) {
 			return TakeoverResume{Missing: catalogPathInDir(files, dir)}
 		}
@@ -109,33 +109,39 @@ func ResolveTakeover(dataDir string, task Task, checkpoint binlog.Checkpoint, ch
 	}
 	if row, hasRow, covered := coveringUpload(files, checkpoint, checkpointOK); covered {
 		if hasRow {
-			if path := strings.TrimSpace(row.FilePath); regularSegmentFile(path) {
-				if pathUnderDataDir(path, dataDir) {
-					return TakeoverResume{Apply: true, Dir: filepath.Dir(path), Checkpoint: checkpoint}
-				}
-				// Readable but foreign: materialize the object into this data_dir.
+			if local, ok := resolveLocalSegmentPath(dataDir, task.ID, row); ok {
+				return TakeoverResume{Apply: true, Dir: filepath.Dir(local), Checkpoint: checkpoint}
 			}
 			copied := row
 			return TakeoverResume{Apply: true, Checkpoint: checkpoint, Covering: &copied}
 		}
 		out := TakeoverResume{Apply: true, Checkpoint: checkpoint}
-		if dir := readableSegmentDir(files); dir != "" && pathUnderDataDir(dir, dataDir) {
+		if dir := readableSegmentDir(dataDir, task.ID, files); dir != "" && pathUnderDataDir(dir, dataDir) {
 			out.Dir = dir
 		}
 		return out
 	}
 	if checkpointOK && checkpoint.File != "" && checkpoint.Pos > 4 {
+		if dir, ok := localSealedCoversCheckpoint(dataDir, task.ID, files, checkpoint); ok {
+			return TakeoverResume{Apply: true, Dir: dir, Checkpoint: checkpoint}
+		}
+		if dir := scanLocalPreambleDir(dataDir, task.ID, checkpoint.File, files); dir != "" {
+			return TakeoverResume{Apply: true, Dir: dir, Checkpoint: checkpoint}
+		}
 		if dir := readablePreambleDir(files, checkpoint.File); dir != "" {
 			if !pathUnderDataDir(dir, dataDir) {
 				return TakeoverResume{Missing: catalogPathInDir(files, dir)}
 			}
 			return TakeoverResume{Apply: true, Dir: dir, Checkpoint: checkpoint}
 		}
+		if localOwnerDirHasAnchor(dataDir, task.ID, files) {
+			return TakeoverResume{Apply: true, Checkpoint: checkpoint}
+		}
 		return TakeoverResume{Missing: checkpoint.File}
 	}
 	if checkpointOK && checkpoint.File != "" && checkpoint.Pos > 0 {
 		out := TakeoverResume{Apply: true, Checkpoint: checkpoint}
-		if dir := readableSegmentDir(files); dir != "" && pathUnderDataDir(dir, dataDir) {
+		if dir := readableSegmentDir(dataDir, task.ID, files); dir != "" && pathUnderDataDir(dir, dataDir) {
 			out.Dir = dir
 		}
 		return out
@@ -152,10 +158,16 @@ func resumeCheckpoint(file string, pos uint32, checkpoint binlog.Checkpoint, che
 	return out
 }
 
-func unreadableTail(files []BinlogFile) string {
+func unreadableTail(dataDir, taskID string, files []BinlogFile, checkpoint binlog.Checkpoint) string {
 	sealed := ""
 	for _, row := range files {
 		if catalogUploaded(row) {
+			continue
+		}
+		if _, ok := resolveLocalSegmentPath(dataDir, taskID, row); ok {
+			continue
+		}
+		if localOpenRowSatisfied(dataDir, taskID, row, checkpoint) {
 			continue
 		}
 		path := strings.TrimSpace(row.FilePath)
@@ -181,7 +193,7 @@ func unreadableTail(files []BinlogFile) string {
 
 // readablePlainOpen is an OPEN catalog row stored under the bare source name.
 // Epoch 0 writes that name. A sealed row with the same spelling is not open.
-func readablePlainOpen(files []BinlogFile) (dir, file string, pos uint32, ok bool) {
+func readablePlainOpen(dataDir, taskID string, files []BinlogFile) (dir, file string, pos uint32, ok bool) {
 	for _, row := range files {
 		if !strings.EqualFold(strings.TrimSpace(row.State), "OPEN") {
 			continue
@@ -192,10 +204,13 @@ func readablePlainOpen(files []BinlogFile) (dir, file string, pos uint32, ok boo
 		if path == "" || !classOK || named.Open || named.Epoch >= 0 {
 			continue
 		}
-		if !regularSegmentFile(path) {
+		resolved := path
+		if local, localOK := resolveLocalSegmentPath(dataDir, taskID, row); localOK {
+			resolved = local
+		} else if !regularSegmentFile(path) {
 			continue
 		}
-		endPos, _, _, found := binlog.DurableCursor(path)
+		endPos, _, _, found := binlog.DurableCursor(resolved)
 		if !found {
 			continue
 		}
@@ -203,7 +218,7 @@ func readablePlainOpen(files []BinlogFile) (dir, file string, pos uint32, ok boo
 		if name == "" {
 			name = base
 		}
-		return filepath.Dir(path), name, endPos, true
+		return filepath.Dir(resolved), name, endPos, true
 	}
 	return "", "", 0, false
 }
@@ -245,13 +260,15 @@ func segmentSource(row BinlogFile) string {
 	return strings.TrimSpace(row.FileName)
 }
 
-func readableSegmentDir(files []BinlogFile) string {
+func readableSegmentDir(dataDir, taskID string, files []BinlogFile) string {
 	bestEpoch := int64(-1)
 	best := ""
 	fallback := ""
 	for _, row := range files {
 		path := strings.TrimSpace(row.FilePath)
-		if !regularSegmentFile(path) {
+		if local, ok := resolveLocalSegmentPath(dataDir, taskID, row); ok {
+			path = local
+		} else if !regularSegmentFile(path) {
 			continue
 		}
 		dir := filepath.Dir(path)

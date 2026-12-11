@@ -81,6 +81,8 @@ func (r *MySQLRunner) resolveRunStart(ctx context.Context, task tasks.Task) (*ru
 		if err := r.enrollSealedUploads(ctx, task, enrollUUID); err != nil {
 			return nil, err
 		}
+	} else if err := r.reconcileLocalSealedRows(ctx, task); err != nil {
+		return nil, err
 	}
 	// A crash between sealLocalFile and UpsertCheckpoint can leave the stored
 	// checkpoint on the sealed rotate even in LOCAL_ONLY mode (no uploader).
