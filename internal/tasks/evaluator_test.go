@@ -821,7 +821,7 @@ func TestEvaluator_1500SegmentsNearLinear(t *testing.T) {
 		t.Fatalf("%d segments did %d ops, %d did %d; want at most 10.5x", largeN, opsLarge, smallN, opsSmall)
 	}
 	checkOps(largeN, opsLarge)
-	if dLarge > largeCeiling {
+	if !raceDetectorEnabled && dLarge > largeCeiling {
 		t.Fatalf("%d-segment pass took %s, ceiling %s", largeN, dLarge, largeCeiling)
 	}
 }

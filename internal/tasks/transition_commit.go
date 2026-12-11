@@ -77,15 +77,19 @@ func (s *Scheduler) commitTransitionLocked(next Task, to State, rec transitionRe
 		}
 		return fmt.Errorf("%s %w; the %s is not applied and the task state is unchanged: %w", rec.Action, ErrTransitionNotRecorded, rec.Action, err)
 	}
-	if mem, ok := s.tasks[id]; !ok || mem.SpecRevision <= next.SpecRevision {
+	mem, ok := s.tasks[id]
+	alreadyConvergedStop := to == StateStopping && ok && mem.SpecRevision == next.SpecRevision && (mem.State == StateStopped || mem.State == StateFailed)
+	if !ok || (mem.SpecRevision <= next.SpecRevision && !alreadyConvergedStop) {
 		s.tasks[id] = s.overlayPendingDumpLocked(next)
 	}
 	s.appendEventLocked(id, rec.Type, rec.Message, rec.Detail)
 	// A loop transition that wrote during our unlocked write may have
 	// published its older snapshot last. The operator row wins: the next
 	// sink tick republishes memory (republishUnpublished).
-	if latest := s.persisted[id]; !latest.task.UpdatedAt.Equal(next.UpdatedAt) {
-		s.unpublished[id] = struct{}{}
+	if !alreadyConvergedStop {
+		if latest := s.persisted[id]; !latest.task.UpdatedAt.Equal(next.UpdatedAt) {
+			s.unpublished[id] = struct{}{}
+		}
 	}
 	s.flushPendingEventsLocked()
 	return nil

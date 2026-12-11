@@ -31,7 +31,7 @@ assert_core_metrics_exist() {
   )
   local name
   for name in "${names[@]}"; do
-    if ! printf '%s\n' "$body" | grep -q "$name"; then
+    if ! grep -Fq "$name" <<<"$body"; then
       echo "missing core metric: $name" >&2
       exit 1
     fi
@@ -43,7 +43,7 @@ metric_value_with_labels() {
   local metric="$2"
   local labels="$3"
   local value
-  value="$(printf '%s\n' "$body" | awk -v m="$metric" -v l="$labels" '
+  value="$(awk -v m="$metric" -v l="$labels" '
     {
       key=$1
       if (l == "" && key == m) {
@@ -62,7 +62,7 @@ metric_value_with_labels() {
         print ""
       }
     }
-  ')"
+  ' <<<"$body")"
   printf '%s' "$value"
 }
 

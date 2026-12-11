@@ -1213,6 +1213,7 @@ func (s *Scheduler) runTask(ctx context.Context, id string, task Task, done chan
 				}
 			}
 		}
+		s.releaseRunLeaseBeforeDoneLocked(id, releaseOwner, releaseEpoch)
 		if currentDone, ok := s.runs[id]; ok && currentDone == done {
 			delete(s.runs, id)
 			delete(s.runSpec, id)
@@ -1220,7 +1221,6 @@ func (s *Scheduler) runTask(ctx context.Context, id string, task Task, done chan
 		// done 在放下锁之前关闭。下一次 StartSync 要等这个 Close 完成。
 		close(done)
 		s.mu.Unlock()
-		s.releaseTaskLease(id, releaseOwner, releaseEpoch)
 		if reopen {
 			_, _ = s.convergeTask(id)
 		}

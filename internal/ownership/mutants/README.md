@@ -12,7 +12,7 @@
 
 - `go run ./internal/ownership/mutants/kill.go`
 
-退出码 0 表示每个变异都被测试打死。退出码 1 表示有变异活下来。没有「等价、可以放过」这一档。
+退出码 0 表示每个变异都被测试打死且 `errored == 0`。退出码 1 表示有变异活下来或环境错误（仅被改源文件的真实编译错误计为 `killed build`，磁盘满/超时等记为 `error`）。没有「等价、可以放过」这一档。
 
 ## Dependencies
 

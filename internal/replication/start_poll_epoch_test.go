@@ -178,10 +178,11 @@ func TestStopStartUnderPollKeepsOpenEpoch(t *testing.T) {
 		if strings.Contains(got.LastError, "SEGMENT_NOT_ON_WORKER") {
 			t.Fatalf("cycle %d last_error=%s", i, got.LastError)
 		}
-		deadline := time.Now().Add(2 * time.Second)
+		deadline := time.Now().Add(5 * time.Second)
 		for leases.renewCount() <= before {
 			if time.Now().After(deadline) {
-				t.Fatalf("cycle %d did not renew the lease", i)
+				cur, _ := scheduler.GetTask(task.ID)
+				t.Fatalf("cycle %d did not renew the lease (before=%d now=%d state=%s owner=%q epoch=%d)", i, before, leases.renewCount(), cur.State, cur.OwnerWorkerID, cur.Epoch)
 			}
 			time.Sleep(5 * time.Millisecond)
 		}

@@ -274,3 +274,16 @@ func (s *Scheduler) confirmHeldLeaseLocked(id, owner string, epoch int64) {
 		s.leaseClock.Confirm(id, epoch, sentAt, s.leaseTTL)
 	}
 }
+
+// releaseRunLeaseBeforeDoneLocked releases an exiting run's lease while s.runs
+// still marks the run active (and before done is closed), unlocking s.mu across
+// the lease RPC so a back-to-back StartTask cannot acquire the same unexpired
+// epoch and have this exiting run release it afterwards.
+func (s *Scheduler) releaseRunLeaseBeforeDoneLocked(id, owner string, epoch int64) {
+	if s.leaseManager == nil || owner == "" || epoch <= 0 {
+		return
+	}
+	s.mu.Unlock()
+	s.releaseTaskLease(id, owner, epoch)
+	s.mu.Lock()
+}

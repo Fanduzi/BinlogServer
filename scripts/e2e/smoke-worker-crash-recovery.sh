@@ -156,6 +156,11 @@ task_epoch() {
   curl -fsS "$API/api/tasks/$task_id" | jq -r '.epoch // 0'
 }
 
+task_desired_run() {
+  local task_id="$1"
+  curl -fsS "$API/api/tasks/$task_id" | jq -r '.desired_run // empty'
+}
+
 wait_task_state() {
   local task_id="$1"
   local expected="$2"
@@ -188,27 +193,27 @@ wait_task_epoch_gt() {
 wait_takeover_running() {
   local task_id="$1"
   local old_epoch="$2"
-  local re_dispatch=0
 
   for _ in {1..240}; do
-    local state current_epoch
-    state="$(task_state "$task_id")"
-    current_epoch="$(task_epoch "$task_id")"
+    local task_json state desired current_epoch
+    task_json="$(curl -fsS "$API/api/tasks/$task_id")"
+    state="$(jq -r '.state // empty' <<<"$task_json")"
+    desired="$(jq -r '.desired_run // empty' <<<"$task_json")"
+    current_epoch="$(jq -r '.epoch // 0' <<<"$task_json")"
+
+    # C3: takeover must never regress to STOPPED, FAILED, or desired_run=STOP.
+    if [[ "$state" == "STOPPED" || "$state" == "FAILED" || "$desired" == "STOP" ]]; then
+      echo "task regressed during takeover: task_id=$task_id state=$state desired_run=$desired epoch=$current_epoch old_epoch=$old_epoch" >&2
+      return 1
+    fi
 
     if [[ "$state" == "RUNNING" && "$current_epoch" =~ ^[0-9]+$ && "$old_epoch" =~ ^[0-9]+$ && "$current_epoch" -gt "$old_epoch" ]]; then
       return 0
     fi
-
-    # worker2 首次恢复若因 lease 未过期导致 STOPPED，则通过 control-plane 重新 dispatch。
-    if [[ "$state" == "STOPPED" && "$re_dispatch" -eq 0 ]]; then
-      echo "[worker-crash] task is STOPPED during takeover; dispatch start once via control-plane"
-      start_task "$task_id"
-      re_dispatch=1
-    fi
     sleep 1
   done
 
-  echo "task did not recover to RUNNING with newer epoch in time: task_id=$task_id state=$(task_state "$task_id") epoch=$(task_epoch "$task_id") old_epoch=$old_epoch" >&2
+  echo "task did not recover to RUNNING with newer epoch in time: task_id=$task_id state=$(task_state "$task_id") desired_run=$(task_desired_run "$task_id") epoch=$(task_epoch "$task_id") old_epoch=$old_epoch" >&2
   return 1
 }
 

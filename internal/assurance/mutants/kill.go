@@ -812,7 +812,7 @@ func main() {
 
 	fmt.Println("| id | mutant | result | killed by |")
 	fmt.Println("|---|---|---|---|")
-	killed, survived, equiv := 0, 0, 0
+	killed, survived, equiv, errored := 0, 0, 0, 0
 	for _, r := range out {
 		fmt.Printf("| %s | %s | %s | %s |\n", r.id, r.desc, r.status, r.test)
 		switch r.status {
@@ -820,17 +820,19 @@ func main() {
 			killed++
 		case "equivalent":
 			equiv++
+		case "error":
+			errored++
 		default:
 			survived++
 		}
 	}
-	fmt.Printf("\nkilled %d, survived %d, equivalent %d, total %d\n", killed, survived, equiv, len(out))
+	fmt.Printf("\nkilled %d, survived %d, errored %d, equivalent %d, total %d\n", killed, survived, errored, equiv, len(out))
 	for _, m := range todo {
 		if m.equiv != "" {
 			fmt.Printf("equivalent %s: %s\n", m.id, m.equiv)
 		}
 	}
-	if survived > 0 {
+	if survived > 0 || errored > 0 {
 		os.Exit(1)
 	}
 }
@@ -862,10 +864,7 @@ func runOne(root, body string, m mutant) (status, test string) {
 	if err == nil {
 		return "survived", ""
 	}
-	if name := failedTests(string(raw)); name != "" {
-		return "killed", name
-	}
-	return "killed", "build"
+	return classifyMutantFailure(string(raw), m.file)
 }
 
 func failedTests(log string) string {

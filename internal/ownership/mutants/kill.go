@@ -63,18 +63,20 @@ func main() {
 
 	fmt.Println()
 	fmt.Println("id\tresult\tkilled_by")
-	killed, survived := 0, 0
+	killed, survived, errored := 0, 0, 0
 	for _, r := range out {
 		fmt.Printf("%s\t%s\t%s\n", r.id, r.status, r.test)
 		switch r.status {
 		case "killed":
 			killed++
+		case "error":
+			errored++
 		default:
 			survived++
 		}
 	}
-	fmt.Printf("killed %d, total %d\n", killed, len(out))
-	if survived > 0 {
+	fmt.Printf("killed %d, survived %d, errored %d, total %d\n", killed, survived, errored, len(out))
+	if survived > 0 || errored > 0 {
 		os.Exit(1)
 	}
 }
@@ -104,11 +106,56 @@ func runOne(pkg string, src map[string]string, m mutant) (status, test string) {
 	if err == nil {
 		return "survived", ""
 	}
-	name := failedTest(log)
-	if name == "" {
-		name = "build"
+	if name := failedTest(log); name != "" {
+		return "killed", name
 	}
-	return "killed", name
+	if isMutantCompileError(log, m.file) {
+		return "killed", "build"
+	}
+	return "error", summarizeMutantError(log)
+}
+
+func isMutantCompileError(log, mutatedFile string) bool {
+	if !strings.Contains(log, "[build failed]") {
+		return false
+	}
+	base := filepath.Base(mutatedFile)
+	if base == "" {
+		return false
+	}
+	needle := base + ":"
+	for _, line := range strings.Split(log, "\n") {
+		idx := strings.Index(line, needle)
+		if idx < 0 {
+			continue
+		}
+		if idx > 0 && line[idx-1] != '/' && line[idx-1] != '\\' && line[idx-1] != ' ' && line[idx-1] != '\t' {
+			continue
+		}
+		rest := line[idx+len(needle):]
+		digits := 0
+		for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
+			digits++
+		}
+		if digits > 0 && digits < len(rest) && rest[digits] == ':' {
+			return true
+		}
+	}
+	return false
+}
+
+func summarizeMutantError(log string) string {
+	for _, line := range strings.Split(log, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "?") || strings.HasPrefix(line, "ok\t") {
+			continue
+		}
+		if len(line) > 120 {
+			return line[:120]
+		}
+		return line
+	}
+	return "non-zero exit without test or compile failure"
 }
 
 func failedTest(log string) string {
