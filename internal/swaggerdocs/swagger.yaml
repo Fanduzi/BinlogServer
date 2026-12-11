@@ -756,7 +756,7 @@ info:
   contact: {}
   description: Centralized MySQL binlog backup service API.
   title: Binlog Server API
-  version: 0.1.0
+  version: devel
 paths:
   /api/alerts/waive:
     post:

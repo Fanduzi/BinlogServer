@@ -7,7 +7,7 @@
     "function_statements": 100
   },
   "generated_files": {
-    "internal/swaggerdocs/docs.go": "go run github.com/swaggo/swag/cmd/swag@v1.16.6 init -g cmd/binlog-server/main.go -o internal/swaggerdocs --parseInternal"
+    "internal/swaggerdocs/swagger.json": "go run github.com/swaggo/swag/cmd/swag@v1.16.6 init -g cmd/binlog-server/main.go -o internal/swaggerdocs --parseInternal --outputTypes json,yaml"
   },
   "files": {
     "internal/api/handlers_tasks.go": 1627,

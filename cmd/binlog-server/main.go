@@ -7,7 +7,7 @@ import (
 )
 
 // @title Binlog Server API
-// @version 0.1.0
+// @version devel
 // @description Centralized MySQL binlog backup service API.
 // @BasePath /
 func main() {

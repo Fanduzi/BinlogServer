@@ -164,11 +164,10 @@ GET /api/tasks/1/replication
 当你新增/修改了 Swagger 注解后，重新生成文档：
 
 ```bash
-go run github.com/swaggo/swag/cmd/swag@v1.16.6 init -g cmd/binlog-server/main.go -o internal/swaggerdocs --parseInternal
+go run github.com/swaggo/swag/cmd/swag@v1.16.6 init -g cmd/binlog-server/main.go -o internal/swaggerdocs --parseInternal --outputTypes json,yaml
 ```
 
 建议在 PR 中一并提交这些文件：
 
-1. `internal/swaggerdocs/docs.go`
-2. `internal/swaggerdocs/swagger.json`
-3. `internal/swaggerdocs/swagger.yaml`
+1. `internal/swaggerdocs/swagger.json`
+2. `internal/swaggerdocs/swagger.yaml`

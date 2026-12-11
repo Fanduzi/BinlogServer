@@ -43,7 +43,8 @@ http://127.0.0.1:8080/swagger/index.html
 go run github.com/swaggo/swag/cmd/swag@v1.16.6 init \
   -g cmd/binlog-server/main.go \
   -o internal/swaggerdocs \
-  --parseInternal
+  --parseInternal \
+  --outputTypes json,yaml
 ```
 
 ## 3. 任务管理 API

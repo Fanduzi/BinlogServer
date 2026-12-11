@@ -30,9 +30,10 @@ type AuthConfig struct {
 }
 
 type serverOptions struct {
-	auth       AuthConfig
-	tracing    TracingConfig
-	rateLimit  RateLimiterConfig
+	auth      AuthConfig
+	tracing   TracingConfig
+	rateLimit RateLimiterConfig
+	version   string
 }
 
 // TracingConfig 控制 API HTTP 入站 tracing 行为。
@@ -63,6 +64,13 @@ func WithTracing(cfg TracingConfig) ServerOption {
 func WithRateLimit(cfg RateLimiterConfig) ServerOption {
 	return func(opts *serverOptions) {
 		opts.rateLimit = cfg
+	}
+}
+
+// WithVersion 注入当前二进制版本号，供 Swagger API 文档展示。
+func WithVersion(version string) ServerOption {
+	return func(opts *serverOptions) {
+		opts.version = strings.TrimSpace(version)
 	}
 }
 
