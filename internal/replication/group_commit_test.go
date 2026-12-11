@@ -165,8 +165,8 @@ func TestGroupCommit_IdleSourceFlushesWithinMaxDelay(t *testing.T) {
 	}
 	if sf.syncs.Load() < 2 || sf.bytes.Load() < wantBytes {
 		cancel()
-		<-done
-		t.Fatalf("idle staged commit was not flushed within 300ms (syncs=%d, bytes=%d, wantBytes=%d, pos=%d)", sf.syncs.Load(), sf.bytes.Load(), wantBytes, p3)
+		runErr := <-done
+		t.Fatalf("idle staged commit was not flushed within 300ms (syncs=%d, bytes=%d, wantBytes=%d, pos=%d, runErr=%v)", sf.syncs.Load(), sf.bytes.Load(), wantBytes, p3, runErr)
 	}
 	cancel()
 	if err := <-done; err != nil {

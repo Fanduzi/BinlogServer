@@ -234,7 +234,7 @@ if [[ -n "${E2E_OTLP_SINK_DIR:-}" ]]; then
     if [[ -n "$(find "$E2E_OTLP_SINK_DIR" -name 'export-*.pb' -size +0 -print -quit)" ]] \
       && grep -aqF "$SPAN_SERVICE" "$E2E_OTLP_SINK_DIR"/export-*.pb \
       && grep -aqF "binlog_server/internal/api" "$E2E_OTLP_SINK_DIR"/export-*.pb \
-      && grep -aqF "POST /api/tasks/*path" "$E2E_OTLP_SINK_DIR"/export-*.pb \
+      && grep -aqF "POST /api/tasks/:id/start" "$E2E_OTLP_SINK_DIR"/export-*.pb \
       && grep -aqF "/api/tasks/${TASK_ID}/start" "$E2E_OTLP_SINK_DIR"/export-*.pb; then
       trace_ok=1
       break
@@ -246,7 +246,7 @@ if [[ -n "${E2E_OTLP_SINK_DIR:-}" ]]; then
     ls -l "$E2E_OTLP_SINK_DIR" >&2 || true
     exit 1
   fi
-  echo "[observability] trace export ok: $(find "$E2E_OTLP_SINK_DIR" -name 'export-*.pb' | wc -l | tr -d ' ') export request(s), service=$SPAN_SERVICE, span POST /api/tasks/*path target /api/tasks/${TASK_ID}/start"
+  echo "[observability] trace export ok: $(find "$E2E_OTLP_SINK_DIR" -name 'export-*.pb' | wc -l | tr -d ' ') export request(s), service=$SPAN_SERVICE, span POST /api/tasks/:id/start target /api/tasks/${TASK_ID}/start"
 fi
 
 echo "[observability] success"
