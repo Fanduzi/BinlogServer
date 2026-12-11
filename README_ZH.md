@@ -94,10 +94,10 @@ BinlogServer 提供三种灵活的运行形态，完美契合不同规模与可�
 
 > ⚠️ **元数据库隔离红线：** 配置 `meta_dsn` 时，该 MySQL 实例必须独立部署，且**绝对不能**加入到备份任务集中。服务在启动与创建任务时会强校验 TCP `host:port` 与 Loopback 别名（`localhost`、`127/8`、`::1`），防止自引用死锁。
 
-### 1. 下载、校验并解压 v0.7.0
+### 1. 下载、校验并解压 v0.7.1
 
 ```bash
-VER=0.7.0
+VER=0.7.1
 OS=linux          # linux | darwin
 ARCH=amd64        # amd64 | arm64
 
@@ -109,12 +109,12 @@ tar -xzf "binlog-server_${VER}_${OS}_${ARCH}.tar.gz"
 cd "binlog-server_${VER}_${OS}_${ARCH}"
 ```
 
-请使用 `v0.7.0` GitHub Release 页面附带的 `checksums.txt` 校验归档完整性。
+请使用 `v0.7.1` GitHub Release 页面附带的 `checksums.txt` 校验归档完整性。
 
 发布包解压后的真实目录结构如下：
 
 ```text
-binlog-server_0.7.0_linux_amd64/
+binlog-server_0.7.1_linux_amd64/
   binlog-server                  # 服务主二进制程序
   migrate                        # 数据库 Schema 迁移工具
   migrations/                    # SQL 结构迁移脚本
@@ -262,7 +262,7 @@ curl -i -X POST http://127.0.0.1:8080/api/tasks/<task-id>/start
 
 ## 升级
 
-最新版本：`v0.7.0`。重写高吞吐复制与存储引擎，新增可选 schema 12 性能索引与 GTID 积压指标，并退役 `/ui-classic/` 与 `sqlc`。
+最新版本：`v0.7.1`。加固集群租约栅栏、`per_node` 死主 `CHAIN_OWNER_GONE` 自动折回与拷贝目录接管，补齐 worker `/metrics` 单任务指标与 `notify.*` 配置示例。
 
 升级前，按 [升级指南](docs/guide/admin/upgrade.zh-CN.md) 读完从你的版本到最新版本之间的每一条说明；有迁移的版本，先用新版 `migrate` 执行 `./migrate up` 再启动。完整内容见 [发布说明](docs/releases/) 和 [CHANGELOG](CHANGELOG.md)。
 

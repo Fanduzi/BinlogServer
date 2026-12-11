@@ -12,6 +12,19 @@ Maintenance rules:
 
 ## [Unreleased]
 
+## [v0.7.1] - 2026-12-11
+
+发布说明：`docs/releases/release-notes-v0.7.1.md` / `docs/releases/v0.7.1.zh-CN.md`。无新迁移（Schema 下限保持 11），无必填配置变更。
+
+### Added
+- `cluster.role: worker` `/metrics` 补齐单任务 `binlog_server_task_*` 与 `binlog_server_verify_*` 指标并遵循 `api.auth.protect_metrics`（#549）。
+- `config.example.yaml` 与 `config.production.example.yaml` 补齐 `notify.*` 配置示例（#551）。
+
+### Fixed
+- 集群持有者状态迁移统一走 `(owner, epoch)` 栅栏，将 `busy buffer` 归类为瞬时元库错误并在 `CommitYield` 原子收尾旧 run（#513）。
+- 完善 `per_node` 下 `FAILED / CHAIN_OWNER_GONE` 持久化告警与原主回归 `ChainOwnerBack` 自动折回（#580），修复本地空/封存尾段续传与拷贝目录校验接管（#581、#583），并解除故障矩阵跳过项。
+- 修复 macOS 本地测试可移植性（#575）并更新 11 项 Go 模块依赖。
+
 ## [v0.7.0] - 2026-12-11
 
 发布说明：`docs/releases/release-notes-v0.7.0.md` / `docs/releases/v0.7.0.zh-CN.md`。Schema 下限保持 11，新增可选增量性能索引迁移 `000012_perf_indexes`；移除 `sqlc` 与经典 Vue 前端，升级至 Go `1.26.12`。

@@ -95,10 +95,10 @@ Deploy official precompiled binaries without needing Go installed.
 
 > ⚠️ **Metadata Isolation Rule:** When `meta_dsn` is configured, its MySQL instance must be dedicated and NEVER added to the backup task set. The server strictly rejects identical TCP `host:port` targets and loopback aliases (`localhost`, `127/8`, `::1`).
 
-### 1. Download, verify, and unpack v0.7.0
+### 1. Download, verify, and unpack v0.7.1
 
 ```bash
-VER=0.7.0
+VER=0.7.1
 OS=linux          # linux | darwin
 ARCH=amd64        # amd64 | arm64
 
@@ -110,12 +110,12 @@ tar -xzf "binlog-server_${VER}_${OS}_${ARCH}.tar.gz"
 cd "binlog-server_${VER}_${OS}_${ARCH}"
 ```
 
-Verify archive integrity against the `checksums.txt` attached to the `v0.7.0` GitHub Release.
+Verify archive integrity against the `checksums.txt` attached to the `v0.7.1` GitHub Release.
 
 The release tarball contains everything required for operation:
 
 ```text
-binlog-server_0.7.0_linux_amd64/
+binlog-server_0.7.1_linux_amd64/
   binlog-server                  # Main application executable
   migrate                        # Schema migration utility
   migrations/                    # SQL migrations
@@ -268,7 +268,7 @@ Start production instances from [`config.production.example.yaml`](config.produc
 
 ## Upgrading
 
-Latest release: `v0.7.0`. Rewrites the replication and storage data plane for high throughput, adds optional schema 12 indexes and GTID backlog metrics, and retires `/ui-classic/` and `sqlc`.
+Latest release: `v0.7.1`. Hardens cluster lease fencing, `per_node` dead-owner `CHAIN_OWNER_GONE` recovery and copied-directory takeover, exports per-task metrics on worker `/metrics`, and ships `notify.*` config examples.
 
 Before upgrading, read every note between your version and the latest release in the [upgrade guide](docs/guide/admin/upgrade.md); when a release has a migration, run `./migrate up` with the new `migrate` before you start it. Full detail is in the [release notes](docs/releases/) and the [CHANGELOG](CHANGELOG.md).
 
