@@ -252,7 +252,7 @@ func TestMySQLTaskStore_GetTaskReadsRowGeneration(t *testing.T) {
 		`{"host":"127.0.0.1","port":3306,"user":"repl","flavor":"mysql","server_id":200001}`,
 		`{"mode":"LATEST"}`, `{"dir":"./data"}`, now,
 		"RUN", int64(1), int64(1), int64(0), int64(3), int64(3),
-		"", 0, int64(4),
+		"", 0, int64(4), "", nil, nil,
 	)
 	mock.ExpectQuery(regexp.QuoteMeta(getTaskSQL)).
 		WithArgs("7").

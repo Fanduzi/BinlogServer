@@ -733,24 +733,12 @@ func (e *Evaluator) evaluate(ctx context.Context, id string) (health.TaskHealth,
 			return health.TaskHealth{}, err
 		}
 	case proxyLike && delegated:
-		unownedFacts(task, facts, e.expiredSince(task.ID))
-		// chainFacts, not chainFactsInto: an uploader must not replace Produced.
-		if chain := e.chainFacts(task, now); chain != nil {
-			facts.Chain = chain
-			facts.Complete[health.ScopeChainLocal] = true
-			e.noteDirectoryRead(facts, fence)
-		}
-		facts.Produced[health.ScopeChainLocal] = true
+		e.applyDelegatedChain(ctx, task, fence, facts, now, true)
 	case proxyLike:
 		unownedFacts(task, facts, e.expiredSince(task.ID)) // P2-6c: task.state only (§24.2)
-		e.noteNodeGone(ctx, facts)
+		e.noteNodeGone(ctx, task, facts)
 	case delegated:
-		if chain := e.chainFacts(task, now); chain != nil {
-			facts.Chain = chain
-			facts.Complete[health.ScopeChainLocal] = true
-			e.noteDirectoryRead(facts, fence)
-		}
-		facts.Produced = map[health.Scope]bool{health.ScopeChainLocal: true}
+		e.applyDelegatedChain(ctx, task, fence, facts, now, false)
 	case isCluster:
 		facts.Complete[health.ScopeChainLocal] = true // _cluster has no chain
 	default:
@@ -760,8 +748,10 @@ func (e *Evaluator) evaluate(ctx context.Context, id string) (health.TaskHealth,
 			facts.Complete[health.ScopeChainLocal] = true
 			if fence.Mode == health.FenceCluster && !fence.Proxy && !fence.Delegated {
 				fence.ChainVerified = true
-				if e.s != nil && !e.s.confirmChainVerified(task.ID, fence.Node) {
-					fence.ChainVerified = false
+				if e.s != nil {
+					if _, ok, _ := e.s.confirmChainVerified(ctx, task, fence.Node, e.healthNow(ctx), e.cfg.Sweep, e.cfg.NodeGoneAfter); !ok {
+						fence.ChainVerified = false
+					}
 				}
 			}
 		}

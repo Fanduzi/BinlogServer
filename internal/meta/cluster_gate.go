@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+	"time"
 
 	"binlog_server/internal/tasks"
 )
@@ -162,6 +163,98 @@ WHERE task_id = ? AND node_id = ?
 func (s *MySQLTaskStore) DeleteTaskRefusals(ctx context.Context, taskID string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM task_node_refusal WHERE task_id = ?`, taskID)
 	return err
+}
+
+func nullTimeUTC(t time.Time) any {
+	if t.IsZero() {
+		return nil
+	}
+	return t.UTC()
+}
+
+func leaseLiveForUpdate(ctx context.Context, tx *sql.Tx, taskID string) (bool, error) {
+	var (
+		owner    sql.NullString
+		expireAt time.Time
+		dbNow    time.Time
+	)
+	err := tx.QueryRowContext(ctx, `SELECT owner_worker_id, lease_expire_at, NOW(6) FROM task_leases WHERE task_id = ? FOR UPDATE`, taskID).
+		Scan(&owner, &expireAt, &dbNow)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(owner.String) != "" && expireAt.After(dbNow), nil
+}
+
+const commitChainOwnerGoneSQL = `
+UPDATE backup_tasks
+SET state = 'FAILED', desired_run = 'RUN', owner_worker_id = '', run_id = '',
+    failed_reason = ?, failed_at = ?, last_error = ?,
+    failed_spec_revision = spec_revision, updated_at = ?, ` + rowGenerationBump + `
+WHERE id = ? AND state = 'LEASE_DEGRADED' AND desired_run = 'RUN'
+  AND tail_unreadable_since IS NOT NULL AND row_generation = ?`
+
+// CommitChainOwnerGone transitions an unowned LEASE_DEGRADED row whose chain
+// owner heartbeat expired into FAILED / CHAIN_OWNER_GONE in one CAS tx.
+func (s *MySQLTaskStore) CommitChainOwnerGone(ctx context.Context, taskID string, expectGen int64, reason, lastError string, failedAt, updatedAt time.Time) (int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	live, err := leaseLiveForUpdate(ctx, tx, taskID)
+	if err != nil || live {
+		return 0, err
+	}
+	res, err := tx.ExecContext(ctx, commitChainOwnerGoneSQL,
+		reason, nullTimeUTC(failedAt), lastError, updatedAt.UTC(), taskID, expectGen)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n == 0 {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+const commitChainOwnerBackSQL = `
+UPDATE backup_tasks
+SET state = 'LEASE_DEGRADED', failed_reason = '', failed_at = NULL,
+    last_error = '', failed_spec_revision = 0, updated_at = ?, ` + rowGenerationBump + `
+WHERE id = ? AND state = 'FAILED' AND failed_reason = 'CHAIN_OWNER_GONE'
+  AND desired_run = 'RUN' AND row_generation = ?`
+
+// CommitChainOwnerBack folds a FAILED / CHAIN_OWNER_GONE row back to
+// LEASE_DEGRADED once the recorded chain owner verifies its local directory.
+func (s *MySQLTaskStore) CommitChainOwnerBack(ctx context.Context, taskID string, expectGen int64, updatedAt time.Time) (int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	live, err := leaseLiveForUpdate(ctx, tx, taskID)
+	if err != nil || live {
+		return 0, err
+	}
+	res, err := tx.ExecContext(ctx, commitChainOwnerBackSQL, updatedAt.UTC(), taskID, expectGen)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n == 0 {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return n, nil
 }
 
 // rowGenerationBump is the only application write of backup_tasks.row_generation.

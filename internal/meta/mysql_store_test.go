@@ -52,7 +52,7 @@ func TestMySQLTaskStore_UpsertTask(t *testing.T) {
 		WithArgs("1").
 		WillReturnRows(sqlmock.NewRows([]string{"run_id"}))
 	mock.ExpectExec(regexp.QuoteMeta(upsertTaskSQL)).
-		WithArgs("1", "cluster-a", "cluster-a-key", "RUNNING", "", "worker-a", int64(7), "run-1", sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), "STOP", int64(0), int64(0), int64(0), int64(0), int64(0), int64(0)).
+		WithArgs("1", "cluster-a", "cluster-a-key", "RUNNING", "", "worker-a", int64(7), "run-1", sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), "STOP", int64(0), int64(0), int64(0), int64(0), int64(0), int64(0), "", nil).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectExec(regexp.QuoteMeta(insertTaskRunSQL)).
 		WithArgs("run-1", "1", "worker-a", int64(7), sqlmock.AnyArg()).
@@ -102,7 +102,7 @@ func TestMySQLTaskStore_UpsertTask_FinishPreviousRunOnStop(t *testing.T) {
 		WithArgs("1").
 		WillReturnRows(sqlmock.NewRows([]string{"run_id"}).AddRow("run-1"))
 	mock.ExpectExec(regexp.QuoteMeta(upsertTaskSQL)).
-		WithArgs("1", "cluster-a", "cluster-a-key", "STOPPED", "", "", int64(0), "", sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), "STOP", int64(0), int64(0), int64(0), int64(0), int64(0), int64(0)).
+		WithArgs("1", "cluster-a", "cluster-a-key", "STOPPED", "", "", int64(0), "", sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), "STOP", int64(0), int64(0), int64(0), int64(0), int64(0), int64(0), "", nil).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectExec(regexp.QuoteMeta(finishTaskRunSQL)).
 		WithArgs(sqlmock.AnyArg(), "NORMAL_STOP", "run-1").
@@ -142,7 +142,7 @@ func TestMySQLTaskStore_ListTasks(t *testing.T) {
 		`{"dir":"./data"}`,
 		now,
 		"STOP", int64(0), int64(0), int64(0), int64(0), int64(0),
-		"", 0, int64(0),
+		"", 0, int64(0), "", nil, nil,
 	)
 
 	mock.ExpectQuery(regexp.QuoteMeta(listTaskSQL)).WillReturnRows(rows)
@@ -188,7 +188,7 @@ func taskRowColumns() []string {
 	return []string{
 		"id", "name", "cluster_key", "state", "last_error", "owner_worker_id", "epoch", "run_id", "source_json", "start_json", "storage_json", "updated_at",
 		"desired_run", "spec_revision", "applied_spec_revision", "failed_spec_revision", "retry_attempt", "consecutive_source_failures",
-		"pending_dump_cleanup", "pending_delete", "row_generation",
+		"pending_dump_cleanup", "pending_delete", "row_generation", "failed_reason", "failed_at", "tail_unreadable_since",
 	}
 }
 
@@ -215,6 +215,9 @@ func addTaskRow(rows *sqlmock.Rows, id, name, clusterKey, state, sourceJSON stri
 		"",
 		0,
 		int64(0),
+		"",
+		nil,
+		nil,
 	)
 }
 
@@ -701,7 +704,7 @@ func TestMySQLTaskStore_ListTasksWithExpiredLease(t *testing.T) {
 		`{"dir":"./data"}`,
 		now,
 		"RUN", int64(0), int64(0), int64(0), int64(0), int64(0),
-		"", 0, int64(0),
+		"", 0, int64(0), "", nil, nil,
 	)
 	mock.ExpectQuery(regexp.QuoteMeta(listTasksWithExpiredLeaseSQL)).WillReturnRows(rows)
 
@@ -817,7 +820,7 @@ func TestMySQLTaskStore_EncryptsSourcePasswordWhenKeySet(t *testing.T) {
 			key:      testSourcePasswordKey,
 			password: "secret",
 			host:     "127.0.0.1",
-		}, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), "STOP", int64(0), int64(0), int64(0), int64(0), int64(0), int64(0)).
+		}, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), "STOP", int64(0), int64(0), int64(0), int64(0), int64(0), int64(0), "", nil).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectCommit()
 
@@ -868,7 +871,7 @@ func TestMySQLTaskStore_ListTasksDecryptsSourcePassword(t *testing.T) {
 		"1", "cluster-a", "cluster-a-key", "STOPPED", "", "", int64(0), "",
 		string(sourceJSON), `{"mode":"LATEST"}`, `{"dir":"./data"}`, now,
 		"STOP", int64(0), int64(0), int64(0), int64(0), int64(0),
-		"", 0, int64(0),
+		"", 0, int64(0), "", nil, nil,
 	)
 	mock.ExpectQuery(regexp.QuoteMeta(listTaskSQL)).WillReturnRows(rows)
 
@@ -907,7 +910,7 @@ func TestMySQLTaskStore_ListTasksLoadsPlaintextSourcePasswordWithoutPrefix(t *te
 		`{"host":"127.0.0.1","port":3306,"user":"repl","password":"legacy-secret","flavor":"mysql","server_id":200001}`,
 		`{"mode":"LATEST"}`, `{"dir":"./data"}`, now,
 		"STOP", int64(0), int64(0), int64(0), int64(0), int64(0),
-		"", 0, int64(0),
+		"", 0, int64(0), "", nil, nil,
 	)
 	mock.ExpectQuery(regexp.QuoteMeta(listTaskSQL)).WillReturnRows(rows)
 
@@ -937,7 +940,7 @@ func TestMySQLTaskStore_ListTasksLoadsPlaintextWithoutKey(t *testing.T) {
 		`{"host":"127.0.0.1","port":3306,"user":"repl","password":"legacy-secret","flavor":"mysql","server_id":200001}`,
 		`{"mode":"LATEST"}`, `{"dir":"./data"}`, now,
 		"STOP", int64(0), int64(0), int64(0), int64(0), int64(0),
-		"", 0, int64(0),
+		"", 0, int64(0), "", nil, nil,
 	)
 	mock.ExpectQuery(regexp.QuoteMeta(listTaskSQL)).WillReturnRows(rows)
 
@@ -1698,7 +1701,7 @@ func TestMySQLTaskStore_GetTaskReadsRetryBudget(t *testing.T) {
 		`{"host":"127.0.0.1","port":3306,"user":"repl","flavor":"mysql","server_id":200001}`,
 		`{"mode":"LATEST"}`, `{"dir":"./data"}`, now,
 		"RUN", int64(4), int64(2), int64(0), int64(6), int64(6),
-		"", 0, int64(0),
+		"", 0, int64(0), "", nil, nil,
 	)
 	mock.ExpectQuery(regexp.QuoteMeta(getTaskSQL)).WithArgs("7").WillReturnRows(rows)
 
@@ -1802,7 +1805,7 @@ func TestMySQLTaskStore_PendingDumpColumnRoundTrip(t *testing.T) {
 		`{"host":"10.0.0.8","port":3306,"user":"repl","password":"secret","flavor":"mysql"}`,
 		`{"mode":"LATEST"}`, `{"retention_days":7}`, now,
 		"STOP", int64(1), int64(1), int64(0), int64(0), int64(0),
-		raw, 0, int64(0),
+		raw, 0, int64(0), "", nil, nil,
 	)
 	mock.ExpectQuery(regexp.QuoteMeta(getTaskSQL)).
 		WithArgs("7").

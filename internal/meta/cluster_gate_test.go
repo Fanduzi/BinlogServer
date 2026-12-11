@@ -144,3 +144,114 @@ func TestExecUnderFenceRetriesBusyBufferToWriteFenced(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCommitChainOwnerGoneAndBack(t *testing.T) {
+	now := time.Date(2026, 12, 11, 10, 5, 0, 0, time.UTC)
+
+	t.Run("CommitChainOwnerGone updates unowned LEASE_DEGRADED row", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = db.Close() }()
+		store := newMySQLTaskStoreFromDB(db, time.Second)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT owner_worker_id, lease_expire_at, NOW\(6\) FROM task_leases WHERE task_id = \? FOR UPDATE`).
+			WithArgs("t1").
+			WillReturnRows(sqlmock.NewRows([]string{"owner_worker_id", "lease_expire_at", "now"}).AddRow("", now.Add(-time.Second), now))
+		mock.ExpectExec(`UPDATE backup_tasks`).
+			WithArgs("CHAIN_OWNER_GONE", now, "CHAIN_OWNER_GONE: chain owner w1 heartbeat expired", now, "t1", int64(5)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		n, err := store.CommitChainOwnerGone(context.Background(), "t1", 5, "CHAIN_OWNER_GONE", "CHAIN_OWNER_GONE: chain owner w1 heartbeat expired", now, now)
+		if err != nil || n != 1 {
+			t.Fatalf("CommitChainOwnerGone n=%d err=%v, want 1, nil", n, err)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("CommitChainOwnerGone skips when a live lease holder exists", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = db.Close() }()
+		store := newMySQLTaskStoreFromDB(db, time.Second)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT owner_worker_id, lease_expire_at, NOW\(6\) FROM task_leases WHERE task_id = \? FOR UPDATE`).
+			WithArgs("t1").
+			WillReturnRows(sqlmock.NewRows([]string{"owner_worker_id", "lease_expire_at", "now"}).AddRow("w1", now.Add(time.Minute), now))
+		mock.ExpectRollback()
+
+		n, err := store.CommitChainOwnerGone(context.Background(), "t1", 5, "CHAIN_OWNER_GONE", "gone", now, now)
+		if err != nil || n != 0 {
+			t.Fatalf("CommitChainOwnerGone with live holder n=%d err=%v, want 0, nil", n, err)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("CommitChainOwnerBack folds FAILED/CHAIN_OWNER_GONE back to LEASE_DEGRADED", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = db.Close() }()
+		store := newMySQLTaskStoreFromDB(db, time.Second)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT owner_worker_id, lease_expire_at, NOW\(6\) FROM task_leases WHERE task_id = \? FOR UPDATE`).
+			WithArgs("t1").
+			WillReturnRows(sqlmock.NewRows([]string{"owner_worker_id", "lease_expire_at", "now"}).AddRow("", now.Add(-time.Second), now))
+		mock.ExpectExec(`UPDATE backup_tasks`).
+			WithArgs(now, "t1", int64(6)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		n, err := store.CommitChainOwnerBack(context.Background(), "t1", 6, now)
+		if err != nil || n != 1 {
+			t.Fatalf("CommitChainOwnerBack n=%d err=%v, want 1, nil", n, err)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestMySQLTaskStore_ScanTaskReadsFailedAndTailUnreadableColumns(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	store := newMySQLTaskStoreFromDB(db, time.Second)
+
+	failedAt := time.Date(2026, 12, 11, 10, 5, 0, 0, time.UTC)
+	tailSince := time.Date(2026, 12, 11, 10, 4, 0, 0, time.UTC)
+	rows := sqlmock.NewRows(taskRowColumns()).AddRow(
+		"9", "gone-task", "gone-key", "FAILED", "CHAIN_OWNER_GONE: expired", "", int64(2), "",
+		`{"host":"127.0.0.1","port":3306,"user":"repl","flavor":"mysql","server_id":200001}`,
+		`{"mode":"LATEST"}`, `{"dir":"./data"}`, failedAt,
+		"RUN", int64(2), int64(2), int64(2), int64(0), int64(0),
+		"", 0, int64(8), "CHAIN_OWNER_GONE", failedAt, tailSince,
+	)
+	mock.ExpectQuery(`SELECT .* FROM backup_tasks WHERE id = \?`).WithArgs("9").WillReturnRows(rows)
+
+	got, err := store.GetTask(context.Background(), "9")
+	if err != nil {
+		t.Fatalf("GetTask: %v", err)
+	}
+	if got.FailedReason != "CHAIN_OWNER_GONE" || !got.FailedAt.Equal(failedAt) || !got.TailUnreadableSince.Equal(tailSince) {
+		t.Fatalf("scanTask missed ownership columns: reason=%q failedAt=%v tailSince=%v",
+			got.FailedReason, got.FailedAt, got.TailUnreadableSince)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}

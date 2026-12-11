@@ -153,7 +153,7 @@ var requiredTableSchemas = []tableSchemaSpec{
 
 const taskBudgetColumns = `desired_run, spec_revision, applied_spec_revision, failed_spec_revision, retry_attempt, consecutive_source_failures`
 
-const taskSelectColumns = `id, name, cluster_key, state, last_error, owner_worker_id, epoch, run_id, source_json, start_json, storage_json, updated_at, ` + taskBudgetColumns + `, pending_dump_cleanup, pending_delete, row_generation`
+const taskSelectColumns = `id, name, cluster_key, state, last_error, owner_worker_id, epoch, run_id, source_json, start_json, storage_json, updated_at, ` + taskBudgetColumns + `, pending_dump_cleanup, pending_delete, row_generation, failed_reason, failed_at, tail_unreadable_since`
 
 const savePendingDumpSQL = `
 UPDATE backup_tasks
@@ -163,8 +163,8 @@ WHERE id = ? AND pending_dump_cleanup = ?;
 `
 
 const upsertTaskSQL = `
-INSERT INTO backup_tasks (id, name, cluster_key, state, last_error, owner_worker_id, epoch, run_id, source_json, start_json, storage_json, updated_at, ` + taskBudgetColumns + `, pending_delete)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO backup_tasks (id, name, cluster_key, state, last_error, owner_worker_id, epoch, run_id, source_json, start_json, storage_json, updated_at, ` + taskBudgetColumns + `, pending_delete, failed_reason, failed_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON DUPLICATE KEY UPDATE
   name = IF(spec_revision > VALUES(spec_revision), name, VALUES(name)),
   cluster_key = IF(spec_revision > VALUES(spec_revision), cluster_key, VALUES(cluster_key)),
@@ -183,6 +183,8 @@ ON DUPLICATE KEY UPDATE
   retry_attempt = IF(spec_revision > VALUES(spec_revision), retry_attempt, VALUES(retry_attempt)),
   consecutive_source_failures = IF(spec_revision > VALUES(spec_revision), consecutive_source_failures, VALUES(consecutive_source_failures)),
   pending_delete = IF(spec_revision > VALUES(spec_revision), pending_delete, VALUES(pending_delete)),
+  failed_reason = IF(spec_revision > VALUES(spec_revision), failed_reason, VALUES(failed_reason)),
+  failed_at = IF(spec_revision > VALUES(spec_revision), failed_at, VALUES(failed_at)),
   ` + upsertRowGenerationBump + `,
   spec_revision = IF(spec_revision > VALUES(spec_revision), spec_revision, VALUES(spec_revision));
 `
@@ -194,7 +196,7 @@ ORDER BY CAST(id AS UNSIGNED), id;
 `
 
 const listTasksWithExpiredLeaseSQL = `
-SELECT t.id, t.name, t.cluster_key, t.state, t.last_error, t.owner_worker_id, t.epoch, t.run_id, t.source_json, t.start_json, t.storage_json, t.updated_at, t.desired_run, t.spec_revision, t.applied_spec_revision, t.failed_spec_revision, t.retry_attempt, t.consecutive_source_failures, t.pending_dump_cleanup, t.pending_delete, t.row_generation
+SELECT t.id, t.name, t.cluster_key, t.state, t.last_error, t.owner_worker_id, t.epoch, t.run_id, t.source_json, t.start_json, t.storage_json, t.updated_at, t.desired_run, t.spec_revision, t.applied_spec_revision, t.failed_spec_revision, t.retry_attempt, t.consecutive_source_failures, t.pending_dump_cleanup, t.pending_delete, t.row_generation, t.failed_reason, t.failed_at, t.tail_unreadable_since
 FROM backup_tasks t
 INNER JOIN task_leases l ON l.task_id = t.id
 WHERE (
@@ -742,6 +744,8 @@ func (s *MySQLTaskStore) upsertTaskInTx(ctx context.Context, tx *sql.Tx, task ta
 		task.RetryAttempt,
 		task.ConsecutiveSourceFailures,
 		pendingDeleteArg(task.PendingDelete),
+		task.FailedReason,
+		nullTimeUTC(task.FailedAt),
 	); err != nil {
 		return err
 	}
@@ -880,43 +884,30 @@ func runningTaskRefSQL(filter tasks.TaskListFilter) (string, []any) {
 
 func (s *MySQLTaskStore) scanTask(src rowScanner) (tasks.Task, error) {
 	var (
-		task          tasks.Task
-		state         string
-		ownerWorker   sql.NullString
-		epoch         int64
-		runID         sql.NullString
-		sourceJSON    string
-		startJSON     string
-		storageJSON   string
-		lastError     sql.NullString
-		updatedAt     time.Time
-		desiredRun    string
-		pendingRaw    sql.NullString
-		pendingDelete int
-		rowGen        int64
+		task           tasks.Task
+		state          string
+		ownerWorker    sql.NullString
+		epoch          int64
+		runID          sql.NullString
+		sourceJSON     string
+		startJSON      string
+		storageJSON    string
+		lastError      sql.NullString
+		updatedAt      time.Time
+		desiredRun     string
+		pendingRaw     sql.NullString
+		pendingDelete  int
+		rowGen         int64
+		failedReason   sql.NullString
+		failedAt       sql.NullTime
+		tailUnreadable sql.NullTime
 	)
 	dest := []any{
-		&task.ID,
-		&task.Name,
-		&task.ClusterKey,
-		&state,
-		&lastError,
-		&ownerWorker,
-		&epoch,
-		&runID,
-		&sourceJSON,
-		&startJSON,
-		&storageJSON,
-		&updatedAt,
-		&desiredRun,
-		&task.SpecRevision,
-		&task.AppliedSpecRevision,
-		&task.FailedSpecRevision,
-		&task.RetryAttempt,
-		&task.ConsecutiveSourceFailures,
-		&pendingRaw,
-		&pendingDelete,
-		&rowGen,
+		&task.ID, &task.Name, &task.ClusterKey, &state, &lastError,
+		&ownerWorker, &epoch, &runID, &sourceJSON, &startJSON, &storageJSON,
+		&updatedAt, &desiredRun, &task.SpecRevision, &task.AppliedSpecRevision,
+		&task.FailedSpecRevision, &task.RetryAttempt, &task.ConsecutiveSourceFailures,
+		&pendingRaw, &pendingDelete, &rowGen, &failedReason, &failedAt, &tailUnreadable,
 	}
 	if err := src.Scan(dest...); err != nil {
 		return tasks.Task{}, err
@@ -935,6 +926,13 @@ func (s *MySQLTaskStore) scanTask(src rowScanner) (tasks.Task, error) {
 	task.PendingDelete = pendingDelete != 0
 	task.RowGeneration = rowGen
 	task.RowGenerationKnown = true
+	task.FailedReason = failedReason.String
+	if failedAt.Valid {
+		task.FailedAt = failedAt.Time.UTC()
+	}
+	if tailUnreadable.Valid {
+		task.TailUnreadableSince = tailUnreadable.Time.UTC()
+	}
 	source, err := s.unmarshalSource(sourceJSON)
 	if err != nil {
 		return tasks.Task{}, fmt.Errorf("decode source json for task %s: %w", task.ID, err)
@@ -1422,7 +1420,7 @@ func (s *MySQLTaskStore) UpsertWorkerHeartbeat(ctx context.Context, hb tasks.Wor
 	if lastSeenAt.IsZero() {
 		lastSeenAt = time.Now()
 	}
-	_, err := s.db.ExecContext(ctx, upsertWorkerHeartbeatSQL, hb.WorkerID, hb.Host, hb.Version, lastSeenAt, hb.Status)
+	_, err := s.db.ExecContext(ctx, upsertWorkerHeartbeatSQL, hb.WorkerID, hb.Host, hb.Version, lastSeenAt.UTC(), hb.Status)
 	return err
 }
 

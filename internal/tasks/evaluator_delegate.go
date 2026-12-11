@@ -115,20 +115,20 @@ func (e *Evaluator) healthNow(ctx context.Context) time.Time {
 	return e.cfg.Now()
 }
 
-// ownerGone reports whether workerID has no heartbeat inside node_gone_after.
-// No heartbeat interface means not gone. A list error is returned and is not
-// gone. A missing row is gone.
-func (e *Evaluator) ownerGone(ctx context.Context, workerID string, now time.Time) (bool, error) {
+// ownerGoneStatus reports whether workerID has no heartbeat inside
+// node_gone_after (strictly greater than EffectiveNodeGone to match
+// ownership.Step) and returns its last recorded heartbeat timestamp.
+func (e *Evaluator) ownerGoneStatus(ctx context.Context, workerID string, now time.Time) (bool, time.Time, error) {
 	if workerID == "" {
-		return false, nil
+		return false, time.Time{}, nil
 	}
 	reader, ok := e.taskStore().(workerHeartbeatReader)
 	if !ok {
-		return false, nil
+		return false, time.Time{}, nil
 	}
 	items, err := reader.ListWorkerHeartbeats(ctx, 10000)
 	if err != nil {
-		return false, err
+		return false, time.Time{}, err
 	}
 	var seen time.Time
 	found := false
@@ -142,15 +142,17 @@ func (e *Evaluator) ownerGone(ctx context.Context, workerID string, now time.Tim
 		}
 	}
 	if !found {
-		return true, nil
+		return true, time.Time{}, nil
 	}
-	return now.Sub(seen) >= e.nodeGoneAfter(), nil
+	return now.Sub(seen) > e.nodeGoneAfter(), seen, nil
 }
 
 // noteNodeGone marks chain.local produced but incomplete when the recorded
-// chain owner is another node and that node is gone (design §30). This pass
-// does not read the directory.
-func (e *Evaluator) noteNodeGone(ctx context.Context, facts *health.Facts) {
+// chain owner is another node and that node is gone (design §30). When the row
+// sits in LEASE_DEGRADED with tail_unreadable_since set, it also transitions
+// the task to FAILED / CHAIN_OWNER_GONE and refreshes facts.Task in the same
+// pass so TASK_FAILED opens immediately.
+func (e *Evaluator) noteNodeGone(ctx context.Context, task Task, facts *health.Facts) {
 	if facts == nil {
 		return
 	}
@@ -158,17 +160,44 @@ func (e *Evaluator) noteNodeGone(ctx context.Context, facts *health.Facts) {
 	if !ok || owner == "" || owner == e.cfg.NodeID {
 		return
 	}
-	gone, err := e.ownerGone(ctx, owner, e.healthNow(ctx))
+	now := e.healthNow(ctx)
+	gone, lastSeen, err := e.ownerGoneStatus(ctx, owner, now)
 	if err != nil || !gone {
 		return
 	}
 	facts.NodeGone = true
 	if e.s != nil {
-		e.s.noteChainOwnerGone(facts.TaskID)
+		if updated, changed := e.s.noteChainOwnerGone(ctx, task, owner, lastSeen, now, e.cfg.Sweep, e.cfg.NodeGoneAfter); changed {
+			facts.Task = rowTaskFacts(updated)
+		}
 	}
 	if facts.Produced == nil {
 		facts.Produced = map[health.Scope]bool{}
 	}
 	facts.Produced[health.ScopeChainLocal] = true
 	delete(facts.Complete, health.ScopeChainLocal)
+}
+
+// applyDelegatedChain evaluates chain.local for the returning last chain owner
+// and invokes confirmChainVerified so a FAILED / CHAIN_OWNER_GONE row folds
+// back to LEASE_DEGRADED once the local directory is verified.
+func (e *Evaluator) applyDelegatedChain(ctx context.Context, task Task, fence health.Fence, facts *health.Facts, now time.Time, includeUnowned bool) {
+	if includeUnowned {
+		unownedFacts(task, facts, e.expiredSince(task.ID))
+	}
+	if chain := e.chainFacts(task, now); chain != nil {
+		facts.Chain = chain
+		facts.Complete[health.ScopeChainLocal] = true
+		e.noteDirectoryRead(facts, fence)
+		if e.s != nil {
+			if updated, _, foldedBack := e.s.confirmChainVerified(ctx, task, fence.Node, e.healthNow(ctx), e.cfg.Sweep, e.cfg.NodeGoneAfter); foldedBack && includeUnowned {
+				facts.Task = rowTaskFacts(updated)
+			}
+		}
+	}
+	if includeUnowned {
+		facts.Produced[health.ScopeChainLocal] = true
+		return
+	}
+	facts.Produced = map[health.Scope]bool{health.ScopeChainLocal: true}
 }
