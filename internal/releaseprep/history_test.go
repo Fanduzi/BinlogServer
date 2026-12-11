@@ -283,6 +283,7 @@ func TestHistoryAllowsReleaseHistory(t *testing.T) {
 		files["internal/x/x_test.go"] = `const since = "v` + p + `"` + "\n"
 		files["migrations/000009_x.up.sql"] = "-- added in v" + p + "\n"
 		files["go.sum"] = "example.com/m v" + p + " h1:x=\n"
+		files["web/package.json"] = `"class-variance-authority": "^` + p + `"` + "\n"
 		files["web/package-lock.json"] = `"version": "` + p + `"` + "\n"
 		// The guides' history section allows prose naming any release (P3).
 		files["docs/guide/admin/upgrade.md"] = "# Upgrade\n\n## Per-version notes\n\n- **v" + v.ver + ":** from v" + p + "\n\nUpgrading from v" + p + " needs no migration.\n\n### v" + p + "\n\nv" + p + " added keys.\n\n## Adding a note\n\nWrite one per release.\n"

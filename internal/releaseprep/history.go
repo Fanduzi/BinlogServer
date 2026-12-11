@@ -54,6 +54,7 @@ var History = []HistoryRule{
 	{Path: "migrations/**", Why: "a migration names the release that added it and is never edited after it ships"},
 	{Path: "go.mod", Why: "dependency versions, not the release"},
 	{Path: "go.sum", Why: "dependency versions, not the release"},
+	{Path: "**/package.json", Why: "npm dependency versions, not the release"},
 	{Path: "**/package-lock.json", Why: "resolved dependency versions, not the release"},
 
 	// The in-place upgrade e2e leg starts from the previous release on purpose.
