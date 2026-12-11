@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"fmt"
 	"strings"
 
 	"binlog_server/internal/assurance"
@@ -175,6 +176,39 @@ func (h StorageHealth) ReplayWarning() string {
 		return msg
 	}
 	return ""
+}
+
+// ReplayMissingWarning warns when selected replay rows have neither a local file
+// on this process nor an uploaded object (Location == ""). Paths stay intact;
+// this only alerts the operator before driving a restore from the list.
+func ReplayMissingWarning(selected []BinlogFile) string {
+	missing := make([]string, 0)
+	for _, file := range selected {
+		if strings.TrimSpace(file.Location) != "" {
+			continue
+		}
+		name := segmentInventoryBasename(file)
+		if name == "" {
+			name = strings.TrimSpace(file.FileName)
+		}
+		if name != "" {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) == 0 {
+		return ""
+	}
+	if len(missing) == 1 {
+		return fmt.Sprintf("Segment %s is missing locally and has no uploaded object; restore cannot read it from this process.", missing[0])
+	}
+	const maxNames = 5
+	shown := missing
+	suffix := ""
+	if len(missing) > maxNames {
+		shown = missing[:maxNames]
+		suffix = fmt.Sprintf(" (+%d more)", len(missing)-maxNames)
+	}
+	return fmt.Sprintf("%d replay segments are missing locally and have no uploaded object: %s%s; restore cannot read them from this process.", len(missing), strings.Join(shown, ", "), suffix)
 }
 
 // replayCut is the files replay keeps for the verdict: SelectReplayFiles

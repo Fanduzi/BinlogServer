@@ -164,6 +164,7 @@ func (s *Scheduler) retryFailedUploads(taskID string, limit int, opts retryUploa
 	}
 	fileStore := s.fileStore
 	uploader := s.fileUploader
+	dataDir := s.dataDir
 	s.retryUploads[taskID] = struct{}{}
 	s.mu.Unlock()
 	defer func() {
@@ -221,6 +222,10 @@ func (s *Scheduler) retryFailedUploads(taskID string, limit int, opts retryUploa
 			continue
 		}
 		if opts.skipMissingLocal {
+			if strings.TrimSpace(dataDir) != "" && !pathUnderDataDir(file.FilePath, dataDir) {
+				stats.Skipped++
+				continue
+			}
 			if _, statErr := binlog.Stat(file.FilePath); statErr != nil {
 				stats.Skipped++
 				continue

@@ -73,3 +73,4 @@
 ## Maintenance
 
 - GET /api/tasks 和 /api/tasks/{id} 的任务带 `open_findings`（与 /api/dashboard 相同的计数，0 也显示）。
+- GET /api/tasks/{id}/replay 对 `location` 为空（本机缺失且无已上传对象）的选中分段保留 `paths`，并在 `warning` 中点名提示。

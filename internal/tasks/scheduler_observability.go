@@ -287,7 +287,20 @@ func (s *Scheduler) ListFiles(taskID string, limit int) ([]BinlogFile, error) {
 		if taskStore != nil {
 			return nil, ErrTaskNotFound
 		}
-		files, err := listTaskBinlogFilesOnDisk(dataDir, taskID, limit)
+		var (
+			files []BinlogFile
+			err   error
+		)
+		if store != nil {
+			ctx, cancel := s.withReadTimeout(context.Background())
+			files, err = store.ListBinlogFiles(ctx, taskID, limit)
+			cancel()
+			if err == nil && len(files) == 0 && strings.TrimSpace(dataDir) != "" {
+				files, err = listTaskBinlogFilesOnDisk(dataDir, taskID, limit)
+			}
+		} else {
+			files, err = listTaskBinlogFilesOnDisk(dataDir, taskID, limit)
+		}
 		if err != nil {
 			return nil, err
 		}

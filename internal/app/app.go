@@ -241,59 +241,21 @@ func (a *App) Run(ctx context.Context) error {
 	}))
 	opts = append(opts, clusterClaimOptsForRun(a.cfg, mysqlStore)...)
 
-	if workerEnabled && isClusterMode(a.cfg) && mysqlStore != nil {
-		// 注册语义：同一 worker_id 在同一时刻只能被一个活跃会话占用。
-		// sessionID 用于标识“本次进程启动”的身份（同 worker_id 的重启会拿到新 sessionID）。
-		// 后续续约/释放都依赖该 sessionID 做持有者校验，避免其他实例误续约或误释放。
-		sessionID, err := generateWorkerSessionID()
+	if !isClusterMode(a.cfg) && strings.TrimSpace(a.cfg.DataDir) != "" {
+		// One standalone process per data_dir, before anything in it is read or written.
+		unlock, err := lockDataDir(a.cfg.DataDir)
+		if err != nil {
+			log.Printf("startup refused: %v", err)
+			return err
+		}
+		defer unlock()
+	}
+	if workerEnabled && mysqlStore != nil {
+		releaseReg, err := acquireWorkerRegistrationForRun(ctx, runCtx, runCancel, a.cfg, mysqlStore, resolvedWorkerID, &registrationOwnershipLost)
 		if err != nil {
 			return err
 		}
-		// registrationTTL 是注册租期：
-		// - 正常运行时由后台循环持续续约；
-		// - 进程异常退出或失联时不再续约，超过 TTL 后注册自动过期，其他实例可接管。
-		registrationTTL := effectiveWorkerRegistrationTTL(a.cfg)
-		// 先尝试获取 worker_id 注册所有权：
-		// - true: 当前进程成为该 worker_id 的唯一活跃拥有者；
-		// - false: 说明已有其他活跃实例占用，当前进程必须拒绝启动 worker 执行面。
-		ok, err := mysqlStore.AcquireWorkerRegistration(ctx, resolvedWorkerID, sessionID, registrationTTL)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return fmt.Errorf("worker_id is already in use: %s", resolvedWorkerID)
-		}
-
-		// 后台续约注册；一旦丢失所有权，触发 runCancel 让整个进程收敛退出。
-		registrationCtx, registrationCancel := context.WithCancel(context.Background())
-		defer registrationCancel()
-		go startWorkerRegistrationRenewLoop(
-			registrationCtx,
-			mysqlStore,
-			resolvedWorkerID,
-			sessionID,
-			effectiveWorkerRegistrationRenewInterval(a.cfg, registrationTTL),
-			registrationTTL,
-			func() {
-				// 续约返回 !ok 表示失租：当前 session 已不再拥有该 worker_id。
-				// 通过 runCancel 触发 Run 全链路收敛退出，避免失租后继续执行任务。
-				registrationOwnershipLost.Store(true)
-				runCancel()
-			},
-		)
-		defer func() {
-			// 退出时尽力释放注册，减少 stale registration 的持续时间。
-			releaseCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			if err := mysqlStore.ReleaseWorkerRegistration(releaseCtx, resolvedWorkerID, sessionID); err != nil {
-				log.Printf("worker registration release failed worker=%s session=%s err=%v", resolvedWorkerID, sessionID, err)
-			}
-		}()
-		go func() {
-			// runCtx 结束后主动停止续约协程，避免 goroutine 泄露。
-			<-runCtx.Done()
-			registrationCancel()
-		}()
+		defer releaseReg()
 	}
 
 	// cluster 相关注入集中在一个函数，保持主流程可读性。
@@ -328,18 +290,13 @@ func (a *App) Run(ctx context.Context) error {
 		runnerOpts = append(runnerOpts, replication.WithUploader(uploader, a.cfg.UploadPrefix), replication.WithObjectDeleter(uploader), replication.WithUploadTimeout(time.Duration(a.cfg.Meta.Timeout.UploadSec)*time.Second))
 	}
 
+	if a.cfg.MetaDSN == "" {
+		opts, runnerOpts = standaloneStoreRunOptions(a.cfg, uploadConfigured, opts, runnerOpts)
+	}
 	// 先组装 scheduler，再根据 worker 开关决定是否挂载 runner。
 	// data_dir 与 runner 落盘目录相同，files API 在 binlog_files 为空时扫描这里。
 	opts = append(opts, tasks.WithDataDir(a.cfg.DataDir))
 	if a.cfg.MetaDSN == "" && strings.TrimSpace(a.cfg.DataDir) != "" {
-		// ADR 0010 §Single writer: one standalone process per data_dir, before
-		// anything in it is read or written.
-		unlock, err := lockDataDir(a.cfg.DataDir)
-		if err != nil {
-			log.Printf("startup refused: %v", err)
-			return err
-		}
-		defer unlock()
 		// Standalone: findings live next to the backups and survive a restart.
 		opts = append(opts, tasks.WithFindingStore(tasks.NewFileFindingStore(filepath.Join(a.cfg.DataDir, tasks.FindingFileName))))
 		if a.cfg.Standalone.TaskRecords != "off" {

@@ -33,7 +33,7 @@ func NextResumePosition(dataDir string, task Task, checkpoint binlog.Checkpoint,
 		return binlog.Checkpoint{}, false
 	}
 	pos := checkpoint.Pos
-	if task.Epoch > 1 && pos > 4 {
+	if task.Epoch > 1 && !task.KeepLocalSegments && pos > 4 {
 		pos = 4
 	}
 	out := binlog.Checkpoint{

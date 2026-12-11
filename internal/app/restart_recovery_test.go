@@ -11,7 +11,7 @@ import (
 )
 
 func TestApp_StandaloneResumesPersistedRunningTask(t *testing.T) {
-	store := &fakeAppMetaStore{listTasks: []tasks.Task{{
+	store := &fakeAppMetaStore{acquireOK: true, renewOK: true, listTasks: []tasks.Task{{
 		ID:         "19",
 		Name:       "restart-recovery",
 		ClusterKey: "restart-recovery",
@@ -61,7 +61,7 @@ func TestApp_StandaloneResumesPersistedRunningTask(t *testing.T) {
 }
 
 func TestApp_StandaloneDoesNotResumeTaskUsingMetadataEndpoint(t *testing.T) {
-	store := &fakeAppMetaStore{listTasks: []tasks.Task{{
+	store := &fakeAppMetaStore{acquireOK: true, renewOK: true, listTasks: []tasks.Task{{
 		ID:         "unsafe-19",
 		Name:       "metadata-source-conflict",
 		ClusterKey: "metadata-source-conflict",

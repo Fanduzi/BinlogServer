@@ -11,13 +11,13 @@
   },
   "files": {
     "internal/api/handlers_tasks.go": 1627,
-    "internal/app/app.go": 1527,
+    "internal/app/app.go": 1451,
     "internal/assurance/chain.go": 826,
     "internal/assurance/mutants/kill.go": 897,
     "internal/assurance/verify.go": 1816,
     "internal/config/config.go": 1122,
     "internal/meta/health_store.go": 896,
-    "internal/meta/mysql_store.go": 1570,
+    "internal/meta/mysql_store.go": 1568,
     "internal/ownership/step.go": 828,
     "internal/replication/mysql_runner.go": 3517,
     "internal/tasks/evaluator.go": 1637,
@@ -49,7 +49,7 @@
     "internal/upload/s3_uploader_test.go": 1094
   },
   "complex_functions": {
-    "internal/app:App.Run": 77,
+    "internal/app:App.Run": 76,
     "internal/assurance:Chain.CheckBody": 42,
     "internal/assurance:closes": 56,
     "internal/binlog:ScanOpenTail": 43,
@@ -57,8 +57,8 @@
     "internal/healthstore/storetest:Run": 59,
     "internal/ownership:CheckStep": 69,
     "internal/replication:MySQLRunner.enrollSealedUploads": 52,
-    "internal/replication:MySQLRunner.resolveRunStart": 46,
-    "internal/tasks:Evaluator.evaluate": 50,
+    "internal/replication:MySQLRunner.resolveRunStart": 45,
+    "internal/tasks:Evaluator.evaluate": 48,
     "internal/tasks:Scheduler.runTask": 68,
     "internal/tasks:Scheduler.settleForeignStop": 44,
     "internal/tasks:Scheduler.startTask": 75,
@@ -80,20 +80,19 @@
     "internal/tasks:TestStandaloneRestart_DiscoversLeftoverDirectories": 52
   },
   "long_functions": {
-    "internal/app:App.Run": 331,
+    "internal/app:App.Run": 297,
     "internal/config:LoadConfigWithEncryption": 275,
     "internal/healthstore/storetest:Run": 196,
     "internal/replication:MySQLRunner.enrollSealedUploads": 154,
-    "internal/replication:MySQLRunner.resolveRunStart": 160,
-    "internal/tasks:Evaluator.evaluate": 154,
+    "internal/replication:MySQLRunner.resolveRunStart": 155,
     "internal/tasks:Scheduler.runTask": 194,
     "internal/tasks:Scheduler.startTask": 271,
     "internal/tasks:planLegacyFailback": 216
   },
   "statement_functions": {
-    "internal/app:App.Run": 188,
+    "internal/app:App.Run": 175,
     "internal/config:LoadConfigWithEncryption": 111,
-    "internal/tasks:Evaluator.evaluate": 116,
+    "internal/tasks:Evaluator.evaluate": 108,
     "internal/tasks:Scheduler.runTask": 117,
     "internal/tasks:Scheduler.startTask": 204,
     "internal/tasks:planLegacyFailback": 151

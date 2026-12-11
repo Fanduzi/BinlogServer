@@ -214,21 +214,9 @@ func (r *MySQLRunner) resolveRunStart(ctx context.Context, task tasks.Task) (*ru
 		return nil, err
 	}
 
-	// A task already damaged by a stale GTID re-dump has a segment that
-	// rotates to its own or an older file, or an event position that goes
-	// backwards inside one segment. Out-of-order GTIDs are normal on a
-	// replica and are not that damage. Starting again would drop more
-	// transactions. Refuse before opening another dump.
-	scanDir := segmentDir
-	if scanDir == "" {
-		scanDir = filepath.Join(r.dataDir, task.ID)
-	}
-	claimedGTID := ""
-	if checkpointExists {
-		claimedGTID = strings.TrimSpace(stored.GTIDSet)
-	}
-	if problem, found := binlog.LedgerAt(scanDir).Damage(claimedGTID, tasks.StartGTIDText(task), flavor); found {
-		return nil, tasks.NewPermanentError(tasks.CodeStorageInconsistent, problem.Message)
+	stored, checkpointExists, err = r.verifyAndSeedRunStart(ctx, task, segmentDir, flavor, start, stored, checkpointExists)
+	if err != nil {
+		return nil, err
 	}
 	return &runStart{
 		sourceServerUUID: session.active,
@@ -244,4 +232,46 @@ func (r *MySQLRunner) resolveRunStart(ctx context.Context, task tasks.Task) (*ru
 		trackGTID:        trackGTID,
 		session:          session,
 	}, nil
+}
+
+// verifyAndSeedRunStart refuses damaged local chains before opening a dump and
+// seeds the checkpoint store for disk-resumed standalone tasks so checkpoint
+// endpoints and metrics are populated even on a quiet source.
+func (r *MySQLRunner) verifyAndSeedRunStart(
+	ctx context.Context,
+	task tasks.Task,
+	segmentDir string,
+	flavor string,
+	start tasks.StartConfig,
+	stored binlog.Checkpoint,
+	checkpointExists bool,
+) (binlog.Checkpoint, bool, error) {
+	// A task already damaged by a stale GTID re-dump has a segment that
+	// rotates to its own or an older file, or an event position that goes
+	// backwards inside one segment. Out-of-order GTIDs are normal on a
+	// replica and are not that damage. Starting again would drop more
+	// transactions. Refuse before opening another dump.
+	scanDir := segmentDir
+	if scanDir == "" {
+		scanDir = filepath.Join(r.dataDir, task.ID)
+	}
+	claimedGTID := ""
+	if checkpointExists {
+		claimedGTID = strings.TrimSpace(stored.GTIDSet)
+	}
+	if problem, found := binlog.LedgerAt(scanDir).Damage(claimedGTID, tasks.StartGTIDText(task), flavor); found {
+		return stored, checkpointExists, tasks.NewPermanentError(tasks.CodeStorageInconsistent, problem.Message)
+	}
+	if !checkpointExists && task.StartFromDisk && start.File != "" && start.Pos > 0 && r.checkpointStore != nil {
+		seedCP := binlog.Checkpoint{
+			File:    start.File,
+			Pos:     start.Pos,
+			GTIDSet: strings.TrimSpace(start.GTIDSet),
+		}
+		if err := r.checkpointStore.UpsertCheckpoint(ctx, task.ID, seedCP); err != nil {
+			return stored, checkpointExists, checkpointWriteError(err)
+		}
+		return seedCP, true, nil
+	}
+	return stored, checkpointExists, nil
 }

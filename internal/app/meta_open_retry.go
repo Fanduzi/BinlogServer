@@ -3,8 +3,11 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"os"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	mysqlDriver "github.com/go-sql-driver/mysql"
@@ -97,4 +100,82 @@ func metaStoreRunOptions(mysqlStore appMetaStore, cluster bool, opts []tasks.Opt
 		}
 	}
 	return opts, runnerOpts, leaseManager
+}
+
+// standaloneStoreRunOptions wires in-memory checkpoints and, when object upload
+// is configured, a disk-backed sealed-file catalog for standalone mode without
+// a metadata database.
+func standaloneStoreRunOptions(cfg config.Config, uploadConfigured bool, opts []tasks.Option, runnerOpts []replication.RunnerOption) ([]tasks.Option, []replication.RunnerOption) {
+	cpStore := tasks.NewMemoryCheckpointStore()
+	opts = append(opts, tasks.WithCheckpointReader(cpStore))
+	runnerOpts = append(runnerOpts, replication.WithCheckpointStore(cpStore))
+	if uploadConfigured && strings.TrimSpace(cfg.DataDir) != "" {
+		catalog := tasks.NewFileCatalogStore(cfg.DataDir)
+		opts = append(opts, tasks.WithFileStore(catalog))
+		runnerOpts = append(runnerOpts, replication.WithFileMetaStore(catalog))
+	}
+	return opts, runnerOpts
+}
+
+// acquireWorkerRegistrationForRun claims exclusive ownership of resolvedWorkerID
+// in worker_registrations and starts the background renew loop. Standalone with
+// meta_dsn uses the persisted per-data_dir node ID as session_id so a same-node
+// crash restart re-acquires immediately while a second standalone instance with
+// a different data_dir is rejected on startup.
+func acquireWorkerRegistrationForRun(
+	ctx context.Context,
+	runCtx context.Context,
+	runCancel context.CancelFunc,
+	cfg config.Config,
+	mysqlStore appMetaStore,
+	resolvedWorkerID string,
+	ownershipLost *atomic.Bool,
+) (func(), error) {
+	var (
+		sessionID string
+		err       error
+	)
+	if !isClusterMode(cfg) && strings.TrimSpace(cfg.DataDir) != "" {
+		sessionID, err = tasks.LoadOrCreateNodeID(cfg.DataDir)
+	} else {
+		sessionID, err = generateWorkerSessionID()
+	}
+	if err != nil {
+		return nil, err
+	}
+	registrationTTL := effectiveWorkerRegistrationTTL(cfg)
+	ok, err := mysqlStore.AcquireWorkerRegistration(ctx, resolvedWorkerID, sessionID, registrationTTL)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, fmt.Errorf("worker_id is already in use: %s", resolvedWorkerID)
+	}
+
+	registrationCtx, registrationCancel := context.WithCancel(context.Background())
+	go startWorkerRegistrationRenewLoop(
+		registrationCtx,
+		mysqlStore,
+		resolvedWorkerID,
+		sessionID,
+		effectiveWorkerRegistrationRenewInterval(cfg, registrationTTL),
+		registrationTTL,
+		func() {
+			ownershipLost.Store(true)
+			runCancel()
+		},
+	)
+	go func() {
+		<-runCtx.Done()
+		registrationCancel()
+	}()
+	cleanup := func() {
+		registrationCancel()
+		releaseCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := mysqlStore.ReleaseWorkerRegistration(releaseCtx, resolvedWorkerID, sessionID); err != nil {
+			log.Printf("worker registration release failed worker=%s session=%s err=%v", resolvedWorkerID, sessionID, err)
+		}
+	}
+	return cleanup, nil
 }

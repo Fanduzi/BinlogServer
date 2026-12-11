@@ -676,7 +676,7 @@ func (s *Server) handleTaskReplay(w http.ResponseWriter, r *http.Request, taskID
 		ClientHint:   hint,
 		Paths:        paths,
 		Locations:    tasks.ReplayLocations(selected),
-		Warning:      joinWarnings(warning, omitWarning),
+		Warning:      joinWarnings(warning, omitWarning, tasks.ReplayMissingWarning(selected)),
 		OmittedFiles: omitted,
 	})
 }

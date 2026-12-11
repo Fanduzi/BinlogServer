@@ -10,7 +10,7 @@ import (
 )
 
 func TestApp_RejectsTaskUsingMetadataEndpoint(t *testing.T) {
-	store := &fakeAppMetaStore{}
+	store := &fakeAppMetaStore{acquireOK: true, renewOK: true}
 	originalStoreFactory := newAppMetaStoreForRun
 	newAppMetaStoreForRun = func(config.Config) (appMetaStore, error) { return store, nil }
 	defer func() { newAppMetaStoreForRun = originalStoreFactory }()
