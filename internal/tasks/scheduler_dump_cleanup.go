@@ -110,14 +110,6 @@ func (s *Scheduler) retryPendingDumpCleanups() bool {
 		batch = append(batch, pendingKill{id: id, marker: marker, task: task})
 	}
 	s.mu.Unlock()
-	kept := batch[:0]
-	for _, item := range batch {
-		if item.marker.Held && !s.heldDumpAbandoned(item.task, item.marker) {
-			continue
-		}
-		kept = append(kept, item)
-	}
-	batch = kept
 	if killer == nil || len(batch) == 0 {
 		return false
 	}
@@ -130,6 +122,9 @@ func (s *Scheduler) retryPendingDumpCleanups() bool {
 				s.forgetPendingDumpLocked(item.id)
 				s.mu.Unlock()
 			}
+			continue
+		}
+		if item.marker.Held && !s.heldDumpAbandoned(current, item.marker) {
 			continue
 		}
 		src := current.Source
@@ -404,10 +399,36 @@ func (s *Scheduler) heldDumpAbandoned(task Task, marker DumpCleanup) bool {
 	if !marker.Held || marker.ConnectionID == 0 {
 		return false
 	}
-	if marker.Epoch != 0 && task.Epoch != 0 && marker.Epoch != task.Epoch {
-		return true
+	if marker.Epoch > 0 && task.Epoch > 0 && marker.Epoch > task.Epoch {
+		return false
 	}
 	if s.leaseManager == nil {
+		return true
+	}
+	ctx, cancel := s.withLeaseTimeout(context.Background())
+	defer cancel()
+	if view, ok := s.leaseManager.(LeaseView); ok {
+		leaseOwner, leaseEpoch, present, err := view.ViewLease(ctx, task.ID)
+		if err != nil {
+			return false
+		}
+		if present {
+			if marker.Epoch > 0 && leaseEpoch > marker.Epoch {
+				return true
+			}
+			if leaseOwner == "" || leaseEpoch <= 0 {
+				return true
+			}
+			if marker.Epoch == 0 || leaseEpoch == marker.Epoch {
+				valid, verr := s.leaseManager.Verify(ctx, task.ID, leaseOwner, leaseEpoch)
+				if verr != nil {
+					return false
+				}
+				return !valid
+			}
+		}
+	}
+	if marker.Epoch != 0 && task.Epoch != 0 && marker.Epoch != task.Epoch {
 		return true
 	}
 	owner := task.OwnerWorkerID
@@ -415,8 +436,6 @@ func (s *Scheduler) heldDumpAbandoned(task Task, marker DumpCleanup) bool {
 	if owner == "" || epoch <= 0 {
 		return true
 	}
-	ctx, cancel := s.withLeaseTimeout(context.Background())
-	defer cancel()
 	ok, err := s.leaseManager.Verify(ctx, task.ID, owner, epoch)
 	if err != nil {
 		return false

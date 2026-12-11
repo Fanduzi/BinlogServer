@@ -705,6 +705,9 @@ func (r *MySQLRunner) run(ctx context.Context, task tasks.Task, onReady func()) 
 			return newRawDumpSyncer(r, ctx, task, cfg)
 		}
 	}
+	if err := r.fenceWrite(task, "open dump"); err != nil {
+		return err
+	}
 	if err := l.releaseNotedDump(); err != nil {
 		return err
 	}
@@ -2793,7 +2796,7 @@ func purgeSplitRetention(ctx context.Context, dir string, localDays, bucketDays 
 			}
 		}
 	}
-	return removed, recordGoneLocalRetention(ctx, dir, expireLocal, expireBucket, objects)
+	return removed, recordGoneLocalRetention(ctx, dir, expireBucket, objects, removed)
 }
 
 // release deletes the bucket object for one expired sealed file before the
@@ -3068,6 +3071,8 @@ func (r *MySQLRunner) recordLocalRetention(ctx context.Context, task tasks.Task,
 		if retentionFenced(err) {
 			return err
 		}
+		r.noteRetentionRemoved(key)
+		r.noteRetentionMarkerPending(key)
 		r.failRetentionRecord(task.ID, name, "local retention wrote RETENTION_REMOVED but could not store the retention marker: "+err.Error())
 		return err
 	}
@@ -3205,7 +3210,7 @@ func retentionFenced(err error) bool {
 	return errors.Is(err, tasks.ErrWriteFenced) || errors.Is(err, ErrLeaseEpochMismatch)
 }
 
-func recordGoneLocalRetention(ctx context.Context, dir string, expireLocal, expireBucket time.Time, objects *retentionObjects) error {
+func recordGoneLocalRetention(ctx context.Context, dir string, expireBucket time.Time, objects *retentionObjects, attempted map[string]struct{}) error {
 	if objects == nil || objects.recordLocal == nil || objects.walk == nil {
 		return nil
 	}
@@ -3219,6 +3224,10 @@ func recordGoneLocalRetention(ctx context.Context, dir string, expireLocal, expi
 			if path == "" || filepath.Clean(filepath.Dir(path)) != dir {
 				continue
 			}
+			name := catalogSegmentName(row)
+			if _, seen := attempted[name]; seen {
+				continue
+			}
 			_, err := os.Stat(path)
 			if err == nil {
 				continue
@@ -3230,13 +3239,13 @@ func recordGoneLocalRetention(ctx context.Context, dir string, expireLocal, expi
 			if age.IsZero() {
 				age = row.UploadedAt
 			}
-			if age.IsZero() || !age.Before(expireLocal) || age.Before(expireBucket) {
+			if age.IsZero() || age.Before(expireBucket) {
 				continue
 			}
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if err := objects.recordLocal(catalogSegmentName(row), row); err != nil && retentionFenced(err) {
+			if err := objects.recordLocal(name, row); err != nil && retentionFenced(err) {
 				return err
 			}
 		}

@@ -209,6 +209,7 @@ type Evaluator struct {
 	// healthKnown (§28): when this holder first saw a task that has no
 	// task_health row. Process-local; a row replaces it.
 	healthKnown map[string]time.Time
+	staleGrace  staleGraceState
 	// delegated (§30): tasks whose chain_owner is this node, so a released
 	// lease is still ours to evaluate. A holder or delegated write sets it;
 	// a fenced delegated write clears it. mayEvaluate reads it and does not
@@ -286,6 +287,9 @@ func (e *Evaluator) adoptEarlySignals() {
 	for _, f := range early {
 		b.forget(f.TaskID, f.Kind, f.Subject)
 		e.Signal(f.TaskID, f.Kind, f.Subject, false, f.Detail)
+	}
+	if !e.separateLegacyStore() {
+		b.forgetSyncedManaged(e.reg)
 	}
 	// TASK_UNADOPTED the legacy sink raised before the evaluator took over
 	// (reconcileUnadoptedLegacy) is handed over: resolved in the legacy

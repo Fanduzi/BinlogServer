@@ -568,21 +568,19 @@ func (s *Scheduler) ListFindings(ctx context.Context, taskID string, includeReso
 	b := s.findings
 	b.mu.Lock()
 	store := b.store
-	var local []Finding
-	for k, f := range b.open {
-		if k.task == taskID {
-			local = append(local, f)
-		}
-	}
 	b.mu.Unlock()
 	var stored []Finding
 	var err error
+	storeOK := false
 	if store != nil {
 		stored, err = s.boundedStoreListFindings(ctx, store, taskID, includeResolved, limit)
 		if errors.Is(err, ErrFindingStoreAbsent) {
 			stored, err = nil, nil
+		} else if err == nil {
+			storeOK = true
 		}
 	}
+	local := b.localOpenForMerge(taskID, storeOK)
 	var merr error
 	local, merr = s.appendManagedFindings(ctx, taskID, local)
 	if merr != nil {
@@ -614,19 +612,19 @@ func (s *Scheduler) OpenFindings(ctx context.Context, limit int) ([]Finding, err
 	b := s.findings
 	b.mu.Lock()
 	store := b.store
-	local := make([]Finding, 0, len(b.open))
-	for _, f := range b.open {
-		local = append(local, f)
-	}
 	b.mu.Unlock()
 	var stored []Finding
 	var err error
+	storeOK := false
 	if store != nil {
 		stored, err = store.ListOpenFindings(ctx, limit)
 		if errors.Is(err, ErrFindingStoreAbsent) {
 			stored, err = nil, nil
+		} else if err == nil {
+			storeOK = true
 		}
 	}
+	local := b.localOpenForMerge("", storeOK)
 	if e := s.healthEval.Load(); e != nil {
 		seen := map[string]bool{}
 		ids := make([]string, 0)
@@ -778,18 +776,20 @@ func (s *Scheduler) OpenFindingCounts(ctx context.Context) (map[string]int, erro
 	b := s.findings
 	b.mu.Lock()
 	store := b.store
-	out := make(map[string]int)
-	openKeys := make(map[findingKey]struct{}, len(b.open))
-	for key := range b.open {
-		out[key.task]++
-		openKeys[key] = struct{}{}
+	var openKeys map[findingKey]struct{}
+	e := s.healthEval.Load()
+	if e != nil && e.separateLegacyStore() {
+		openKeys = make(map[findingKey]struct{}, len(b.open))
+		for key := range b.open {
+			openKeys[key] = struct{}{}
+		}
 	}
 	b.mu.Unlock()
-	if e := s.healthEval.Load(); e != nil && e.separateLegacyStore() {
+	if e != nil && e.separateLegacyStore() {
 		return s.standaloneOpenFindingCounts(ctx, store, openKeys, e)
 	}
 	if store == nil {
-		return out, nil
+		return b.localOpenCounts(false), nil
 	}
 	var stored map[string]int
 	var err error
@@ -803,9 +803,11 @@ func (s *Scheduler) OpenFindingCounts(ctx context.Context) (map[string]int, erro
 			stored[f.TaskID]++
 		}
 	}
+	storeOK := err == nil
 	if errors.Is(err, ErrFindingStoreAbsent) {
-		return out, nil
+		storeOK, stored, err = false, nil, nil
 	}
+	out := b.localOpenCounts(storeOK)
 	for task, n := range stored {
 		if n > out[task] {
 			out[task] = n

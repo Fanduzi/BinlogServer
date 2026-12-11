@@ -79,3 +79,25 @@ func TestTaskNoProgressDerive(t *testing.T) {
 		})
 	}
 }
+
+func TestTaskNoProgressUnownedDetailNamesBothThresholds(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	f := noProgressFacts(now, &TaskFacts{
+		State:      "LEASE_DEGRADED",
+		Desired:    desiredRun,
+		StateSince: now.Add(-10 * time.Second),
+	})
+	f.NoProgressAfter = 120 * time.Second
+	f.UnownedAfter = 5 * time.Second
+	got := DefaultRegistry()[TaskNoProgress].Derive(f)
+	if len(got) != 1 {
+		t.Fatalf("derived %+v, want 1", got)
+	}
+	detail := got[0].Detail
+	if !strings.Contains(detail, "unowned_after 5s") || !strings.Contains(detail, "no_progress_after 2m0s") {
+		t.Fatalf("detail %q should name both unowned_after 5s and no_progress_after 2m0s", detail)
+	}
+	if strings.Contains(detail, "no_progress_after 5s") {
+		t.Fatalf("detail %q must not report unowned_after as no_progress_after", detail)
+	}
+}

@@ -200,3 +200,147 @@ func TestOnlineMigrateUpWritesRetentionMarkerWithoutSecondEvent(t *testing.T) {
 		t.Fatal("marker still NULL after the column appeared")
 	}
 }
+
+type transientMarkCatalog struct {
+	*purgeCatalog
+	markErr error
+}
+
+func (c *transientMarkCatalog) MarkRetentionRemoved(ctx context.Context, taskID, fileName string, epoch int64, at time.Time) error {
+	if c.markErr != nil {
+		return c.markErr
+	}
+	return c.purgeCatalog.MarkRetentionRemoved(ctx, taskID, fileName, epoch, at)
+}
+
+func TestSplitRetentionTransientMarkerFailureDoesNotDuplicateEvent(t *testing.T) {
+	dir := t.TempDir()
+	taskID := "task-1"
+	taskDir := filepath.Join(dir, taskID)
+	if err := os.MkdirAll(taskDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mid := time.Now().Add(-2 * 24 * time.Hour)
+	midPath := filepath.Join(taskDir, "mysql-bin.000001")
+	if err := os.WriteFile(midPath, []byte("mid"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(midPath, mid, mid); err != nil {
+		t.Fatal(err)
+	}
+	catalog := &transientMarkCatalog{
+		markErr: errors.New("Error 2013: lost connection"),
+		purgeCatalog: &purgeCatalog{rows: map[string]tasks.BinlogFile{
+			"mysql-bin.000001": {
+				TaskID: taskID, FileName: "mysql-bin.000001", FilePath: midPath,
+				State: "SEALED", UploadState: "UPLOADED", ObjectKey: "mid-object",
+				Checksum: tasks.ChecksumMatch, SealedAt: mid, Epoch: 1,
+			},
+		}},
+	}
+	runner := NewMySQLRunner(dir, WithFileMetaStore(catalog), WithObjectDeleter(&purgeDeleter{}))
+	rec := bindRecorder(runner)
+	task := tasks.Task{
+		ID: taskID, Epoch: 1, Storage: tasks.Storage{RetentionDays: 7, LocalRetentionDays: 1, BucketRetentionDays: 7},
+	}
+	open := func(name string) {
+		t.Helper()
+		file, _, _, err := runner.openBinlogWriter(context.Background(), task, name, 4, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = file.Close()
+	}
+
+	// Pass 1: event succeeds, marker write fails transiently.
+	open("mysql-bin.000009")
+	if n := countRetentionRemoved(catalog.events, "mysql-bin.000001"); n != 1 {
+		t.Fatalf("pass 1 events=%d, want 1", n)
+	}
+	if _, ok := rec.has(taskID, tasks.FindingRetentionRecordFailed, "mysql-bin.000001"); !ok {
+		t.Fatalf("expected RETENTION_RECORD_FAILED open after pass 1")
+	}
+
+	// Pass 2: marker still fails transiently; must NOT append a second RETENTION_REMOVED event.
+	open("mysql-bin.000010")
+	if n := countRetentionRemoved(catalog.events, "mysql-bin.000001"); n != 1 {
+		t.Fatalf("pass 2 events=%d, want 1", n)
+	}
+
+	// Pass 3: marker write recovers; writes marker only and clears RETENTION_RECORD_FAILED.
+	catalog.markErr = nil
+	open("mysql-bin.000011")
+	if n := countRetentionRemoved(catalog.events, "mysql-bin.000001"); n != 1 {
+		t.Fatalf("pass 3 events=%d, want 1", n)
+	}
+	if catalog.rows["mysql-bin.000001"].RetentionRemovedAt == nil {
+		t.Fatal("expected retention marker set after recovery")
+	}
+	if _, ok := rec.has(taskID, tasks.FindingRetentionRecordFailed, "mysql-bin.000001"); ok {
+		t.Fatalf("expected RETENTION_RECORD_FAILED cleared after recovery")
+	}
+}
+
+func TestSplitRetentionCatchUpMatchesMtimeDeletedRowWithRecentSealedAt(t *testing.T) {
+	dir := t.TempDir()
+	taskID := "task-1"
+	taskDir := filepath.Join(dir, taskID)
+	if err := os.MkdirAll(taskDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	oldMtime := now.Add(-3 * 24 * time.Hour)
+	segPath := filepath.Join(taskDir, "mysql-bin.000001")
+	if err := os.WriteFile(segPath, []byte("old-mtime"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(segPath, oldMtime, oldMtime); err != nil {
+		t.Fatal(err)
+	}
+	// SealedAt is recent (newer than expireLocal) while file mtime is expired.
+	catalog := &purgeCatalog{
+		appendErr: errors.New("transient event error"),
+		rows: map[string]tasks.BinlogFile{
+			"mysql-bin.000001": {
+				TaskID: taskID, FileName: "mysql-bin.000001", FilePath: segPath,
+				State: "SEALED", UploadState: "UPLOADED", ObjectKey: "obj-1",
+				Checksum: tasks.ChecksumMatch, SealedAt: now, Epoch: 1,
+			},
+		},
+	}
+	runner := NewMySQLRunner(dir, WithFileMetaStore(catalog), WithObjectDeleter(&purgeDeleter{}))
+	rec := bindRecorder(runner)
+	task := tasks.Task{
+		ID: taskID, Epoch: 1, Storage: tasks.Storage{RetentionDays: 7, LocalRetentionDays: 1, BucketRetentionDays: 7},
+	}
+	open := func(name string) {
+		t.Helper()
+		file, _, _, err := runner.openBinlogWriter(context.Background(), task, name, 4, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = file.Close()
+	}
+
+	// Pass 1 deletes the local file by mtime, but recording fails transiently.
+	open("mysql-bin.000009")
+	if _, err := os.Stat(segPath); !os.IsNotExist(err) {
+		t.Fatalf("expected file deleted by mtime, stat err=%v", err)
+	}
+	if _, ok := rec.has(taskID, tasks.FindingRetentionRecordFailed, "mysql-bin.000001"); !ok {
+		t.Fatalf("expected RETENTION_RECORD_FAILED open after pass 1")
+	}
+
+	// Pass 2 must catch up the deleted row even though SealedAt >= expireLocal.
+	catalog.appendErr = nil
+	open("mysql-bin.000010")
+	if n := countRetentionRemoved(catalog.events, "mysql-bin.000001"); n != 1 {
+		t.Fatalf("catch-up events=%d, want 1", n)
+	}
+	if catalog.rows["mysql-bin.000001"].RetentionRemovedAt == nil {
+		t.Fatal("expected retention marker set on catch-up")
+	}
+	if _, ok := rec.has(taskID, tasks.FindingRetentionRecordFailed, "mysql-bin.000001"); ok {
+		t.Fatalf("expected RETENTION_RECORD_FAILED cleared on catch-up")
+	}
+}

@@ -220,6 +220,9 @@ func (s *Scheduler) yieldLostLeaseLocked(id string, epoch int64) {
 	if task.Epoch != epoch {
 		return
 	}
+	if marker, ok := s.pendingDumps[id]; ok && marker.Held && marker.Epoch > epoch {
+		delete(s.pendingDumps, id)
+	}
 	task.State = StateStopped
 	task.OwnerWorkerID = ""
 	task.Epoch = 0

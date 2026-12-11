@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"binlog_server/internal/binlog"
+	"binlog_server/internal/healthstore"
 
 	"golang.org/x/time/rate"
 )
@@ -38,15 +39,16 @@ type Rehasher struct {
 	limiter *rate.Limiter
 	chunk   int
 
-	mu               sync.Mutex
-	cursorTask       string
-	cursorSeg        string
-	loaded           bool
-	queue            []rehashTarget
-	batchCursor      bool
-	unsavedSteps     int
-	lastCursorSaveAt time.Time
-	cursorDirty      bool
+	mu                       sync.Mutex
+	cursorTask               string
+	cursorSeg                string
+	loaded                   bool
+	queue                    []rehashTarget
+	batchCursor              bool
+	unsavedSteps             int
+	lastCursorSaveAt         time.Time
+	cursorDirty              bool
+	cursorSchemaAbsentLogged bool
 
 	bytes, segments, mismatches, unavailable atomic.Int64
 }
@@ -189,9 +191,26 @@ func (r *Rehasher) flushCursor(ctx context.Context) {
 	r.lastCursorSaveAt = time.Now()
 	r.mu.Unlock()
 	if cs := r.e.cfg.RehashCursor; cs != nil {
-		if err := cs.SaveRehashCursor(ctx, taskID, seg); err != nil && !errors.Is(err, context.Canceled) {
-			log.Printf("rehash cursor save: %v", err)
+		err := cs.SaveRehashCursor(ctx, taskID, seg)
+		if err == nil {
+			r.mu.Lock()
+			r.cursorSchemaAbsentLogged = false
+			r.mu.Unlock()
+			return
 		}
+		if errors.Is(err, context.Canceled) {
+			return
+		}
+		if errors.Is(err, healthstore.ErrSchemaAbsent) {
+			r.mu.Lock()
+			already := r.cursorSchemaAbsentLogged
+			r.cursorSchemaAbsentLogged = true
+			r.mu.Unlock()
+			if already {
+				return
+			}
+		}
+		log.Printf("rehash cursor save: %v", err)
 	}
 }
 

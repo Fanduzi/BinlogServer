@@ -10,6 +10,67 @@ import (
 	"binlog_server/internal/healthstore"
 )
 
+// localOpenForMerge returns in-memory open findings to merge with a store read.
+// When storeOK is true, only unsaved or in-flight local writes are merged so
+// rows closed by another node are not resurrected from a startup snapshot.
+func (b *findingBook) localOpenForMerge(taskID string, storeOK bool) []Finding {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !storeOK || b.inflight > 0 {
+		out := make([]Finding, 0, len(b.open))
+		for k, f := range b.open {
+			if taskID == "" || k.task == taskID {
+				out = append(out, f)
+			}
+		}
+		return out
+	}
+	if len(b.pending) == 0 {
+		return nil
+	}
+	var out []Finding
+	for _, op := range b.pending {
+		if op.resolve || (taskID != "" && op.finding.TaskID != taskID) {
+			continue
+		}
+		key := findingKey{op.finding.TaskID, op.finding.Kind, op.finding.Subject}
+		if f, ok := b.open[key]; ok {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func (b *findingBook) localOpenCounts(storeOK bool) map[string]int {
+	out := make(map[string]int)
+	for _, f := range b.localOpenForMerge("", storeOK) {
+		out[f.TaskID]++
+	}
+	return out
+}
+
+func (b *findingBook) forgetSyncedManaged(reg health.Registry) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for k := range b.open {
+		if reg[health.Kind(k.kind)].Managed && !b.hasUnsavedOpenLocked(k) {
+			delete(b.open, k)
+		}
+	}
+}
+
+func (b *findingBook) hasUnsavedOpenLocked(key findingKey) bool {
+	if b.inflight > 0 {
+		return true
+	}
+	for _, op := range b.pending {
+		if !op.resolve && (findingKey{op.finding.TaskID, op.finding.Kind, op.finding.Subject}) == key {
+			return true
+		}
+	}
+	return false
+}
+
 // notePersistFailureLocked records that the store does not hold this task's
 // latest state. Caller holds s.mu.
 func (s *Scheduler) notePersistFailureLocked(id string, state State, err error) {

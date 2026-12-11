@@ -841,7 +841,7 @@ func (s *Scheduler) syncTasksFromStore() error {
 				mem.FailedSpecRevision = task.FailedSpecRevision
 				mem.RetryAttempt = task.RetryAttempt
 				mem.ConsecutiveSourceFailures = task.ConsecutiveSourceFailures
-				if task.PendingDumpCleanup != nil {
+				if task.PendingDumpCleanup != nil && (task.Epoch == 0 || mem.Epoch == 0 || task.Epoch <= mem.Epoch) {
 					mem.PendingDumpCleanup = task.PendingDumpCleanup
 				}
 				s.tasks[task.ID] = s.overlayPendingDumpLocked(mem)

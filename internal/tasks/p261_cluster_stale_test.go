@@ -454,3 +454,96 @@ func TestStandaloneClusterPathDoesNotOpenHealthStale(t *testing.T) {
 		t.Fatalf("standalone _cluster open %+v, want the signal and no HEALTH_STALE", open)
 	}
 }
+
+func TestClusterHealthStaleGraceAfterMetaOutage(t *testing.T) {
+	c := newStaleCluster(t)
+	healthy := c.putOwned("1", "n2", 1, c.start, true)
+	dead := c.putOwned("2", "n3", 1, c.start, true)
+	_, e1 := c.node("n1", []Task{healthy, dead}, false)
+	ctx := context.Background()
+
+	if err := e1.SweepNow(ctx); err != nil {
+		t.Fatalf("initial sweep: %v", err)
+	}
+	if got := staleOpen(t, c.hs); len(got) != 0 {
+		t.Fatalf("initial sweep opened %+v", got)
+	}
+
+	// Simulate meta outage longer than stale_after (125s).
+	c.rec.mu.Lock()
+	c.rec.listErr = errors.New("meta unreachable")
+	c.rec.mu.Unlock()
+	c.advance(10 * time.Second)
+	if err := e1.SweepNow(ctx); err == nil {
+		t.Fatal("expected error during outage")
+	}
+
+	c.advance(3 * time.Minute)
+	c.rec.mu.Lock()
+	c.rec.listErr = nil
+	c.rec.mu.Unlock()
+
+	// First sweep after recovery skips HEALTH_STALE so healthy owners can refresh.
+	if err := e1.SweepNow(ctx); err != nil {
+		t.Fatalf("first recovery sweep: %v", err)
+	}
+	if got := staleOpen(t, c.hs); len(got) != 0 {
+		t.Fatalf("first recovery sweep falsely opened HEALTH_STALE: %+v", got)
+	}
+
+	// Healthy owner refreshes task 1 during the grace sweep; task 2 stays stale.
+	c.hs.mu.Lock()
+	row := c.hs.health["1"]
+	row.EvaluatedAt = c.now()
+	c.hs.health["1"] = row
+	c.hs.mu.Unlock()
+
+	c.advance(time.Minute)
+	if err := e1.SweepNow(ctx); err != nil {
+		t.Fatalf("post-grace sweep: %v", err)
+	}
+	got := staleOpen(t, c.hs)
+	if len(got) != 1 || got[0].Subject != "2" {
+		t.Fatalf("post-grace HEALTH_STALE = %+v, want only dead task 2", got)
+	}
+}
+
+func TestClusterHealthStaleGraceAfterHostPause(t *testing.T) {
+	c := newStaleCluster(t)
+	healthy := c.putOwned("1", "n2", 1, c.start, true)
+	dead := c.putOwned("2", "n3", 1, c.start, true)
+	_, e1 := c.node("n1", []Task{healthy, dead}, false)
+	ctx := context.Background()
+
+	if err := e1.SweepNow(ctx); err != nil {
+		t.Fatalf("initial sweep: %v", err)
+	}
+	if got := staleOpen(t, c.hs); len(got) != 0 {
+		t.Fatalf("initial sweep opened %+v", got)
+	}
+
+	// Host/VM pause longer than stale_after with no ListHealth error.
+	c.advance(4 * time.Minute)
+	if err := e1.SweepNow(ctx); err != nil {
+		t.Fatalf("first post-pause sweep: %v", err)
+	}
+	if got := staleOpen(t, c.hs); len(got) != 0 {
+		t.Fatalf("first post-pause sweep falsely opened HEALTH_STALE: %+v", got)
+	}
+
+	// Healthy task 1 refreshes during grace; dead task 2 does not.
+	c.hs.mu.Lock()
+	row := c.hs.health["1"]
+	row.EvaluatedAt = c.now()
+	c.hs.health["1"] = row
+	c.hs.mu.Unlock()
+
+	c.advance(time.Minute)
+	if err := e1.SweepNow(ctx); err != nil {
+		t.Fatalf("second post-pause sweep: %v", err)
+	}
+	got := staleOpen(t, c.hs)
+	if len(got) != 1 || got[0].Subject != "2" {
+		t.Fatalf("post-pause HEALTH_STALE = %+v, want only dead task 2", got)
+	}
+}

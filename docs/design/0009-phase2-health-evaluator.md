@@ -1338,8 +1338,8 @@ QA 在 01d6c6fa 上跑 sc5（两节点集群，meta 进程 `kill -STOP` 12s，�
 - `listBinlogFiles` 的 SELECT 不改（sqlmock 钉着那条语句）。标记用旁路查询：`ListRetentionMarkers`（本任务 `retention_removed_at IS NOT NULL` 的 `source_file, epoch`）和单行是否已标记。
 - 1054：进程内记住缺列，打**一条** WARN，之后每次 sweep / 下一次写入再探。缺列是 schema 6–9 的支持路径，**不**对每个文件开 `RETENTION_RECORD_FAILED`。幂等退化为进程内集合；重启后同一文件可能再写一条 `RETENTION_REMOVED`。事件是审计，finding 不因此常开。
   - 评审定案（§26.9 (b)）：没有 000010 时，每次进程重启后的第一轮回补会给本目录里每一条「本地已删、仍在桶窗口内、checksum match 的 `UPLOADED` 行」各再写一条 `RETENTION_REMOVED`，不只是刚删的那个文件。重复的是审计事件，不是 finding，也不改任何备份状态，所以接受；运维要去重时按 `(task_id, message)` 取最早一条，或者 `./migrate up` 到 10。
-- 顺序：先写事件，再写标记。事件失败则标记保持空，下一轮重试，审计不会丢。事件成功、标记失败：下一轮会再写一条事件然后写上标记（重复一条，好过丢掉）。标记已有则跳过事件。
-- 回补：之后的一轮里，本任务目录下 `file_path` 已不在、仍在桶窗口内、checksum 为 match 的 `UPLOADED` 行，标记为空，补事件和标记。覆盖「删完文件、记下之前崩溃」以及旧二进制已经删掉的文件。升级后第一轮可能集中写一批事件，和 #209「旧行下一轮清掉」同一类。`file_path` 不在本目录的行（别的 worker、只有对象）不标。
+- 顺序：先写事件，再写标记。事件失败则标记保持空，下一轮重试，审计不会丢。事件成功、标记瞬时失败：同进程把该 key 记为待补标记，下一轮只重试写标记，不重复追加 `RETENTION_REMOVED`；只有跨进程重启时才可能补写一条事件。标记已有则跳过事件。
+- 回补：之后的一轮里，本任务目录下 `file_path` 已不在、仍在桶窗口内（不再额外要求 `sealed_at < expireLocal`，与本地按文件 `mtime` 删除保持一致）、checksum 为 match 的 `UPLOADED` 行，标记为空，补事件和标记。覆盖「删完文件、记下之前崩溃」以及旧二进制已经删掉的文件。升级后第一轮可能集中写一批事件，和 #209「旧行下一轮清掉」同一类。`file_path` 不在本目录的行（别的 worker、只有对象）不标。
 
 ### 26.3 事件与 RETENTION_RECORD_FAILED
 

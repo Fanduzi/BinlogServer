@@ -285,7 +285,12 @@ func noProgress(f *Facts) (time.Duration, string, bool) {
 		return 0, "", false // a node with no runner keeps no progress book
 	}
 	after = unownedQuietAfter(f)
-	threshold = " (no_progress_after " + after.String() + ")"
+	np := noProgressAfter(f)
+	if f.UnownedAfter > 0 && after != np {
+		threshold = " (unowned_after " + after.String() + ", no_progress_after " + np.String() + ")"
+	} else {
+		threshold = " (no_progress_after " + after.String() + ")"
+	}
 	idle := f.Now.Sub(t.StateSince)
 	if idle < after {
 		return 0, "", false

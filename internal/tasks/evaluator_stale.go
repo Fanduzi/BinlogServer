@@ -11,6 +11,13 @@ import (
 	"binlog_server/internal/ownership"
 )
 
+type staleGraceState struct {
+	errSince    time.Time
+	lastAt      time.Time
+	graceUntil  time.Time
+	hadFreshRow bool
+}
+
 // configuredNoProgress is the live-owner TASK_NO_PROGRESS threshold. It stays
 // the configured value (default 120s). It is not clamped to the RTO bound.
 func (e *Evaluator) configuredNoProgress() time.Duration {
@@ -57,23 +64,32 @@ func (e *Evaluator) staleFacts(ctx context.Context, facts *health.Facts) error {
 		now = storeNow
 		facts.Now = storeNow
 	}
+	staleAfter := e.staleAfter()
+	if e.shouldSkipStaleSweep(now, staleAfter) {
+		return errNotResponsible
+	}
 	byID := make(map[string]time.Time, len(rows))
 	for _, h := range rows {
 		byID[h.TaskID] = h.EvaluatedAt
 	}
 	evaluated := make(map[string]time.Time, len(ids))
 	haveRow := make(map[string]bool, len(ids))
+	hadFresh := false
 	for _, id := range ids {
 		if ts, ok := byID[id]; ok && !ts.IsZero() {
 			evaluated[id] = ts
 			haveRow[id] = true
+			if now.Sub(ts) < staleAfter {
+				hadFresh = true
+			}
 			continue
 		}
 		evaluated[id] = time.Time{}
 	}
+	e.noteStaleSuccess(now, hadFresh)
 	facts.HealthEvaluatedAt = evaluated
 	facts.HealthKnownSince = e.noteHealthKnown(ids, haveRow, now)
-	facts.StaleAfter = e.staleAfter()
+	facts.StaleAfter = staleAfter
 	facts.Complete[health.ScopeTaskState] = true
 	facts.Produced = map[health.Scope]bool{health.ScopeTaskState: true}
 	return nil
@@ -149,7 +165,48 @@ func (e *Evaluator) noteHealthKnown(ids []string, haveRow map[string]bool, now t
 	return out
 }
 
+func (e *Evaluator) shouldSkipStaleSweep(now time.Time, staleAfter time.Duration) bool {
+	sweep := e.cfg.Sweep
+	if sweep <= 0 {
+		sweep = time.Minute
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.staleGrace.errSince.IsZero() {
+		outage := now.After(e.staleGrace.errSince)
+		e.staleGrace.errSince = time.Time{}
+		if outage {
+			e.staleGrace.graceUntil = now.Add(sweep)
+			e.staleGrace.lastAt = now
+			return true
+		}
+	}
+	if !e.staleGrace.graceUntil.IsZero() && now.Before(e.staleGrace.graceUntil) {
+		e.staleGrace.lastAt = now
+		return true
+	}
+	if e.staleGrace.hadFreshRow && !e.staleGrace.lastAt.IsZero() && staleAfter > 0 && now.Sub(e.staleGrace.lastAt) >= staleAfter {
+		e.staleGrace.graceUntil = now.Add(sweep)
+		e.staleGrace.lastAt = now
+		return true
+	}
+	e.staleGrace.graceUntil = time.Time{}
+	return false
+}
+
+func (e *Evaluator) noteStaleSuccess(now time.Time, hadFresh bool) {
+	e.mu.Lock()
+	e.staleGrace.lastAt = now
+	e.staleGrace.hadFreshRow = hadFresh
+	e.mu.Unlock()
+}
+
 func (e *Evaluator) noteStaleRead(err error) {
+	e.mu.Lock()
+	if e.staleGrace.errSince.IsZero() {
+		e.staleGrace.errSince = e.cfg.Now()
+	}
+	e.mu.Unlock()
 	if e.s != nil {
 		e.s.noteMetaReach(err, false)
 	}
