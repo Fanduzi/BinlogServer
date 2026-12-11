@@ -57,10 +57,10 @@ func benchTableMapEvent(ts, startPos uint32) (*goreplication.BinlogEvent, uint32
 	body = append(body, byte(len(table)))
 	body = append(body, table...)
 	body = append(body, 0)
-	body = append(body, 2)    // column_count = 2
-	body = append(body, 3, 15) // MYSQL_TYPE_LONG, MYSQL_TYPE_VARCHAR
+	body = append(body, 2)       // column_count = 2
+	body = append(body, 3, 15)   // MYSQL_TYPE_LONG, MYSQL_TYPE_VARCHAR
 	body = append(body, 2, 0, 1) // metadata len=2, varchar max=256
-	body = append(body, 0)    // null bitmap
+	body = append(body, 0)       // null bitmap
 	return crcEvent(goreplication.TABLE_MAP_EVENT, body, startPos, ts, 0)
 }
 
@@ -332,10 +332,10 @@ func BenchmarkGTIDHotPath(b *testing.B) {
 		tx := &pool[i%poolSize]
 		for _, ev := range tx.evs {
 			if isGTID, dup := exec.isDuplicateGTID(ev); isGTID {
-				sinkBool = dup
+				sinkBool = sinkBool || dup
 			}
 			exec.note(ev)
-			sinkBool = tb.observe(ev, exec.decodeRaw, now)
+			sinkBool = sinkBool || tb.observe(ev, exec.decodeRaw, now)
 		}
 		if i&255 == 255 {
 			sinkStr = exec.current()

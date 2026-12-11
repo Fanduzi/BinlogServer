@@ -574,13 +574,17 @@ func isMySQLTableNotFoundError(err error) bool {
 	return errors.As(err, &mysqlErr) && mysqlErr.Number == 1146
 }
 
-func (s *MySQLTaskStore) loadSchemaTables(ctx context.Context) (map[string]bool, error) {
+func (s *MySQLTaskStore) loadSchemaTables(ctx context.Context) (out map[string]bool, retErr error) {
 	rows, err := s.db.QueryContext(ctx, listSchemaTablesSQL)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := make(map[string]bool)
+	defer func() {
+		if err := rows.Close(); err != nil && retErr == nil {
+			retErr = err
+		}
+	}()
+	out = make(map[string]bool)
 	for rows.Next() {
 		var name string
 		if err := rows.Scan(&name); err != nil {
@@ -591,13 +595,17 @@ func (s *MySQLTaskStore) loadSchemaTables(ctx context.Context) (map[string]bool,
 	return out, rows.Err()
 }
 
-func (s *MySQLTaskStore) loadSchemaPairs(ctx context.Context, query string) (map[string]map[string]bool, error) {
+func (s *MySQLTaskStore) loadSchemaPairs(ctx context.Context, query string) (out map[string]map[string]bool, retErr error) {
 	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := make(map[string]map[string]bool)
+	defer func() {
+		if err := rows.Close(); err != nil && retErr == nil {
+			retErr = err
+		}
+	}()
+	out = make(map[string]map[string]bool)
 	for rows.Next() {
 		var tableName, itemName string
 		if err := rows.Scan(&tableName, &itemName); err != nil {
@@ -1338,7 +1346,7 @@ func (s *MySQLTaskStore) ListSourceSwitchEvents(ctx context.Context, taskID stri
 }
 
 // ListTaskRuns 列出任务运行历史记录。
-func (s *MySQLTaskStore) ListTaskRuns(ctx context.Context, taskID string, limit int) ([]tasks.TaskRun, error) {
+func (s *MySQLTaskStore) ListTaskRuns(ctx context.Context, taskID string, limit int) (out []tasks.TaskRun, retErr error) {
 	ctx, span := startMetaSpan(ctx, "meta.mysql_store.list_task_runs")
 	defer endMetaSpan(span)
 
@@ -1353,9 +1361,13 @@ func (s *MySQLTaskStore) ListTaskRuns(ctx context.Context, taskID string, limit 
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() {
+		if err := rows.Close(); err != nil && retErr == nil {
+			retErr = err
+		}
+	}()
 
-	out := make([]tasks.TaskRun, 0)
+	out = make([]tasks.TaskRun, 0)
 	for rows.Next() {
 		var (
 			item      tasks.TaskRun
@@ -1415,7 +1427,7 @@ func (s *MySQLTaskStore) UpsertWorkerHeartbeat(ctx context.Context, hb tasks.Wor
 }
 
 // ListWorkerHeartbeats 列出 worker 心跳快照。
-func (s *MySQLTaskStore) ListWorkerHeartbeats(ctx context.Context, limit int) ([]tasks.WorkerHeartbeat, error) {
+func (s *MySQLTaskStore) ListWorkerHeartbeats(ctx context.Context, limit int) (out []tasks.WorkerHeartbeat, retErr error) {
 	ctx, span := startMetaSpan(ctx, "meta.mysql_store.list_worker_heartbeats")
 	defer endMetaSpan(span)
 
@@ -1429,8 +1441,12 @@ func (s *MySQLTaskStore) ListWorkerHeartbeats(ctx context.Context, limit int) ([
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := make([]tasks.WorkerHeartbeat, 0)
+	defer func() {
+		if err := rows.Close(); err != nil && retErr == nil {
+			retErr = err
+		}
+	}()
+	out = make([]tasks.WorkerHeartbeat, 0)
 	for rows.Next() {
 		var item tasks.WorkerHeartbeat
 		if err := rows.Scan(&item.WorkerID, &item.Host, &item.Version, &item.LastSeenAt, &item.Status); err != nil {

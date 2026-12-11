@@ -211,7 +211,7 @@ func (s *Scheduler) RecoveryWindow(taskID string) (RecoveryWindow, error) {
 		}
 		var closeErr error
 		if lf, isLocal := body.(*limitedFile); isLocal && lf != nil && lf.File != nil {
-			localPath := lf.File.Name()
+			localPath := lf.Name()
 			closeErr = body.Close()
 			if closeErr != nil {
 				return RecoveryWindow{}, closeErr

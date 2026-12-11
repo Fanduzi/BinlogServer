@@ -73,8 +73,8 @@ func TestPersistTaskLocked_ConcurrentDeleteDoesNotUpsertEmptyTask(t *testing.T) 
 
 type stubWaiverHealthStore struct {
 	healthstore.Store
-	mu       sync.Mutex
-	waived   map[health.Key]health.Waiver
+	mu        sync.Mutex
+	waived    map[health.Key]health.Waiver
 	lastFence health.Fence
 }
 

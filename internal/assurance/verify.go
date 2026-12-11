@@ -484,9 +484,9 @@ func (c *passCounter) total() int64 { return c.local + c.object }
 
 // seg is one sealed row during a pass.
 type seg struct {
-	row      VerifyRow
-	cov      Coverage
-	path     string
+	row               VerifyRow
+	cov               Coverage
+	path              string
 	size              int64 // local size from stat
 	mtime             time.Time
 	localInfo         os.FileInfo
@@ -494,12 +494,12 @@ type seg struct {
 	objSize           int64  // object size from HEAD
 	objChecksumSHA256 string // S3 x-amz-checksum-sha256 from HEAD when supported
 	hash              bool   // the object may be hashed
-	localSHA string
-	last     time.Time
-	tier     int
-	demoted  bool      // its recent work went past the recent share
-	held     bool      // forced, but already read this period with nothing changed
-	order    time.Time // last, or zero when not verified since its last change
+	localSHA          string
+	last              time.Time
+	tier              int
+	demoted           bool      // its recent work went past the recent share
+	held              bool      // forced, but already read this period with nothing changed
+	order             time.Time // last, or zero when not verified since its last change
 }
 
 // work is one scheduled content check: a local parse or an object hash.

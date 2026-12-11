@@ -17,15 +17,15 @@
     "internal/assurance/verify.go": 1816,
     "internal/config/config.go": 1122,
     "internal/meta/health_store.go": 896,
-    "internal/meta/mysql_store.go": 1994,
+    "internal/meta/mysql_store.go": 1570,
     "internal/ownership/step.go": 828,
-    "internal/replication/mysql_runner.go": 3590,
+    "internal/replication/mysql_runner.go": 3517,
     "internal/tasks/evaluator.go": 1637,
     "internal/tasks/finding.go": 1059,
     "internal/tasks/legacy_failback.go": 1023,
     "internal/tasks/scheduler.go": 1069,
     "internal/tasks/scheduler_lifecycle.go": 1631,
-    "internal/tasks/verifier.go": 837
+    "internal/tasks/verifier.go": 831
   },
   "test_files": {
     "internal/api/server_test.go": 4911,

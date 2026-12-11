@@ -37,13 +37,13 @@ type openSegment struct {
 	writer *binlog.Writer
 	tap    *segmentStreamTap
 	// name is the source file name; pos the flushed cursor.
-	name            string
-	diskNameCache   string
-	diskNameSource  string
-	pos             uint32
-	startPos  uint32
-	createdAt time.Time
-	path      string
+	name           string
+	diskNameCache  string
+	diskNameSource string
+	pos            uint32
+	startPos       uint32
+	createdAt      time.Time
+	path           string
 	// pendingFormat is the format description MySQL sends before a mid-file
 	// dump. Its end_log_pos is 0 or the original header position (126 on
 	// MySQL 8), which is behind the dump cursor. It is written once, in

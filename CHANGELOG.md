@@ -12,6 +12,17 @@ Maintenance rules:
 
 ## [Unreleased]
 
+### Added
+- 高吞吐复制与存储架构重写：新增 `rawDumpSyncer` 直读拉流与半同步批量 ACK、Linux `fdatasync(2)` 组提交、写时单遍流式 `segmentStreamTap`、`O(1)` `.seal-gtids-v1` 封存索引、并发 S3 分片上传与原生 `x-amz-checksum-sha256` 零 GET 校验。
+- 新增可选增量迁移 `000012_perf_indexes`（仅增索引，`minRequiredSchemaVersion` 仍为 11），优化目录查询与单事务 checkpoint/文件写入。
+- 新增 Prometheus 指标 `binlog_server_replication_backlog_transactions`，通过源端 GTID 与持久化 checkpoint 同快照比对反映实时积压事务数。
+
+### Changed
+- 退役经典 Vue 前端（`/ui-classic/` 与 `frontend/`）及 `sqlc` 生成层；`/ui/` 嵌入式控制台为唯一界面，API 路由切为显式 Gin 注册并流式缓存恢复窗口。
+
+### Fixed
+- 修复大文件/回放归档下载超时、空闲直读流在异步 checkpoint 失败时未及时唤醒中断、分体存储 checkpoint/stat 顺序及若干数据面与并发竞态缺陷。
+
 ## [v0.6.0] - 2026-12-06
 
 发布说明：`docs/releases/release-notes-v0.6.0.md` / `docs/releases/v0.6.0.zh-CN.md`。Schema 下限升至 11（需先停旧节点再执行 `./migrate up`；详见 `docs/releases/adr-0011-pr4.md`），`sqlc` 同步更新。
