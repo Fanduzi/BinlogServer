@@ -31,7 +31,7 @@ P2-5.4（设计 0009 §26，#353）：封存事实列缺失（1054）之后，�
 - `fenced_exec_test.go`: sqlmock：陈旧 owner 被拒、匹配/已释放/无行可写、fenced 时不跑回调。
 - `retry.go`: 重试策略适配层与执行器封装（基于 backoff v4，屏蔽第三方类型）。`IsTransientMySQLError` 与任务重试白名单共用同一组文本（deadlock、lock wait timeout、connection reset、connection refused、broken pipe、server has gone away、invalid connection、bad connection、read-only、read only、timeout、eof）。
 - `tracing.go`: metadata store tracing 开关与 span helper（默认关闭）。
-- 全部 SQL 查询统一采用手写 `database/sql` 语句（已退役早期 `sqlc`/`sqlcgen` 试点）；`ensureSchema` 通过 3 条批量 `information_schema` 查询校验 schema >= 11 结构，`taskSelectColumns` 直接包含 `pending_dump_cleanup`、`pending_delete`、`row_generation`。
+- 全部 SQL 查询统一采用手写 `database/sql` 语句（已退役早期 `sqlc`/`sqlcgen` 试点）；`ensureSchema` 通过 3 条批量 `information_schema` 查询校验 schema >= 11 结构，`taskSelectColumns` 直接包含 `pending_dump_cleanup`、`pending_delete`、`row_generation`、`failed_reason`、`failed_at`、`tail_unreadable_since`。`cluster_gate.go` 的 `CommitYield` 在单事务内同步结束 `task_runs` 并释放租约，`CommitChainOwnerGone` 与 `CommitChainOwnerBack` 在确认无活跃 `task_leases` 持有者后以 `row_generation` CAS 推进 `CHAIN_OWNER_GONE` 与折回。
 
 ## Exports
 - Task/Checkpoint/Event/File（含 OPEN/SEALED）/Lease/Run/Worker metadata 存储接口（含 `GetTask`、`ListTasksPage`、`ListStartingUnownedTasks`、`CountTaskStates`、`CountTasksBySource`、`ListRunningTaskRefs`）。

@@ -160,7 +160,7 @@ func localSealedCoversCheckpoint(dataDir, taskID string, files []BinlogFile, che
 			continue
 		}
 		if !catalogOpen(row) {
-			if local, ok := resolveLocalSegmentPath(dataDir, taskID, row); ok && segmentCoversPos(local, row, checkpoint.Pos) {
+			if local, ok := resolveLocalSegmentPath(dataDir, taskID, row); ok && validBinlogFile(local) && segmentCoversPos(local, row, checkpoint.Pos) {
 				return filepath.Dir(local), true
 			}
 			continue

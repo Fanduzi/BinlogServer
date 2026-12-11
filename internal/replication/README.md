@@ -15,7 +15,7 @@ P2-5.4（设计 0009 §26，#341）：配了上传时，本地保留删掉仍在
 - `liveness_proxy_test.go` + `liveness_e2e_test.go`: 进程内 TCP 代理（转发 / 黑洞 / kill）与真实 MySQL 的存活 e2e（`BINLOG_TEST_MYSQL_ROOT_DSNS`，CI 跳过）：黑洞（负载、空闲）与 kill 的首个 finding 与 SOURCE_UNREACHABLE 时间界、死源无空档、50/63/80s 计划重启不打开 SOURCE_UNREACHABLE。评估器恒运行（无模式参数）。
 - `segment_missing_restart_test.go`: PR #507 QA P2（ADR 0011 PR-3，#462）。没配上传、有目录，保留期内的封存段被删、`SEGMENT_MISSING` 已打开后，真实 `Scheduler.StartTask` 和同一 data_dir 上更高 epoch 的另一个 `MySQLRunner` 接管都不删这条目录行、不写 `RETENTION_REMOVED`，之后几轮 finding 仍然打开；文件回来后以 `EVAL` 关。同一次启动仍删掉已过本地保留、文件已不在的行（#209）。
 - `seal_sums_test.go`: 真实 MySQL 8.0 封存段经过 `withSealFacts` 后，`.seal-sha256` 里有与目录行相同的 sha256 和文件大小。
-- `run_start.go`: `run` 第 1 阶段（ADR 0008）：`resolveRunStart` 在开 dump 前决定起点（LATEST 锚点、本地续传、接管、已执行 GTID 种子与打开尾部对账、1236 回退集合），并在损坏目录上返回 `STORAGE_INCONSISTENT`。
+- `run_start.go`: `run` 第 1 阶段（ADR 0008）：`resolveRunStart` 在开 dump 前决定起点（LATEST 锚点、本地续传、接管、已执行 GTID 种子与打开尾部对账、1236 回退集合），无上传器时先调用 `reconcile_local.go` 的 `reconcileLocalSealedRows` 将崩溃前已改名封存但目录仍为 `OPEN` 的本地行修成 `SEALED`，并在损坏目录上返回 `STORAGE_INCONSISTENT`。
 - `run_dump.go`: 第 2、5 阶段：先 KILL 上次留下的 dump 再开 dump；`readEvent` 的 1236 GTID 回退与按落盘位点重连；换源后的 GTID 重开；`pump` 是异步与半同步共用的循环，`streamEnded` 把取消归为正常结束。
 - `run_segment.go`: 第 3 阶段：`openSegment` 追加（先 flush 再写 checkpoint 和 OPEN 行）、挂起 format description、换源封存，以及 rotate 的封存/丢弃/释放。下一文件的 checkpoint 仍写在创建文件之前（崩溃后续传从下一个文件开始），两者在 `HoldChain` 内完成；封存上传在打开文件并放锁之后（#441）。`WithChainGate` 把调度器的这把锁装到 runner 上；没装锁时顺序同样是先打开再上传。checkpoint 写成功后 `stat` 本 epoch 的 `.open.eN` 得到 ENOENT，且该 epoch 已经失租时，返回租约移交而不是 checkpoint 失败（#457）。
 - `rotate_checkpoint_snapshot_test.go`: §27（#441）。rotate 把 checkpoint 写成下一个文件时该文件还不在；上传进行中时下一个 open 文件必须已经在目录里，评估器才不会在这个窗口看到 `CHECKPOINT_AHEAD`。

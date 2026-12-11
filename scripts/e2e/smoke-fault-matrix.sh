@@ -399,24 +399,7 @@ cell_kill9_restart() {
   local new_pid
   new_pid="$(restart_worker "$owner_id" "$([ "$owner_id" == "$WORKER1_ID" ] && echo "$WORKER1_HEALTH_ADDR" || echo "$WORKER2_HEALTH_ADDR")" "$data_dir" "$([ "$owner_id" == "$WORKER1_ID" ] && echo "$WORKER1_LOG" || echo "$WORKER2_LOG")")" || return 1
   [[ "$owner_id" == "$WORKER1_ID" ]] && WORKER1_PID="$new_pid" || WORKER2_PID="$new_pid"
-  # GAP #583: when the kill landed before the .open tail had one complete
-  # event, the restarted owner refuses its own suffixed .open.eN row
-  # (SEGMENT_NOT_ON_WORKER on its own data_dir) instead of resuming from the
-  # checkpoint — the cell reports the observed edge rather than masking it.
-  if ! wait_running_owner "$task_id" "$owner_id" 180; then
-    local last_err self_refusal
-    last_err="$(task_field "$task_id" last_error)"
-    # A self-refusal is the #583 class regardless of the error-text variant:
-    # catalog paths normalize differently per kill window (.open.eN path,
-    # ./-prefixed path, or a bare segment name), but a task_node_refusal row
-    # on the restarted owner itself is the precise signature.
-    self_refusal="$(meta_sql "SELECT COUNT(*) FROM task_node_refusal WHERE task_id='$task_id' AND node_id='$owner_id'" | tr -d ' \r\n')"
-    if [[ "$(task_state "$task_id")" == "LEASE_DEGRADED" && "$last_err" == SEGMENT_NOT_ON_WORKER:* && "$self_refusal" -ge 1 ]]; then
-      cell_result "phase-dump x kill-9 + row7 restart" "SKIP" "GAP #583: restarted owner refused its own tail on its own data_dir (refusal node=$owner_id, err=${last_err:0:120}); peer-yield invariants held"
-      return 0
-    fi
-    return 1
-  fi
+  wait_running_owner "$task_id" "$owner_id" 180 || return 1
   local new_epoch
   new_epoch="$(task_epoch "$task_id")"
   [[ "$new_epoch" =~ ^[0-9]+$ && "$new_epoch" -gt "$old_epoch" ]] || { echo "[fm:k9] epoch did not grow: $old_epoch -> $new_epoch" >&2; return 1; }
@@ -497,14 +480,11 @@ cell_yield_chain() {
 
 # ==============================================================================
 # Cell: extra row "copy the task directory to the peer". Copying the task
-# dir is the documented operator takeover path: DurableResume scans the
-# peer's own data_dir, finds a durable event in the copied tail and adopts
-# the chain — the peer claims a bigger epoch and runs. The frozen owner
-# must then yield its dump and converge to exactly one Binlog Dump.
-# The exception is the #581/#583-class header-only .open tail: nothing
-# durable to resume from and the catalog's owner-side file_path is foreign,
-# so the peer refuses — the cell records that edge as GAP #581 rather than
-# treating the designed outcome as unreachable.
+# dir is the documented operator takeover path: ResolveTakeover re-resolves
+# catalog paths against verified local copies under the peer's data_dir (both
+# durable tails and header-only preambles after FLUSH BINARY LOGS), so the
+# peer claims a bigger epoch and runs. The frozen owner must then yield its
+# dump and converge to exactly one Binlog Dump.
 # ==============================================================================
 cell_copy_dir() {
   local task_id
@@ -515,8 +495,8 @@ cell_copy_dir() {
   local owner_id other_id other_dir
   owner_id="$(task_owner "$task_id")"
   if [[ "$owner_id" == "$WORKER1_ID" ]]; then other_id="$WORKER2_ID"; other_dir="$DATA_DIR/w2"; else other_id="$WORKER1_ID"; other_dir="$DATA_DIR/w1"; fi
-  # Land real events in the .open tail so the copy carries a durable resume
-  # point; a header-only tail is the #581/#583-class edge, not the contract.
+  # write_source_rows ends with FLUSH BINARY LOGS so the active .open tail
+  # exercises preamble/post-rotate copied-directory takeover as well.
   write_source_rows "cd1"
   write_source_rows "cd2"
   sleep 5
@@ -531,8 +511,8 @@ cell_copy_dir() {
   mkdir -p "$other_dir/$task_id"
   cp -a "$src_dir/$task_id/." "$other_dir/$task_id/" || true
 
-  # The peer claims the expired lease and, with a durable tail in the copy,
-  # resumes on its own data_dir — takeover completes on the peer.
+  # The peer claims the expired lease and adopts the copied directory under
+  # its own data_dir — takeover completes on the peer.
   local i st threads
   for i in $(seq 1 150); do
     # Threads may briefly reach 2 while the frozen owner's dump lingers and
@@ -547,16 +527,6 @@ cell_copy_dir() {
     [[ "$st" == "FAILED" || "$(task_desired "$task_id")" == "STOP" ]] && { kill -CONT "$owner_pid"; echo "[copy-claim] terminal write during takeover: $(curl -fsS "$API/api/tasks/$task_id")" >&2; return 1; }
     if [[ "$st" == "RUNNING" && "$(task_owner "$task_id")" == "$other_id" ]]; then
       break
-    fi
-    # Header-only-tail edge: a bounded refusal is a known gap, not a failure.
-    if [[ "$st" == "LEASE_DEGRADED" ]]; then
-      local last_err
-      last_err="$(task_field "$task_id" last_error)"
-      if [[ "$last_err" == SEGMENT_NOT_ON_WORKER:* ]]; then
-        kill -CONT "$owner_pid"
-        cell_result "extra: copy dir to peer" "SKIP" "GAP #581: copied tail held no durable event; peer refused (SEGMENT_NOT_ON_WORKER) — same edge class as #583"
-        return 0
-      fi
     fi
     sleep 1
   done
@@ -587,14 +557,12 @@ cell_copy_dir() {
 
 # ==============================================================================
 # Cell: supplementary row 6 — owner SIGSTOPped past node_gone_after under
-# per_node. The design's FAILED/CHAIN_OWNER_GONE fold-back needs an
-# evaluator that can judge the chain; the delegated evaluator is the dead
-# owner itself, so under per_node the row instead sits claimable in
-# LEASE_DEGRADED with the refusing peer holding the epoch — bounded, no
-# desired STOP, no FAILED (an incomplete observation must not write a
-# terminal row). SIGCONT brings the owner back; it must reclaim and reach
-# DumpReady without an operator. The FAILED-path variant is reported SKIP
-# below pending a delegate-fallback design for a dead chain owner.
+# per_node. After the dir-less peer yields to LEASE_DEGRADED and the dead
+# owner's heartbeat ages past node_gone_after, the _health holder writes
+# FAILED / failed_reason=CHAIN_OWNER_GONE / desired_run=RUN and opens CRITICAL
+# TASK_FAILED (/api/health 503). SIGCONT brings the owner back; its delegated
+# evaluator verifies the local directory, folds FAILED -> LEASE_DEGRADED
+# (ChainOwnerBack), and the owner reclaims to RUNNING without an operator.
 # ==============================================================================
 cell_node_gone_back() {
   local task_id
@@ -607,42 +575,62 @@ cell_node_gone_back() {
   owner_pid="$([ "$owner_id" == "$WORKER1_ID" ] && echo "$WORKER1_PID" || echo "$WORKER2_PID")"
   old_epoch="$(task_epoch "$task_id")"
 
+  # Wait for one evaluator pass so task_health.chain_owner records owner_id.
+  local c recorded_owner=""
+  for c in $(seq 1 30); do
+    recorded_owner="$(meta_sql "SELECT COALESCE(chain_owner, '') FROM task_health WHERE task_id='$task_id'" | tr -d ' \r\n')"
+    [[ "$recorded_owner" == "$owner_id" ]] && break
+    sleep 1
+  done
+  [[ "$recorded_owner" == "$owner_id" ]] || { echo "[fm:gone] chain_owner=$recorded_owner, want $owner_id before SIGSTOP" >&2; return 1; }
+
   echo "[fm:gone] SIGSTOP $owner_id for > node_gone_after=${NODE_GONE_SEC}s"
   kill -STOP "$owner_pid"
-  # Past node_gone_after + lease_ttl + refusal write: the row sits
-  # LEASE_DEGRADED (peer claimed+yielded) and the epoch must not keep
-  # growing — dir-less peers refuse rather than loop claims.
   local i seen_degraded=0
   for i in $(seq 1 90); do
-    [[ "$(task_state "$task_id")" == "LEASE_DEGRADED" ]] && { seen_degraded=1; break; }
+    local cur_st
+    cur_st="$(task_state "$task_id")"
+    if [[ "$cur_st" == "LEASE_DEGRADED" || "$cur_st" == "FAILED" ]]; then
+      seen_degraded=1
+      break
+    fi
     sleep 1
   done
   [[ "$seen_degraded" -eq 1 ]] || { kill -CONT "$owner_pid"; echo "[fm:gone] never LEASE_DEGRADED: $(curl -fsS "$API/api/tasks/$task_id")" >&2; return 1; }
-  local hold_epoch
-  hold_epoch="$(task_epoch "$task_id")"
-  # Hold the freeze past node_gone_after + margin, counted from SIGSTOP.
-  local remain=$((NODE_GONE_SEC + 10 - i))
-  [[ "$remain" -lt 5 ]] && remain=5
-  sleep "$remain"
-  if [[ "$(task_state "$task_id")" == "FAILED" ]]; then
-    kill -CONT "$owner_pid"
-    echo "[fm:gone] terminal write while the chain was unobservable: $(curl -fsS "$API/api/tasks/$task_id")" >&2
-    return 1
-  fi
-  if [[ "$(task_desired "$task_id")" == "STOP" ]]; then
-    kill -CONT "$owner_pid"
-    echo "[fm:gone] desired_run became STOP while owner was dead" >&2
-    return 1
-  fi
-  [[ "$(task_epoch "$task_id")" == "$hold_epoch" ]] || { kill -CONT "$owner_pid"; echo "[fm:gone] epoch moved during refusal window" >&2; return 1; }
 
-  echo "[fm:gone] SIGCONT $owner_id — it must reclaim without an operator"
+  local seen_gone=0 j
+  for j in $(seq 1 $((NODE_GONE_SEC + 45))); do
+    if [[ "$(task_state "$task_id")" == "FAILED" && "$(task_field "$task_id" failed_reason)" == "CHAIN_OWNER_GONE" ]]; then
+      seen_gone=1
+      break
+    fi
+    sleep 1
+  done
+  if [[ "$seen_gone" -ne 1 ]]; then
+    kill -CONT "$owner_pid"
+    echo "[fm:gone] never transitioned to FAILED/CHAIN_OWNER_GONE: $(curl -fsS "$API/api/tasks/$task_id")" >&2
+    return 1
+  fi
+  if [[ "$(task_desired "$task_id")" != "RUN" ]]; then
+    kill -CONT "$owner_pid"
+    echo "[fm:gone] desired_run must remain RUN on CHAIN_OWNER_GONE: $(curl -fsS "$API/api/tasks/$task_id")" >&2
+    return 1
+  fi
+  local hc
+  hc="$(health_code)"
+  if [[ "$hc" != "503" ]] || ! open_crit "$task_id" "TASK_FAILED"; then
+    kill -CONT "$owner_pid"
+    echo "[fm:gone] expected /api/health=503 (got $hc) and open CRITICAL TASK_FAILED" >&2
+    return 1
+  fi
+
+  echo "[fm:gone] SIGCONT $owner_id — ChainOwnerBack must fold back and reclaim without an operator"
   kill -CONT "$owner_pid"
   wait_running_owner "$task_id" "$owner_id" 240 || return 1
   assert_matrix_invariants "$task_id" "gone-resumed" || return 1
   http_code POST "/api/tasks/$task_id/stop" >/dev/null
   wait_task_state "$task_id" "STOPPED" 60
-  cell_result "row6: owner dead, per_node degrade" "RUN" "pass: LEASE_DEGRADED held bounded past node_gone (epoch $hold_epoch stable, no FAILED/STOP); $owner_id reclaimed to DumpReady"
+  cell_result "row6: owner dead, CHAIN_OWNER_GONE fold-back" "RUN" "pass: FAILED/CHAIN_OWNER_GONE + /api/health 503 after node_gone; $owner_id folded back (ChainOwnerBack) and reclaimed to DumpReady"
 }
 
 # ==============================================================================
@@ -968,8 +956,6 @@ cell_skip "all partition cells" "node->meta partition primitive not built (Proxy
 cell_skip "phase evaluator-reads-dir x all faults" "window between directory read and ChainVerified not instrumentable"
 cell_skip "phase OperatorStart txn x SIGSTOP/kill-9" "start transaction window not instrumentable"
 cell_skip "extra: shared mount pulled" "no shared-storage runner in the self-managed topology"
-cell_skip "extra: peer runs after dir copy" "GAP #581: adoption needs a durable event in the copied tail; a header-only .open still refuses (SEGMENT_NOT_ON_WORKER) — same edge class as #583"
-cell_skip "row6: FAILED/CHAIN_OWNER_GONE fold-back" "GAP #580: the delegated evaluator is the dead owner itself; no surviving node computes NodeGone for an unowned claimable row"
 cell_skip "row3: stall idle_kill<t<TTL" "session-idle kill window partially covered by session-kill bounds; dedicated cell pending"
 cell_skip "row5: claim txn uncommitted" "claim transaction window not instrumentable"
 cell_skip "row8: own .open ENOENT" "needs refusal_retry_cap tuning; next PR"

@@ -12,15 +12,14 @@ import (
 
 type fencedSpyStore struct {
 	*fakeStore
-	mu             sync.Mutex
-	owner          string
-	epoch          int64
-	unfencedCalls  int
-	fencedCalls    int
-	yieldCalls     int
-	lastYield      YieldCommit
-	yieldRows      int64
-	allowYieldGate bool
+	mu            sync.Mutex
+	owner         string
+	epoch         int64
+	unfencedCalls int
+	fencedCalls   int
+	yieldCalls    int
+	lastYield     YieldCommit
+	yieldRows     int64
 }
 
 func (f *fencedSpyStore) UpsertTask(ctx context.Context, task Task) error {
@@ -199,7 +198,7 @@ func TestHolderTransitionsFencedAfterTakeover(t *testing.T) {
 			if store.fencedCalls == 0 {
 				t.Fatal("expected UpsertTaskFenced to be called")
 			}
-			stored, err := store.fakeStore.GetTask(context.Background(), "t1")
+			stored, err := store.GetTask(context.Background(), "t1")
 			if err != nil {
 				t.Fatal(err)
 			}
