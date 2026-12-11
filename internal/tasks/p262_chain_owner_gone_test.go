@@ -127,3 +127,87 @@ func TestP262ChainOwnerGoneAndFoldBack(t *testing.T) {
 			afterBack.State, afterBack.FailedReason, afterBack.FailedAt, afterBack.DesiredRun)
 	}
 }
+
+// TestConfirmChainVerifiedDoesNotClobberStartingState verifies that a holder
+// health pass reading a stale RUNNING snapshot before startTask moves the task
+// to STARTING only updates ChainOwner/ChainVerifiedAt in memory and never
+// overwrites State back to RUNNING, which would cause markRunnerReadyLocked to
+// return early and leave the database row stuck in STARTING.
+func TestConfirmChainVerifiedDoesNotClobberStartingState(t *testing.T) {
+	store := &fencedSpyStore{
+		fakeStore: newFakeStore(),
+		owner:     "worker-fbup",
+		epoch:     1,
+	}
+	s := NewScheduler(
+		WithStore(store),
+		WithClusterWorkerID("worker-fbup"),
+		WithLeaseClock(NewLeaseClock()),
+	)
+	base := Task{
+		ID:            "1",
+		Name:          "fbup",
+		ClusterKey:    "fbup",
+		State:         StateStarting,
+		DesiredRun:    TaskDesiredRun,
+		SpecRevision:  1,
+		OwnerWorkerID: "worker-fbup",
+		Epoch:         1,
+		RunID:         "1-new-run",
+	}
+	if err := store.fakeStore.UpsertTask(context.Background(), base); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	s.tasks[base.ID] = base
+	s.mu.Unlock()
+
+	// Stale snapshot fetched by evaluator before claim-on-start moved the task to STARTING.
+	stale := base
+	stale.State = StateRunning
+	stale.RunID = "1-old-run"
+
+	now := time.Date(2026, 12, 11, 7, 51, 33, 0, time.UTC)
+	_, ok, folded := s.confirmChainVerified(context.Background(), stale, "worker-fbup", now, time.Minute, 15*time.Minute)
+	if !ok || folded {
+		t.Fatalf("confirmChainVerified ok=%v folded=%v, want true/false", ok, folded)
+	}
+
+	s.mu.Lock()
+	cur := s.tasks[base.ID]
+	s.mu.Unlock()
+	if cur.State != StateStarting {
+		t.Fatalf("in-memory state after stale confirmChainVerified = %s, want STARTING", cur.State)
+	}
+	if cur.ChainOwner != "worker-fbup" || !cur.ChainVerifiedAt.Equal(now) {
+		t.Fatalf("chain verification not recorded: owner=%q verifiedAt=%v", cur.ChainOwner, cur.ChainVerifiedAt)
+	}
+
+	// Runner now calls onReady -> markRunnerReadyLocked must persist RUNNING and emit TASK_RUNNING.
+	s.mu.Lock()
+	err := s.markRunnerReadyLocked(base.ID)
+	s.mu.Unlock()
+	if err != nil {
+		t.Fatalf("markRunnerReadyLocked: %v", err)
+	}
+	stored, err := store.GetTask(context.Background(), base.ID)
+	if err != nil {
+		t.Fatalf("GetTask: %v", err)
+	}
+	if stored.State != StateRunning {
+		t.Fatalf("persisted state after markRunnerReadyLocked = %s, want RUNNING", stored.State)
+	}
+	events, err := s.ListEvents(base.ID, 10)
+	if err != nil {
+		t.Fatalf("ListEvents: %v", err)
+	}
+	foundRunning := false
+	for _, ev := range events {
+		if ev.Type == "TASK_RUNNING" {
+			foundRunning = true
+		}
+	}
+	if !foundRunning {
+		t.Fatalf("expected TASK_RUNNING event after markRunnerReadyLocked, got %+v", events)
+	}
+}

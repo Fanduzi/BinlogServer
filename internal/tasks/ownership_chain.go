@@ -36,8 +36,13 @@ func (s *Scheduler) confirmChainVerified(ctx context.Context, task Task, node st
 		now = time.Now().UTC()
 	}
 	s.mu.Lock()
-	if mem, ok := s.tasks[task.ID]; ok && task.SpecRevision == 0 && mem.SpecRevision > 0 {
-		task = mem
+	if mem, ok := s.tasks[task.ID]; ok {
+		if task.SpecRevision == 0 && mem.SpecRevision > 0 {
+			task = mem
+		} else if task.ChainOwner == "" && mem.ChainOwner != "" {
+			task.ChainOwner = mem.ChainOwner
+			task.ChainVerifiedAt = mem.ChainVerifiedAt
+		}
 	}
 	store := s.store
 	st := s.ownershipStateWithHealth(task, now, sweep, nodeGoneAfter)
@@ -87,7 +92,17 @@ func (s *Scheduler) confirmChainVerified(ctx context.Context, task Task, node st
 	}
 
 	s.mu.Lock()
-	if _, ok := s.tasks[task.ID]; ok || foldedBack {
+	if cur, ok := s.tasks[task.ID]; ok {
+		if foldedBack && cur.SpecRevision <= next.SpecRevision &&
+			cur.State != StateStarting && cur.State != StateRunning &&
+			cur.State != StateStopping && cur.State != StateStopped {
+			s.tasks[task.ID] = next
+		} else {
+			cur.ChainOwner = next.ChainOwner
+			cur.ChainVerifiedAt = next.ChainVerifiedAt
+			s.tasks[task.ID] = cur
+		}
+	} else if foldedBack {
 		s.tasks[task.ID] = next
 	}
 	s.mu.Unlock()
@@ -154,7 +169,7 @@ func (s *Scheduler) noteChainOwnerGone(ctx context.Context, task Task, owner str
 		return task, false
 	}
 	s.mu.Lock()
-	if _, ok := s.tasks[task.ID]; ok {
+	if cur, ok := s.tasks[task.ID]; ok && cur.SpecRevision <= next.SpecRevision && cur.State == StateLeaseDegraded {
 		s.tasks[task.ID] = next
 	}
 	s.mu.Unlock()
