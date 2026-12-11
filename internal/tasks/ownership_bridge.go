@@ -167,9 +167,14 @@ func copyOwnership(task Task, st ownership.State, synthesized bool, prevEpoch in
 // leave RUNNING. The stored epoch is not replaced by that temporary lease.
 // Caller holds s.mu. A discarded zero-row result leaves the task unchanged.
 func (s *Scheduler) applyHolderEventLocked(id string, kind ownership.Kind, cause ownership.Cause, now time.Time) (ownership.Result, bool) {
+	res, applied, _ := s.applyHolderEventWithMessageLocked(id, kind, cause, "", now)
+	return res, applied
+}
+
+func (s *Scheduler) applyHolderEventWithMessageLocked(id string, kind ownership.Kind, cause ownership.Cause, message string, now time.Time) (ownership.Result, bool, bool) {
 	task, ok := s.tasks[id]
 	if !ok {
-		return ownership.Result{Decision: ownership.DecisionDiscarded, ZeroRow: true}, false
+		return ownership.Result{Decision: ownership.DecisionDiscarded, ZeroRow: true}, false, false
 	}
 	st := s.ownershipState(task, now)
 	node := s.holderNode()
@@ -186,27 +191,31 @@ func (s *Scheduler) applyHolderEventLocked(id string, kind ownership.Kind, cause
 	ev.Cause = cause
 	res := ownership.Step(st, ev, now)
 	if res.ZeroRow || res.Decision == ownership.DecisionDiscarded || res.Decision == ownership.DecisionRejected {
-		return res, false
+		return res, false, false
 	}
 	if res.Decision != ownership.DecisionApplied && res.Decision != ownership.DecisionIdempotent {
-		return res, false
+		return res, false, false
 	}
-	if !s.commitYieldLocked(id, kind, res) {
-		return ownership.Result{Decision: ownership.DecisionDiscarded, ZeroRow: true, Detail: "noop"}, false
+	committed, persisted := s.commitYieldLocked(id, kind, message, res)
+	if !committed {
+		return ownership.Result{Decision: ownership.DecisionDiscarded, ZeroRow: true, Detail: "noop"}, false, false
 	}
 	task, ok = s.tasks[id]
 	if !ok {
-		return ownership.Result{Decision: ownership.DecisionDiscarded, ZeroRow: true}, false
+		return ownership.Result{Decision: ownership.DecisionDiscarded, ZeroRow: true}, false, false
 	}
 	next := copyOwnership(task, res.State, synthesized, task.Epoch)
 	if kind == ownership.EventDumpReady && !synthesized {
 		next.OwnerWorkerID = task.OwnerWorkerID
 		next.Epoch = task.Epoch
 	}
+	if persisted {
+		next.RowGenerationKnown = true
+	}
 	s.tasks[id] = next
 	s.rememberRefusalLocked(id, res.State)
 	s.noteStepIntentsLocked(id, res)
-	return res, true
+	return res, true, persisted
 }
 
 func (s *Scheduler) rememberRefusalLocked(id string, st ownership.State) {
@@ -269,29 +278,41 @@ type yieldWriter interface {
 // report the lease lost and the caller would drop FAILED. That step stays
 // in memory and the following task upsert writes it. Without a gate the
 // in-memory row is the record. Caller holds s.mu.
-func (s *Scheduler) commitYieldLocked(id string, kind ownership.Kind, res ownership.Result) bool {
+func (s *Scheduler) commitYieldLocked(id string, kind ownership.Kind, message string, res ownership.Result) (bool, bool) {
 	if s.clusterGate == nil || s.store == nil {
-		return true
+		return true, false
 	}
 	switch kind {
 	case ownership.EventEpochLost, ownership.EventTailUnreadable, ownership.EventTerminalError:
 	default:
-		return true
+		return true, false
 	}
 	if !s.leaseStoredInMeta() {
-		return true
+		return true, false
 	}
 	writer, ok := s.store.(yieldWriter)
 	if !ok {
-		return true
+		return true, false
 	}
 	st := res.State
+	lastErr := st.LastError
+	if message != "" {
+		lastErr = message
+	}
 	row := YieldCommit{
 		TaskID: id, State: string(st.Phase), Desired: string(st.Desired),
-		LastError: st.LastError, Owner: st.Lease.Owner, Epoch: st.Lease.Epoch, RunID: st.RunID,
+		LastError: lastErr, Owner: st.Lease.Owner, Epoch: st.Lease.Epoch, RunID: st.RunID,
 		FailedReason: st.FailedReason, FailedAt: st.FailedAt, TailSince: st.TailSince,
 		PendingDelete: st.PendingDelete, FailedSpec: st.FailedSpec, UpdatedAt: time.Now(),
 		ExpectGeneration: st.RowGeneration - 1, ExpectEpoch: st.Lease.Epoch,
+	}
+	if State(st.Phase) == StateFailed {
+		row.Owner = ""
+		row.Epoch = 0
+		row.RunID = ""
+		if row.FailedSpec == 0 {
+			row.FailedSpec = st.SpecRevision
+		}
 	}
 	// A step that did not bump leaves a negative expectation. 0 is a real
 	// loaded generation, so this only clamps the unread underflow. The SQL
@@ -311,7 +332,7 @@ func (s *Scheduler) commitYieldLocked(id string, kind ownership.Kind, res owners
 		s.mu.Lock()
 		if !loadedOK {
 			log.Printf("yield skipped task=%s: row_generation was not loaded", id)
-			return false
+			return false, false
 		}
 		row.ExpectGeneration = loaded
 		s.noteRowGenerationLocked(id, loaded)
@@ -342,9 +363,13 @@ func (s *Scheduler) commitYieldLocked(id string, kind ownership.Kind, res owners
 		}
 		s.notePersistFailureLocked(id, state, err)
 		log.Printf("yield commit failed task=%s err=%v", id, err)
-		return false
+		return false, false
 	}
-	return n > 0
+	if n == 0 {
+		return false, false
+	}
+	s.notePersistedLocked(id)
+	return true, true
 }
 
 // leaseStoredInMeta reports that this process's Acquire writes task_leases.

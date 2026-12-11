@@ -74,6 +74,11 @@ func (s *MySQLTaskStore) CommitYield(ctx context.Context, row tasks.YieldCommit)
 	if epoch != row.ExpectEpoch {
 		return 0, nil
 	}
+	var previousRunID sql.NullString
+	err = tx.QueryRowContext(ctx, loadTaskRunStateSQL, row.TaskID).Scan(&previousRunID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
 	var failedAt any
 	if !row.FailedAt.IsZero() {
 		failedAt = row.FailedAt.UTC()
@@ -86,9 +91,10 @@ func (s *MySQLTaskStore) CommitYield(ctx context.Context, row tasks.YieldCommit)
 	if row.PendingDelete {
 		pending = 1
 	}
+	updatedAt := row.UpdatedAt.UTC()
 	res, err := tx.ExecContext(ctx, commitYieldSQL,
 		row.State, row.Desired, row.LastError, row.Owner, row.Epoch, row.RunID,
-		row.FailedReason, failedAt, tail, pending, row.FailedSpec, row.UpdatedAt.UTC(),
+		row.FailedReason, failedAt, tail, pending, row.FailedSpec, updatedAt,
 		row.TaskID, row.ExpectEpoch, row.ExpectGeneration)
 	if err != nil {
 		return 0, err
@@ -99,6 +105,18 @@ func (s *MySQLTaskStore) CommitYield(ctx context.Context, row tasks.YieldCommit)
 	}
 	if n == 0 {
 		return 0, nil
+	}
+	if prev := strings.TrimSpace(previousRunID.String); prev != "" && prev != strings.TrimSpace(row.RunID) {
+		endReason := inferRunEndReason(tasks.Task{State: tasks.State(row.State), LastError: row.LastError})
+		if _, err = tx.ExecContext(
+			ctx,
+			finishTaskRunSQL,
+			sql.NullTime{Time: updatedAt, Valid: true},
+			sql.NullString{String: endReason, Valid: true},
+			prev,
+		); err != nil {
+			return 0, err
+		}
 	}
 	if row.RefusalNode != "" {
 		var until any

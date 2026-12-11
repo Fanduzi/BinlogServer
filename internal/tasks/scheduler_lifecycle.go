@@ -1511,7 +1511,7 @@ func (s *Scheduler) persistRetryBudget(id string, attempt, consecutive int) {
 	}
 	rememberRetryBudget(&current, attempt, consecutive)
 	s.tasks[id] = current
-	logTransitionPersistError(id, current.State, s.persistTaskLocked(current))
+	logTransitionPersistError(id, current.State, s.persistHolderIgnoreFencedLocked(current))
 }
 
 // legacyUnreachableStreak copies a pre-column SOURCE_UNREACHABLE streak once.

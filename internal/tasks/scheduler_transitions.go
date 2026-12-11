@@ -19,12 +19,39 @@ func (s *Scheduler) markStartDispatchedLocked(task Task) error {
 	return s.commitTransitionLocked(task, StateStarting, transitionRecord{Action: "start", Type: "TASK_START_DISPATCHED", Message: "task start dispatched to worker"})
 }
 
+// persistHolderLocked writes a holder-driven transition under the (owner, epoch)
+// task_leases fence so a resumed stale owner cannot overwrite a newer holder's
+// row or finish its task_runs entry. On ErrFenced it yields the lost lease.
+func (s *Scheduler) persistHolderLocked(task Task) error {
+	owner, epoch := task.OwnerWorkerID, task.Epoch
+	err := s.persistTaskFencedLocked(task, owner, epoch)
+	if errors.Is(err, healthstore.ErrFenced) {
+		s.yieldLostLeaseLocked(task.ID, epoch)
+		return err
+	}
+	return err
+}
+
+func (s *Scheduler) persistHolderIgnoreFencedLocked(task Task) error {
+	err := s.persistHolderLocked(task)
+	if errors.Is(err, healthstore.ErrFenced) {
+		return nil
+	}
+	return err
+}
+
 func (s *Scheduler) markStartingLocked(task Task) error {
 	task.State = StateStarting
 	task.UpdatedAt = time.Now()
 	s.tasks[task.ID] = task
 	s.appendEventLocked(task.ID, "TASK_STARTED", "task started", "")
-	return s.persistTaskLocked(task)
+	if err := s.persistHolderLocked(task); err != nil {
+		if errors.Is(err, healthstore.ErrFenced) {
+			return ErrLeaseNotAcquired
+		}
+		return err
+	}
+	return nil
 }
 
 func (s *Scheduler) markRetryBackoffLocked(task Task, message string) error {
@@ -33,7 +60,10 @@ func (s *Scheduler) markRetryBackoffLocked(task Task, message string) error {
 	task.UpdatedAt = time.Now()
 	s.tasks[task.ID] = task
 	s.appendEventLocked(task.ID, "TASK_RETRY_BACKOFF", "task entered retry backoff", message)
-	return s.persistTaskLocked(task)
+	if err := s.persistHolderLocked(task); err != nil && !errors.Is(err, healthstore.ErrFenced) {
+		return err
+	}
+	return nil
 }
 
 func (s *Scheduler) markRetryingLocked(task *Task) error {
@@ -41,7 +71,10 @@ func (s *Scheduler) markRetryingLocked(task *Task) error {
 	task.UpdatedAt = time.Now()
 	s.tasks[task.ID] = *task
 	s.appendEventLocked(task.ID, "TASK_RETRYING", "retrying runner", "")
-	return s.persistTaskLocked(*task)
+	if err := s.persistHolderLocked(*task); err != nil && !errors.Is(err, healthstore.ErrFenced) {
+		return err
+	}
+	return nil
 }
 
 func (s *Scheduler) markRunnerReadyLocked(id string) error {
@@ -58,7 +91,10 @@ func (s *Scheduler) markRunnerReadyLocked(id string) error {
 	task.ConsecutiveSourceFailures = 0
 	s.tasks[id] = task
 	s.appendEventLocked(id, "TASK_RUNNING", "runner is running", "")
-	return s.persistTaskLocked(task)
+	if err := s.persistHolderLocked(task); err != nil && !errors.Is(err, healthstore.ErrFenced) {
+		return err
+	}
+	return nil
 }
 
 func (s *Scheduler) markLeaseDegradedLocked(id, message string, now time.Time) error {
@@ -75,7 +111,10 @@ func (s *Scheduler) markLeaseDegradedLocked(id, message string, now time.Time) e
 	task.LastError = message
 	task.UpdatedAt = now
 	s.tasks[id] = task
-	return s.persistTaskLocked(task)
+	if err := s.persistHolderLocked(task); err != nil && !errors.Is(err, healthstore.ErrFenced) {
+		return err
+	}
+	return nil
 }
 
 func (s *Scheduler) markLeaseRenewedLocked(id string) error {
@@ -88,7 +127,10 @@ func (s *Scheduler) markLeaseRenewedLocked(id string) error {
 	task.UpdatedAt = time.Now()
 	s.tasks[id] = task
 	s.appendEventLocked(id, "TASK_LEASE_RENEWED", "lease renewed", "")
-	return s.persistTaskLocked(task)
+	if err := s.persistHolderLocked(task); err != nil && !errors.Is(err, healthstore.ErrFenced) {
+		return err
+	}
+	return nil
 }
 
 func (s *Scheduler) failSafeStopLocked(id, eventType, message string) error {
@@ -166,6 +208,7 @@ func (s *Scheduler) markFailedLocked(id, message string) error {
 	if !ok {
 		return nil
 	}
+	preOwner, preEpoch := task.OwnerWorkerID, task.Epoch
 	kind, cause := failureKind(message)
 	if task.State == StateFailed && kind == ownership.EventTerminalError {
 		task.LastError = message
@@ -185,12 +228,19 @@ func (s *Scheduler) markFailedLocked(id, message string) error {
 		task.DesiredRun = TaskDesiredRun
 		task.FailedSpecRevision = task.SpecRevision
 		s.tasks[id] = task
-		return s.persistTaskLocked(task)
+		if err := s.persistTaskFencedLocked(task, preOwner, preEpoch); err != nil {
+			if errors.Is(err, healthstore.ErrFenced) {
+				s.yieldLostLeaseLocked(id, preEpoch)
+				return nil
+			}
+			return err
+		}
+		return nil
 	}
 	now := time.Now()
-	res, applied := s.applyHolderEventLocked(id, kind, cause, now)
+	res, applied, yieldPersisted := s.applyHolderEventWithMessageLocked(id, kind, cause, message, now)
 	if !applied && kind == ownership.EventTerminalError && res.Decision == ownership.DecisionRejected {
-		res, applied = s.applyHolderEventLocked(id, ownership.EventEpochLost, ownership.CauseUnclassified, now)
+		res, applied, yieldPersisted = s.applyHolderEventWithMessageLocked(id, ownership.EventEpochLost, ownership.CauseUnclassified, message, now)
 	}
 	if !applied {
 		// A terminal error on an ownerless task has no held lease to fence:
@@ -199,7 +249,7 @@ func (s *Scheduler) markFailedLocked(id, message string) error {
 		// FAILED directly, desired STOP, so the operator sees the terminal
 		// outcome. An owned task takes the Step path above; a rejected or
 		// discarded write there stays untouched — the fence stands.
-		if kind == ownership.EventTerminalError && task.OwnerWorkerID == "" && task.Epoch == 0 {
+		if kind == ownership.EventTerminalError && preOwner == "" && preEpoch == 0 {
 			task.State = StateFailed
 			task.DesiredRun = TaskDesiredStop
 			task.LastError = message
@@ -210,11 +260,14 @@ func (s *Scheduler) markFailedLocked(id, message string) error {
 			s.appendEventLocked(id, "TASK_FAILED", "task failed", message)
 			return s.persistTaskLocked(task)
 		}
+		if preOwner != "" && preEpoch > 0 && res.Decision == ownership.DecisionDiscarded {
+			s.yieldLostLeaseLocked(id, preEpoch)
+		}
 		return nil
 	}
 	current := s.tasks[id]
 	if kind == ownership.EventTerminalError && current.State != StateFailed &&
-		task.OwnerWorkerID == "" && task.Epoch == 0 {
+		preOwner == "" && preEpoch == 0 {
 		// Step answered a terminal error on an ownerless row with
 		// finishStop: nothing fences it, and the operator asked to start —
 		// FAILED, not a silent stop, is the truthful outcome. The shared
@@ -247,7 +300,18 @@ func (s *Scheduler) markFailedLocked(id, message string) error {
 		delete(s.cancels, id)
 	}
 	s.clearTerminalWindow(id)
-	return s.persistTaskLocked(current)
+	if yieldPersisted {
+		s.flushPendingEventsLocked()
+		return nil
+	}
+	if err := s.persistTaskFencedLocked(current, preOwner, preEpoch); err != nil {
+		if errors.Is(err, healthstore.ErrFenced) {
+			s.yieldLostLeaseLocked(id, preEpoch)
+			return nil
+		}
+		return err
+	}
+	return nil
 }
 
 // markStoppedLocked 将任务收敛到最终 STOPPED 并清理运行时 ownership 字段。

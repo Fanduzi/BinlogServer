@@ -113,8 +113,8 @@ func IsSourceUnreachable(err error) bool {
 // IsTransientMetadataError reports a metadata blip that must not fail the task.
 // meta.IsTransientMySQLError calls this so the substring list stays in one place:
 // deadlock, lock wait timeout, connection reset, connection refused, broken pipe,
-// server has gone away, invalid connection, bad connection, read-only, read only,
-// timeout, eof. There is no task-level cap.
+// server has gone away, invalid connection, bad connection, busy buffer,
+// read-only, read only, timeout, eof. There is no task-level cap.
 func IsTransientMetadataError(err error) bool {
 	if err == nil {
 		return false
@@ -128,6 +128,7 @@ func IsTransientMetadataError(err error) bool {
 		strings.Contains(msg, "server has gone away") ||
 		strings.Contains(msg, "invalid connection") ||
 		strings.Contains(msg, "bad connection") ||
+		strings.Contains(msg, "busy buffer") ||
 		strings.Contains(msg, "read-only") ||
 		strings.Contains(msg, "read only") ||
 		strings.Contains(msg, "timeout") ||

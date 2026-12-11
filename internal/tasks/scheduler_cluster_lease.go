@@ -207,6 +207,7 @@ func (s *Scheduler) successorOwnsLocked(id, owner string, epoch int64) bool {
 // Only memory changes; the task row belongs to the new owner. Caller holds s.mu.
 func (s *Scheduler) yieldLostLeaseLocked(id string, epoch int64) {
 	s.leaseClock.Lose(id, epoch)
+	s.dropUnpublishedLocked(id)
 	s.markHealthDirty(id, ReasonLeaseLost)
 	task, ok := s.tasks[id]
 	if !ok {
