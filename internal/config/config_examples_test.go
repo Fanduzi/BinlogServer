@@ -59,6 +59,21 @@ func TestLoadConfig_ShippedExamples(t *testing.T) {
 	if cfg.Health.SweepIntervalSec != 60 {
 		t.Fatalf("health = %+v", cfg.Health)
 	}
+	if cfg.Notify.WebhookURL != "" || cfg.Notify.WebhookToken != "" || cfg.Notify.TimeoutSec != 5 || cfg.Notify.Attempts != 3 || cfg.Notify.BackoffMs != 200 {
+		t.Fatalf("notify defaults = %+v", cfg.Notify)
+	}
+	for _, rel := range []string{"config.example.yaml", "config.production.example.yaml"} {
+		raw, readErr := os.ReadFile(filepath.Join(root, rel))
+		if readErr != nil {
+			t.Fatalf("read %s: %v", rel, readErr)
+		}
+		text := string(raw)
+		for _, key := range []string{"notify:", "webhook_url:", "webhook_token:", "timeout_sec:", "attempts:", "backoff_ms:"} {
+			if !strings.Contains(text, key) {
+				t.Fatalf("%s missing notify key %q", rel, key)
+			}
+		}
+	}
 }
 
 // TestLoadConfig_ShippedExamplesUnsetMetaDSN loads every packaged example

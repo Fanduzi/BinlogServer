@@ -43,10 +43,19 @@ func main() {
 }
 
 // golangci runs golangci-lint on root with every finding reported.
+// Each invocation uses a fresh temporary GOLANGCI_LINT_CACHE so comparing the
+// base tree and the working tree never re-emits cached paths from another dir.
 func golangci(root string) ([]byte, error) {
+	cacheDir, err := os.MkdirTemp("", "codehealth-golangci-cache-")
+	if err != nil {
+		return nil, fmt.Errorf("create golangci-lint cache dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(cacheDir) }()
+
 	cmd := exec.Command("golangci-lint", "run", "--output.json.path=stdout", "--issues-exit-code=0",
 		"--max-issues-per-linter=0", "--max-same-issues=0", "--show-stats=false", "./...")
 	cmd.Dir = root
+	cmd.Env = withEnv(os.Environ(), "GOLANGCI_LINT_CACHE", cacheDir)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -54,6 +63,18 @@ func golangci(root string) ([]byte, error) {
 		return nil, fmt.Errorf("golangci-lint in %s: %w: %s", root, err, stderr.String())
 	}
 	return out, nil
+}
+
+func withEnv(env []string, key, value string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		if strings.HasPrefix(entry, prefix) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return append(out, prefix+value)
 }
 
 // gitArchive writes the tree at rev into dir.

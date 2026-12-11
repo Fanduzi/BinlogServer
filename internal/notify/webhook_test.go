@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -95,14 +94,10 @@ func TestWebhookDoesNotRetryClientError(t *testing.T) {
 // another host must not carry X-BinlogServer-Token. The default client would
 // follow the redirect and copy that header; CheckRedirect stops it.
 func TestWebhookDoesNotForwardTokenOnRedirect(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.2:0")
-	if err != nil {
-		t.Fatal(err)
-	}
 	var mu sync.Mutex
 	var token, auth string
 	var hits int
-	other := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		hits++
 		token = r.Header.Get("X-BinlogServer-Token")
@@ -110,8 +105,6 @@ func TestWebhookDoesNotForwardTokenOnRedirect(t *testing.T) {
 		mu.Unlock()
 		w.WriteHeader(http.StatusOK)
 	}))
-	other.Listener = ln
-	other.Start()
 	defer other.Close()
 
 	src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -119,9 +112,12 @@ func TestWebhookDoesNotForwardTokenOnRedirect(t *testing.T) {
 	}))
 	defer src.Close()
 
-	_ = (Webhook{URL: src.URL, Token: "sekrit", Timeout: time.Second, Attempts: 1}).Post(context.Background(), []Event{{
+	err := (Webhook{URL: src.URL, Token: "sekrit", Timeout: time.Second, Attempts: 1}).Post(context.Background(), []Event{{
 		Type: "health", TaskID: "7", Status: "UNHEALTHY", At: time.Now().UTC(),
 	}})
+	if err == nil {
+		t.Fatalf("expected redirect to be rejected with an error")
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	if hits != 0 || token != "" || auth != "" {

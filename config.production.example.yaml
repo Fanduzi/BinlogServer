@@ -49,3 +49,10 @@ api:
 #   # tls:
 #   #   ca_file: "" # 可选 PEM。设置后只信任这份 CA。use_ssl false 时不能写
 
+# Alert webhook notifications (optional, generic JSON POST on health/CRITICAL transitions)
+# notify:
+#   webhook_url: "${BINLOG_SERVER_NOTIFY_WEBHOOK_URL}"
+#   webhook_token: "${BINLOG_SERVER_NOTIFY_WEBHOOK_TOKEN}" # sent in X-BinlogServer-Token
+#   timeout_sec: 5 # 1-60
+#   attempts: 3 # 1-8
+#   backoff_ms: 200 # 1-30000

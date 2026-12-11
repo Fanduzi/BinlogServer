@@ -598,7 +598,7 @@ func replayWithMySQLBinlog(t *testing.T, path, beforeSQL, afterSQL string) {
 		t.Log("mysqlbinlog not installed; parser replay covered the boundary")
 		return
 	}
-	cmd := exec.Command(bin, path)
+	cmd := exec.Command(bin, "--no-defaults", path)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("mysqlbinlog %s: %v\n%s", path, err, out)

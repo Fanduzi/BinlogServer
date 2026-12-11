@@ -295,7 +295,7 @@ func assertChecksumSegment(t *testing.T, path, sql string, absent []byte) {
 	if lookErr != nil {
 		return
 	}
-	cmd := exec.Command(bin, "--verify-binlog-checksum", path)
+	cmd := exec.Command(bin, "--no-defaults", "--verify-binlog-checksum", path)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("mysqlbinlog --verify-binlog-checksum %s: %v\n%s", path, err, out)

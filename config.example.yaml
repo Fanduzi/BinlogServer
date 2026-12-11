@@ -98,6 +98,15 @@ health:
   node_gone_after_sec: 0 # 0 = 3x sweep; last chain owner gone -> UNKNOWN
   rehash_bytes_per_sec: 4194304 # global sha256 re-check budget (4 MiB/s)
 
+# Alert webhook notifications (generic JSON POST; empty webhook_url disables).
+# Prefer setting notify.webhook_token via ${BINLOG_SERVER_NOTIFY_WEBHOOK_TOKEN}.
+notify:
+  webhook_url: "" # http:// or https:// endpoint; empty disables delivery
+  webhook_token: "" # optional X-BinlogServer-Token header value
+  timeout_sec: 5 # per-request timeout in seconds (1-60)
+  attempts: 3 # max delivery attempts per batch (1-8)
+  backoff_ms: 200 # initial retry backoff in milliseconds (1-30000)
+
 tracing:
   enabled: false
   exporter: "disabled" # disabled | otlp-http | otlp-grpc | jaeger

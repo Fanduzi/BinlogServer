@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -224,10 +225,12 @@ func TestCompare(t *testing.T) {
 	f.mustFail("missing", "-base", base, "compare")
 }
 
-// golangci runs the golangci-lint on PATH and fails when it fails.
+// golangci runs the golangci-lint on PATH with an isolated cache and fails when it fails.
 func TestGolangci(t *testing.T) {
 	bin := t.TempDir()
 	t.Setenv("PATH", bin)
+	sharedCache := filepath.Join(t.TempDir(), "shared")
+	t.Setenv("GOLANGCI_LINT_CACHE", sharedCache)
 	tool := filepath.Join(bin, "golangci-lint")
 	for _, c := range []struct{ script, out, err string }{
 		{"echo '{}'", "{}\n", ""},
@@ -239,6 +242,27 @@ func TestGolangci(t *testing.T) {
 		out, err := golangci(t.TempDir())
 		if string(out) != c.out || (err == nil) != (c.err == "") || err != nil && !strings.Contains(err.Error(), c.err) {
 			t.Errorf("%s: got %q, %v", c.script, out, err)
+		}
+	}
+
+	if err := os.WriteFile(tool, []byte("#!/bin/sh\nprintf '%s' \"$GOLANGCI_LINT_CACHE\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	first, err := golangci(t.TempDir())
+	if err != nil {
+		t.Fatalf("first golangci: %v", err)
+	}
+	second, err := golangci(t.TempDir())
+	if err != nil {
+		t.Fatalf("second golangci: %v", err)
+	}
+	dir1, dir2 := string(first), string(second)
+	if dir1 == "" || dir2 == "" || dir1 == sharedCache || dir2 == sharedCache || dir1 == dir2 {
+		t.Fatalf("expected distinct isolated cache dirs away from %q, got %q and %q", sharedCache, dir1, dir2)
+	}
+	for _, d := range []string{dir1, dir2} {
+		if _, statErr := os.Stat(d); !errors.Is(statErr, fs.ErrNotExist) {
+			t.Fatalf("expected temp cache dir %q removed after golangci, stat err=%v", d, statErr)
 		}
 	}
 }

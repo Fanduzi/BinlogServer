@@ -633,6 +633,8 @@ export BINLOG_SERVER_HTTP_WORKER_HEALTH_READ_TIMEOUT_SEC="10"
 | `notify.attempts` | 3 | 一次投递最多试几次。1–8 |
 | `notify.backoff_ms` | 200 | 第一次重试前等待，毫秒，之后翻倍。1–30000 |
 
+示例模板见仓库根目录 `config.example.yaml`（`notify:` 段）与 `config.production.example.yaml`（注释态 `# notify:` 段，使用 `${BINLOG_SERVER_NOTIFY_WEBHOOK_URL}` 与 `${BINLOG_SERVER_NOTIFY_WEBHOOK_TOKEN}`）。
+
 ### 3.12 无元数据库时的任务记录（`standalone`）
 
 没有 `meta_dsn` 时，任务加密写在 `{data_dir}/.tasks.enc`。密钥用 `binlog-server task-key generate --out <path>` 生成，不写进这个文件。详见 `docs/security.md`。
