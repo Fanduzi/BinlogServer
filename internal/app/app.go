@@ -475,6 +475,8 @@ func (a *App) Run(ctx context.Context) error {
 				runCtx,
 				strings.TrimSpace(a.cfg.Cluster.WorkerHealthListenAddr),
 				a.cfg.HTTP.WorkerHealth,
+				scheduler,
+				apiAuthConfig(a.cfg.API.Auth),
 			)
 			if err != nil {
 				return err
@@ -493,15 +495,7 @@ func (a *App) Run(ctx context.Context) error {
 		return nil
 	}
 
-	apiOptions := []api.ServerOption{api.WithAuth(api.AuthConfig{
-		Enabled:        a.cfg.API.Auth.Enabled,
-		Mode:           api.AuthMode(strings.ToLower(strings.TrimSpace(a.cfg.API.Auth.Mode))),
-		BearerToken:    a.cfg.API.Auth.BearerToken,
-		APIKey:         a.cfg.API.Auth.APIKey,
-		APIKeyHeader:   a.cfg.API.Auth.APIKeyHeader,
-		ProtectAPI:     a.cfg.API.Auth.ProtectAPI,
-		ProtectMetrics: a.cfg.API.Auth.ProtectMetrics,
-	})}
+	apiOptions := []api.ServerOption{api.WithAuth(apiAuthConfig(a.cfg.API.Auth))}
 	apiOptions = append(apiOptions, api.WithRateLimit(api.RateLimiterConfig{
 		Enabled:           a.cfg.API.RateLimit.Enabled,
 		RequestsPerSecond: a.cfg.API.RateLimit.RequestsPerSecond,
@@ -1133,49 +1127,6 @@ func startWorkerRegistrationRenewLoop(
 			}
 		}
 	}
-}
-
-// startWorkerHealthServer 启动 worker 专用健康检查端点（/healthz 与 /readyz）。
-func startWorkerHealthServer(ctx context.Context, listenAddr string, timeoutCfg config.HTTPServerTimeoutConfig) (string, error) {
-	// 该服务只做最小探活语义，不承载业务读写。
-	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-	})
-	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-	})
-	// Runtime-only series keep worker RSS/fd/goroutine observable without
-	// exposing task or source data on the unauthenticated health port.
-	mux.Handle("/metrics", api.RuntimeMetricsHandler())
-
-	server, closeIdle := buildHTTPServer(mux, timeoutCfg)
-	ln, err := net.Listen("tcp", listenAddr)
-	if err != nil {
-		return "", err
-	}
-
-	go func() {
-		<-ctx.Done()
-		shutdownHTTP(server, closeIdle)
-	}()
-
-	go func() {
-		err := server.Serve(ln)
-		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Printf("worker health server stopped err=%v", err)
-		}
-	}()
-
-	return ln.Addr().String(), nil
 }
 
 // buildHTTPServer 根据配置构建带超时的 HTTP server，避免慢连接拖垮控制面。

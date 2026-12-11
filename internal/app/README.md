@@ -22,7 +22,7 @@
 ## Exports
 - `New(cfg)` / `Run(ctx)`: 应用生命周期入口。
 - role/mode 装配逻辑：control-plane/worker/all-in-one。
-- control-plane 与 worker-health HTTP server 均应用可配置超时（ReadHeader/Read/Write/Idle）。worker-health 口除 `/healthz`、`/readyz` 外还挂 `/metrics`（`api.RuntimeMetricsHandler`：只出 `go_*`/`process_*` 序列），worker-only 节点的 RSS/fd/goroutine 由此可观测（H1 soak 证据面）。
+- control-plane 与 worker-health HTTP server 均应用可配置超时（ReadHeader/Read/Write/Idle）。worker-health 口（`worker_health.go`）除 `/healthz`、`/readyz` 外还挂 `/metrics`（`api.WorkerMetricsHandler`：导出 `go_*`/`process_*` 以及本 worker 负责任务的 `binlog_server_task_*` 与 `binlog_server_verify_*` 序列，并在启用 `api.auth.protect_metrics` 时要求凭据），使拆分部署中 Prometheus 的 per-task 告警规则能直接抓取 worker 节点（ADR 0013）。
 - 通过 `config.meta.timeout.*` 注入 tasks/meta 的内部依赖调用超时（读/写/lease/上传）；worker 心跳 upsert 与 worker registration 续约的 RPC 预算同为 10s，与 lease 默认预算一致，fsync 抖动不误报节点失活。
 - 对 TCP `meta_dsn` 提取 host/port 并注入 tasks，同端点 source 在 create/update/start 边界被拒绝。
 - API server 支持从 `config.API.Auth` 注入鉴权策略。`/ui/*` 不走这套中间件；`/api/*`、`/metrics`、`/swagger/*` 仍按配置保护。

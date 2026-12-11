@@ -151,7 +151,7 @@ sum(rate(binlog_server_upload_retry_total[5m]))
 
 推荐规则在 [`deploy/prometheus/binlog-server-alerts.yml`](../../../deploy/prometheus/binlog-server-alerts.yml)。`promtool test rules deploy/prometheus/binlog-server-alerts.test.yml` 在 CI 的 `promtool` job 里每个 PR 都跑。下面是同一份规则，改规则先改那个文件。
 
-抓取每个节点。一个任务只由正在评估它的节点输出（lease 主人、委派的链主人，或持有 `_health` 的节点）。`binlog_server_task_healthy == 0` 不会因为哨兵序列（值为 1）触发。进程挂了用 `up == 0`。评估器始终在运行，每个被评估的任务都有序列。
+抓取每个节点（`cluster.role=worker` 节点抓取 `cluster.worker_health_listen_addr` 上的 `/metrics`，启用 `api.auth.protect_metrics` 时同样要求认证）。一个任务只由正在评估它的节点输出（lease 主人、委派的链主人，或持有 `_health` 的节点）。`binlog_server_task_healthy == 0` 不会因为哨兵序列（值为 1）触发。进程挂了用 `up == 0`。评估器始终在运行，每个被评估的任务都有序列。
 
 | 告警 | 表达式 | for | 级别 |
 |------|--------|-----|------|

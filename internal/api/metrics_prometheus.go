@@ -22,14 +22,33 @@ var processRuntimeCollectors = []prometheus.Collector{
 	collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 }
 
-// RuntimeMetricsHandler serves only go_* and process_* series. The worker
-// health port mounts it so worker-only nodes still expose RSS, fd and
-// goroutine counts; the control-plane /metrics registry includes the same
-// collectors.
-func RuntimeMetricsHandler() http.Handler {
+// WorkerMetricsHandler serves runtime (go_*, process_*) plus this worker's
+// local per-task health and verify series (binlog_server_task_*,
+// binlog_server_verify_*, binlog_server_restore_drill_*) from in-memory
+// snapshots without touching the metadata store or exposing control-plane
+// inventory. Passing nil src serves runtime series only. When
+// auth.Enabled && auth.ProtectMetrics, scrapes require the configured bearer
+// token or API key.
+func WorkerMetricsHandler(src any, auth AuthConfig) http.Handler {
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(processRuntimeCollectors...)
-	return promhttp.HandlerFor(reg, promhttp.HandlerOpts{})
+	if hs, ok := src.(healthMetricsSource); ok && hs != nil {
+		reg.MustRegister(newHealthCollector(hs))
+	}
+	if vs, ok := src.(verifyMetricsSource); ok && vs != nil {
+		reg.MustRegister(newVerifyCollector(vs))
+	}
+	h := promhttp.HandlerFor(reg, promhttp.HandlerOpts{})
+	cfg := normalizeAuthConfig(auth)
+	if !cfg.Enabled || !cfg.ProtectMetrics {
+		return h
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !authorizeHTTPRequest(w, r, cfg) {
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
 }
 
 type apiMetricsCollector struct {

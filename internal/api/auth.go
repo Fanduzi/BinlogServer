@@ -103,6 +103,30 @@ func normalizeAuthConfig(cfg AuthConfig) AuthConfig {
 	return cfg
 }
 
+// authorizeHTTPRequest checks r against normalized cfg and writes 401 (with
+// WWW-Authenticate for bearer mode) when credentials are missing or invalid.
+func authorizeHTTPRequest(w http.ResponseWriter, r *http.Request, cfg AuthConfig) bool {
+	switch cfg.Mode {
+	case AuthModeAPIKey:
+		presented := strings.TrimSpace(r.Header.Get(cfg.APIKeyHeader))
+		if presented == "" || subtle.ConstantTimeCompare([]byte(presented), []byte(cfg.APIKey)) != 1 {
+			w.WriteHeader(http.StatusUnauthorized)
+			return false
+		}
+		return true
+	case AuthModeBearer:
+		fallthrough
+	default:
+		token := bearerToken(r.Header.Get("Authorization"))
+		if token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(cfg.BearerToken)) != 1 {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="binlog-server"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return false
+		}
+		return true
+	}
+}
+
 // authMiddleware rejects every missing, malformed or wrong credential with
 // 401. The server has one shared credential and no per-caller permissions,
 // so a failed check always means "not authenticated", which is 401 in
@@ -110,27 +134,11 @@ func normalizeAuthConfig(cfg AuthConfig) AuthConfig {
 // users and roles exist. Both Consoles reopen Settings on 401 only.
 func (s *Server) authMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		switch s.auth.Mode {
-		case AuthModeAPIKey:
-			presented := strings.TrimSpace(c.GetHeader(s.auth.APIKeyHeader))
-			if presented == "" || subtle.ConstantTimeCompare([]byte(presented), []byte(s.auth.APIKey)) != 1 {
-				c.AbortWithStatus(http.StatusUnauthorized)
-				return
-			}
-			c.Next()
-			return
-		case AuthModeBearer:
-			fallthrough
-		default:
-			token := bearerToken(c.GetHeader("Authorization"))
-			if token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(s.auth.BearerToken)) != 1 {
-				c.Header("WWW-Authenticate", `Bearer realm="binlog-server"`)
-				c.AbortWithStatus(http.StatusUnauthorized)
-				return
-			}
-			c.Next()
+		if !authorizeHTTPRequest(c.Writer, c.Request, s.auth) {
+			c.Abort()
 			return
 		}
+		c.Next()
 	}
 }
 
