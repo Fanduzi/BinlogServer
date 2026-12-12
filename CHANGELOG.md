@@ -13,6 +13,7 @@ Maintenance rules:
 ## [Unreleased]
 
 ### Fixed
+- 修复集群 `_health` 持有者（如 control-plane）内存 `s.tasks` 缓存残留旧 owner 副本时，`proxyCandidates` 按任务 ID 跳过数据库里已让出（如磁盘满 `ENOSPC`）或 `FAILED` 变无主的最新任务行，导致不触发 `TASK_NO_PROGRESS`/`TASK_FAILED` 且 `/api/health` 持续返回 200 的问题。
 - 修复集群有期拒绝退避（如磁盘满 `ENOSPC` 连续让出）在认领检查、重启与未推进进度前就触发 `EventDumpReady` 时把 `attempts` 重置为 1 的问题，恢复 `2s -> 4s -> 8s -> refusal_retry_cap` 指数退避并在恢复推进后清理拒绝行。
 - 修复集群模式下旧 owner 被 `kill -9` 且任务已收敛为 `STOPPED` 后，`_health` 代评因 `DUMP_STALLED`/`SOURCE_UNREACHABLE` 仍要求 `ScopeSignals` 而无法关闭残留告警的问题（#366）；同时保留无时钟 `desired=RUN` 代评轮不误关保护。
 - 修复元数据只读拒绝写库时 `POST /api/tasks`、`POST /api/tasks/batch`、`PUT /api/tasks/{id}` 与 `POST /api/tasks/{id}/adopt` 返回 HTTP 500 的问题，统一返回 HTTP 400（standalone 任务记录不可用仍保持 HTTP 503 `TASK_RECORDS_UNAVAILABLE`，#365）。

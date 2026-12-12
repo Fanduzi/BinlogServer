@@ -470,9 +470,12 @@ func (e *Evaluator) finish(id string) {
 // responsible is every task this node evaluates, sorted.
 func (e *Evaluator) responsible() []Task {
 	var out []Task
-	listed := e.s.ListTasks()
-	listed = append(listed, e.proxyCandidates(listed)...)
-	for _, t := range listed {
+	for _, t := range e.s.ListTasks() {
+		if _, ok := e.authorityFor(t); ok {
+			out = append(out, t)
+		}
+	}
+	for _, t := range e.proxyCandidates(out) {
 		if _, ok := e.authorityFor(t); ok {
 			out = append(out, t)
 		}

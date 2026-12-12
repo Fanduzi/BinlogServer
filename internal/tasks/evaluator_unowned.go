@@ -149,12 +149,13 @@ func (e *Evaluator) expiredSince(id string) time.Time {
 	return e.leaseExpired[id]
 }
 
-// proxyCandidates (§24.13): the stored tasks this process does not hold
-// in memory, for the _health holder. A control-plane node has no claim
-// loop, so a task created and run on a worker is never in its memory;
-// without this its proxy evaluation would see nothing. Only the holder
+// proxyCandidates (§24.13): stored tasks that are unowned or have an expired
+// owner lease and were not already accepted from memory, for the _health
+// holder. This covers both tasks absent from s.tasks (control-plane has no
+// claim loop) and tasks whose cached s.tasks copy still names a prior owner
+// after that worker yielded or failed in the store. Only the _health holder
 // pays the full list, once per sweep; a failing store adds nothing.
-func (e *Evaluator) proxyCandidates(listed []Task) []Task {
+func (e *Evaluator) proxyCandidates(accepted []Task) []Task {
 	if !e.cfg.Cluster || !e.healthHeld.Load() || e.s == nil {
 		return nil
 	}
@@ -170,8 +171,8 @@ func (e *Evaluator) proxyCandidates(listed []Task) []Task {
 	if err != nil {
 		return nil
 	}
-	known := make(map[string]bool, len(listed))
-	for _, t := range listed {
+	known := make(map[string]bool, len(accepted))
+	for _, t := range accepted {
 		known[t.ID] = true
 	}
 	var out []Task

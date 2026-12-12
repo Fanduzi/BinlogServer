@@ -292,3 +292,106 @@ func TestUnownedStoppedClosesStaleDumpStalled(t *testing.T) {
 		t.Fatalf("health %s after closing DUMP_STALLED on STOPPED task, want HEALTHY", h.Status)
 	}
 }
+
+// A control-plane node holding _health may have cached a stale owned copy of
+// a task in s.tasks from an earlier API read. When the worker later yields
+// (e.g. ENOSPC on its data_dir) and clears owner_worker_id in the store,
+// proxyCandidates must still pick up the fresh unowned row from store.ListTasks
+// so TASK_NO_PROGRESS opens and /api/health reports degraded without requiring
+// another GET /api/tasks/{id} to refresh memory.
+func TestUnownedProxyDiscoversYieldedTaskPastStaleOwnerCache(t *testing.T) {
+	f := newUnownedFixture(t)
+	ctx := context.Background()
+	now := time.Now()
+	yielded := Task{
+		ID: f.taskID, Name: "t", ClusterKey: "k",
+		State: StateLeaseDegraded, DesiredRun: TaskDesiredRun,
+		OwnerWorkerID: "", Epoch: 0,
+		UpdatedAt: now.Add(-10 * time.Second),
+	}
+	if err := f.store.UpsertTask(ctx, yielded); err != nil {
+		t.Fatal(err)
+	}
+	f.leases.rows[f.taskID] = memoryLeaseRow{owner: "", epoch: 2, expire: now.Add(-10 * time.Second)}
+
+	cp := NewScheduler(WithStore(f.store), WithClusterLeaseManager(f.leases), WithClusterWorkerID("cp-1"))
+	// Simulate an earlier GET /api/tasks/1 while worker w1 still owned epoch 2.
+	cp.mu.Lock()
+	cp.tasks[f.taskID] = Task{
+		ID: f.taskID, Name: "t", ClusterKey: "k",
+		State: StateRunning, DesiredRun: TaskDesiredRun,
+		OwnerWorkerID: "w1", Epoch: 2,
+		UpdatedAt: now.Add(-30 * time.Second),
+	}
+	cp.mu.Unlock()
+	e := NewEvaluator(cp, EvaluatorConfig{
+		Store:            f.hs,
+		Cluster:          true,
+		ControlPlaneOnly: true,
+		NodeID:           "cp-1",
+		Instance:         "cp-1-i",
+		Sweep:            2 * time.Second,
+	})
+
+	if err := e.SweepNow(ctx); err != nil {
+		t.Fatalf("control-plane sweep: %v", err)
+	}
+	h, open, writes := f.hs.snapshot(f.taskID)
+	npKey := health.Key{TaskID: f.taskID, Kind: health.TaskNoProgress}
+	if _, ok := open[npKey]; !ok {
+		t.Fatalf("TASK_NO_PROGRESS did not open past stale owner cache: open=%+v writes=%d health=%+v", open, writes, h)
+	}
+	if h.Status != health.StatusUnhealthy {
+		t.Fatalf("health %s after yielded task proxy sweep, want UNHEALTHY", h.Status)
+	}
+	if writes != 1 {
+		t.Fatalf("writes=%d, want 1 (no duplicate evaluation)", writes)
+	}
+}
+
+// Same stale-owner cache scenario when a worker transitions the task to FAILED
+// and releases its lease: the _health holder must discover the unowned FAILED
+// row on its next sweep and open TASK_FAILED.
+func TestUnownedProxyDiscoversFailedTaskPastStaleOwnerCache(t *testing.T) {
+	f := newUnownedFixture(t)
+	ctx := context.Background()
+
+	cp := NewScheduler(WithStore(f.store), WithClusterLeaseManager(f.leases), WithClusterWorkerID("cp-1"))
+	cp.mu.Lock()
+	cp.tasks[f.taskID] = Task{
+		ID: f.taskID, Name: "t", ClusterKey: "k",
+		State: StateRunning, DesiredRun: TaskDesiredRun,
+		OwnerWorkerID: "w1", Epoch: 2,
+		UpdatedAt: time.Now().Add(-30 * time.Second),
+	}
+	cp.mu.Unlock()
+	e := NewEvaluator(cp, EvaluatorConfig{
+		Store:            f.hs,
+		Cluster:          true,
+		ControlPlaneOnly: true,
+		NodeID:           "cp-1",
+		Instance:         "cp-1-i",
+		Sweep:            2 * time.Second,
+	})
+
+	if err := e.SweepNow(ctx); err != nil {
+		t.Fatalf("control-plane sweep: %v", err)
+	}
+	h, open, writes := f.hs.snapshot(f.taskID)
+	var failed *health.Finding
+	for _, o := range open {
+		if o.Kind == health.TaskFailed {
+			o := o
+			failed = &o
+		}
+	}
+	if failed == nil || failed.Severity != health.Critical {
+		t.Fatalf("TASK_FAILED did not open past stale owner cache: open=%+v writes=%d health=%+v", open, writes, h)
+	}
+	if h.Status != health.StatusUnhealthy {
+		t.Fatalf("health %s after failed task proxy sweep, want UNHEALTHY", h.Status)
+	}
+	if writes != 1 {
+		t.Fatalf("writes=%d, want 1 (no duplicate evaluation)", writes)
+	}
+}
