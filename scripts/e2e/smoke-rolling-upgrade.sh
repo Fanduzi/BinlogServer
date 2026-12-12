@@ -145,9 +145,11 @@ create_task() {
 
 wait_running_owner() {
   local task_id="$1" owner="$2" secs="${3:-120}"
-  local i
+  local i snap st cur_owner
   for i in $(seq 1 "$secs"); do
-    if [[ "$(task_state "$task_id")" == "RUNNING" && "$(task_owner "$task_id")" == "$owner" ]]; then
+    snap="$(curl -fsS "$API/api/tasks/$task_id")"
+    IFS='|' read -r st cur_owner < <(printf '%s' "$snap" | jq -r '[.state // "", .owner_worker_id // ""] | join("|")')
+    if [[ "$st" == "RUNNING" && "$cur_owner" == "$owner" ]]; then
       return 0
     fi
     sleep 1

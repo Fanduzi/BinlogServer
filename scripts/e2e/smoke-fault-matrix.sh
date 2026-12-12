@@ -246,9 +246,11 @@ wait_task_state() {
 
 wait_running_owner() {
   local task_id="$1" owner="$2" secs="${3:-120}"
-  local i
+  local i snap st cur_owner
   for i in $(seq 1 "$secs"); do
-    if [[ "$(task_state "$task_id")" == "RUNNING" && "$(task_owner "$task_id")" == "$owner" ]]; then
+    snap="$(curl -fsS "$API/api/tasks/$task_id")"
+    IFS='|' read -r st cur_owner < <(printf '%s' "$snap" | jq -r '[.state // "", .owner_worker_id // ""] | join("|")')
+    if [[ "$st" == "RUNNING" && "$cur_owner" == "$owner" ]]; then
       return 0
     fi
     sleep 1
@@ -259,9 +261,11 @@ wait_running_owner() {
 
 wait_any_owner() {
   local task_id="$1" secs="${2:-120}"
-  local i
+  local i snap st cur_owner
   for i in $(seq 1 "$secs"); do
-    if [[ "$(task_state "$task_id")" == "RUNNING" && -n "$(task_owner "$task_id")" ]]; then
+    snap="$(curl -fsS "$API/api/tasks/$task_id")"
+    IFS='|' read -r st cur_owner < <(printf '%s' "$snap" | jq -r '[.state // "", .owner_worker_id // ""] | join("|")')
+    if [[ "$st" == "RUNNING" && -n "$cur_owner" ]]; then
       return 0
     fi
     sleep 1
@@ -275,15 +279,15 @@ wait_any_owner() {
 # never STOP, and at most one Binlog Dump on the source.
 assert_matrix_invariants() {
   local task_id="$1" where="$2" allow_failed="${3:-}"
-  local state desired threads
-  state="$(task_state "$task_id")"
-  desired="$(task_desired "$task_id")"
+  local snap state desired threads
+  snap="$(curl -fsS "$API/api/tasks/$task_id")"
+  IFS='|' read -r state desired < <(printf '%s' "$snap" | jq -r '[.state // "", .desired_run // ""] | join("|")')
   if [[ "$state" == "FAILED" && "$allow_failed" != "allow-failed" ]]; then
-    echo "[$where] task $task_id hit FAILED: $(curl -fsS "$API/api/tasks/$task_id")" >&2
+    echo "[$where] task $task_id hit FAILED: $snap" >&2
     return 1
   fi
   if [[ "$desired" == "STOP" ]]; then
-    echo "[$where] desired_run became STOP: $(curl -fsS "$API/api/tasks/$task_id")" >&2
+    echo "[$where] desired_run became STOP: $snap" >&2
     return 1
   fi
   threads="$(dump_threads)"
@@ -512,8 +516,10 @@ cell_copy_dir() {
   cp -a "$src_dir/$task_id/." "$other_dir/$task_id/" || true
 
   # The peer claims the expired lease and adopts the copied directory under
-  # its own data_dir — takeover completes on the peer.
-  local i st threads
+  # its own data_dir — takeover completes on the peer. Read state, owner, and
+  # desired_run from a single GET snapshot so an in-flight lease claim cannot
+  # pair the old owner's RUNNING state with the new owner's worker id.
+  local i snap st cur_owner cur_desired threads adopted=0
   for i in $(seq 1 150); do
     # Threads may briefly reach 2 while the frozen owner's dump lingers and
     # the peer opens its own; only state invariants are hard assertions here.
@@ -523,14 +529,16 @@ cell_copy_dir() {
       echo "[copy-claim] source has $threads Binlog Dump threads, want at most 2" >&2
       return 1
     fi
-    st="$(task_state "$task_id")"
-    [[ "$st" == "FAILED" || "$(task_desired "$task_id")" == "STOP" ]] && { kill -CONT "$owner_pid"; echo "[copy-claim] terminal write during takeover: $(curl -fsS "$API/api/tasks/$task_id")" >&2; return 1; }
-    if [[ "$st" == "RUNNING" && "$(task_owner "$task_id")" == "$other_id" ]]; then
+    snap="$(curl -fsS "$API/api/tasks/$task_id")"
+    IFS='|' read -r st cur_owner cur_desired < <(printf '%s' "$snap" | jq -r '[.state // "", .owner_worker_id // "", .desired_run // ""] | join("|")')
+    [[ "$st" == "FAILED" || "$cur_desired" == "STOP" ]] && { kill -CONT "$owner_pid"; echo "[copy-claim] terminal write during takeover: $snap" >&2; return 1; }
+    if [[ "$st" == "RUNNING" && "$cur_owner" == "$other_id" ]]; then
+      adopted=1
       break
     fi
     sleep 1
   done
-  if [[ "$(task_state "$task_id")" != "RUNNING" || "$(task_owner "$task_id")" != "$other_id" ]]; then
+  if [[ "$adopted" != "1" ]]; then
     kill -CONT "$owner_pid"
     echo "[fm:copy] peer never adopted the copied dir: $(curl -fsS "$API/api/tasks/$task_id")" >&2
     return 1
@@ -543,9 +551,10 @@ cell_copy_dir() {
   # and let the source converge back to exactly one Binlog Dump (the peer's).
   kill -CONT "$owner_pid"
   for i in $(seq 1 120); do
-    st="$(task_state "$task_id")"
-    [[ "$st" == "FAILED" || "$(task_desired "$task_id")" == "STOP" ]] && { echo "[copy-resume] terminal write during thaw: $(curl -fsS "$API/api/tasks/$task_id")" >&2; return 1; }
-    [[ "$(dump_threads)" == "1" && "$(task_owner "$task_id")" == "$other_id" ]] && break
+    snap="$(curl -fsS "$API/api/tasks/$task_id")"
+    IFS='|' read -r st cur_owner cur_desired < <(printf '%s' "$snap" | jq -r '[.state // "", .owner_worker_id // "", .desired_run // ""] | join("|")')
+    [[ "$st" == "FAILED" || "$cur_desired" == "STOP" ]] && { echo "[copy-resume] terminal write during thaw: $snap" >&2; return 1; }
+    [[ "$(dump_threads)" == "1" && "$cur_owner" == "$other_id" ]] && break
     sleep 1
   done
   [[ "$(task_owner "$task_id")" == "$other_id" ]] || { echo "[fm:copy] thawed owner took the task back: $(curl -fsS "$API/api/tasks/$task_id")" >&2; return 1; }
