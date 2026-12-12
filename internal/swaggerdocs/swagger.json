@@ -4,7 +4,7 @@
         "description": "Centralized MySQL binlog backup service API.",
         "title": "Binlog Server API",
         "contact": {},
-        "version": "0.1.0"
+        "version": "devel"
     },
     "basePath": "/",
     "paths": {

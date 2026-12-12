@@ -452,7 +452,10 @@ func (a *App) Run(ctx context.Context) error {
 		return nil
 	}
 
-	apiOptions := []api.ServerOption{api.WithAuth(apiAuthConfig(a.cfg.API.Auth))}
+	apiOptions := []api.ServerOption{
+		api.WithVersion(effectiveBinaryVersion()),
+		api.WithAuth(apiAuthConfig(a.cfg.API.Auth)),
+	}
 	apiOptions = append(apiOptions, api.WithRateLimit(api.RateLimiterConfig{
 		Enabled:           a.cfg.API.RateLimit.Enabled,
 		RequestsPerSecond: a.cfg.API.RateLimit.RequestsPerSecond,

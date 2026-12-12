@@ -24,6 +24,8 @@
 | `cluster_observation_test.go` | HTTP 缝测试：过滤后的 dashboard 汇总 ≠ 集群人数；store 主人/状态变化反映到 overview/workers/metrics；单机 + meta 的 overview `worker_count` 与 `/api/workers` 一致；lookup 读同一份 store 抄本；无 store 仍用内存名单；`/metrics` 一次 scrape 只读一份 store 抄本 |
 | `gettask_fail_loud_test.go` | HTTP 缝测试：有 store 时 `GET /api/tasks/{id}` store 未找到 404、其它 store 错误 5xx，不退回内存旧主人/epoch 抄本；没有 store 仍读内存名单 |
 | `source_chain_test.go` | HTTP 缝测试：继续和停止的 `source_chain`、重复停止只算一次、文件 `source_identity` 与 `source_server`，以及 `binlog_server_source_switchovers` 的两个 outcome；没有任务时空 `task_id` 为 0 |
+| `swagger.go` | Swagger UI 与嵌入式 `swagger.json` 处理器，运行时将 `info.version` 注入为当前二进制版本，无 `swaggo/swag` 运行时依赖 |
+| `swagger_test.go` | 验证 `/swagger/doc.json` 版本注入、静态资源与生产二进制不链接 `testing` / `golang.org/x/tools` / `swaggo/swag` |
 | `swagger_docs_only.go` | swagger 注释占位 |
 | `server_test.go` | HTTP 测试替身。内存 task store 用互斥锁保护，后台 runner 和 HTTP 读可以同时碰到同一份 map |
 | `replay_archive_test.go` | 回放 tar 的 HTTP 覆盖。本包测试进程把 `TMPDIR` 指到自己的目录，泄漏计数只看这个目录。只数缝目录、不看进程临时目录的回归在 `internal/tasks` |
@@ -33,6 +35,7 @@
 - `WithAuth(AuthConfig) ServerOption` - 注入认证配置
 - `WithTracing(TracingConfig) ServerOption` - 注入 tracing 配置
 - `WithRateLimit(RateLimiterConfig) ServerOption` - 注入限流配置
+- `WithVersion(string) ServerOption` - 注入当前二进制版本号供 Swagger 文档展示
 - `GET /api/summary` - 返回兼容既有字段的任务计数；`starting` 单独统计 STARTING，`running` 仅统计 runner ready 后的 RUNNING。有 `TaskDashboardRollup` 时状态计数走 SQL `GROUP BY`，不把匹配行整表读入内存。
 - `GET /api/dashboard` - 控制台任务观测唯一读取：返回同口径 summary（`starting` 与 `running` 独立）、任务明细与 source 聚合。状态计数与按源 `task_count`/`running`/`starting` 来自 `CountTaskStates` / `CountTasksBySource`；任务行是 `ListTasksPage` 的 LIMIT/OFFSET 页，复制进度只取该页。`normal`/`delayed` 与 RUNNING 的 `abnormal` 用 RUNNING id 引用分类，不加载整行。`total`、`summary.total` 与按源 `task_count` 仍是同一过滤集。无 rollup 的 store 仍用一次过滤读取做计数。没有 task store 时，这一页包含仍有分段的磁盘目录，Console 用现有任务表和文件表展示它们。
 - `GET /api/sources/lookup` - 按 host/port 查任务 id。有 store 时读集群观测同一份 `ListClusterObservation`（`store.ListTasks`）抄本，再用 `SameSourceHost` 过滤；store 错误返回 5xx，不退回启动时的内存名单。没有 store 时仍读同一份名单，含仍有分段的磁盘目录。

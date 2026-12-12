@@ -24,6 +24,7 @@ Maintenance rules:
 
 ### Changed
 - 启动期只读源库探测（`log_bin`/`server_uuid`/`server_id`/`gtid_domain_id` 与 `SHOW MASTER/BINARY LOG STATUS`）复用到单条 `connectSource` 连接，并在 `FILE_POS` 续传 `atTip` 检查时直接复用，单次启动对源库连接数收紧至 2 条（1 条探测 + 1 条 dump，#539）。
+- 直接内嵌生成的 `swagger.json` 并由 `swaggo/files` 托管 Swagger UI，运行时把二进制有效构建版本注入 `/swagger/doc.json` 的 `info.version`（#571），同时从生产二进制移除 `github.com/swaggo/swag`、`gin-swagger`、`golang.org/x/tools` 与 `testing` 依赖（#538）。
 
 ## [v0.7.3] - 2026-12-12
 

@@ -41,7 +41,7 @@ linters:
     # two lists equal.
     generated: disable
     paths:
-      - ^internal/swaggerdocs/docs\.go$
+      - ^internal/swaggerdocs/swagger\.json$
     rules:
       # Table-driven tests are long by design; complexity still applies.
       - path: _test\.go
@@ -55,7 +55,7 @@ formatters:
   exclusions:
     generated: disable
     paths:
-      - ^internal/swaggerdocs/docs\.go$
+      - ^internal/swaggerdocs/swagger\.json$
 
 issues:
   max-issues-per-linter: 0

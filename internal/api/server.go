@@ -8,13 +8,10 @@ import (
 
 	"binlog_server/internal/assurance"
 	"binlog_server/internal/binlog"
-	_ "binlog_server/internal/swaggerdocs"
 	"binlog_server/internal/tasks"
 	"binlog_server/internal/ui"
 
 	"github.com/gin-gonic/gin"
-	swaggerfiles "github.com/swaggo/files"
-	ginSwagger "github.com/swaggo/gin-swagger"
 )
 
 type taskService interface {
@@ -67,6 +64,7 @@ type Server struct {
 	metricsHandler http.Handler
 	tracing        TracingConfig
 	rateLimiter    *IPRateLimiter
+	version        string
 }
 
 // NewServer 构建 API/UI HTTP handler。
@@ -92,6 +90,7 @@ func NewServer(taskSvc taskService, opts ...ServerOption) http.Handler {
 		metricsHandler: newMetricsHandler(taskSvc),
 		tracing:        options.tracing,
 		rateLimiter:    NewIPRateLimiter(options.rateLimit),
+		version:        options.version,
 	}
 	s.routes()
 	return s
@@ -155,7 +154,7 @@ func (s *Server) routes() {
 	apiGroup.GET("/tasks/:id/upload-failures/reasons", func(c *gin.Context) { s.handleTaskUploadFailureReasons(c.Writer, c.Request, c.Param("id")) })
 	apiGroup.Any("/tasks/:id/coverage", func(c *gin.Context) { s.handleCoverageAction(c.Writer, c.Request, c.Param("id"), "coverage") })
 	apiGroup.Any("/tasks/:id/restore-plan", func(c *gin.Context) { s.handleCoverageAction(c.Writer, c.Request, c.Param("id"), "restore-plan") })
-	swaggerHandler := ginSwagger.WrapHandler(swaggerfiles.Handler)
+	swaggerHandler := newSwaggerHandler(s.version)
 	// /ui/* stays anonymous. A browser cannot send Authorization on the address bar,
 	// and the Console collects the bearer token after it loads.
 	s.gin.Any("/ui/*path", gin.WrapH(http.StripPrefix("/ui/", ui.Handler())))
