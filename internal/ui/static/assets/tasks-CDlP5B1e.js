@@ -1,0 +1,1 @@
+import{j as o}from"./vendor-react-CA_vFyjJ.js";import{O as t}from"./vendor-router-DCSORTiI.js";import{T as m}from"./tasks-page-BwHrFDdp.js";import"./index-reaM0Nai.js";import"./vendor-radix-DYMClinM.js";import"./panel-DTyGaNaR.js";import"./timestamp-D02_8OUS.js";import"./rotate-ccw-CTa9H5Zw.js";const j=()=>o.jsx(m,{view:"tasks",children:o.jsx(t,{})});export{j as component};

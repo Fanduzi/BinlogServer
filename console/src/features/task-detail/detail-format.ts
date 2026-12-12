@@ -306,3 +306,12 @@ export function isLeftoverDiskTask(task: AnyRecord | null) {
     String(task?.cluster_key || '').trim() === ''
   )
 }
+
+// A newly created task with no segments and epoch 0 has never produced a
+// checkpoint; skipping GET /checkpoint avoids logging a noisy 404 in DevTools.
+export function shouldFetchCheckpoint(task: AnyRecord | null | undefined, files: unknown): boolean {
+  if (!task) return false
+  const hasFiles = Array.isArray(files) && files.length > 0
+  if (hasFiles || Number(task.epoch || 0) > 0) return true
+  return task.state !== 'CREATED'
+}

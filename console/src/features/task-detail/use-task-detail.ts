@@ -21,6 +21,7 @@ import { inlineErrorText, isUnauthorized } from '@/lib/errors'
 import { createLatest } from '@/lib/latest'
 import { useI18n } from '@/lib/i18n'
 import { notifyError } from '@/lib/notify'
+import { shouldFetchCheckpoint } from './detail-format'
 
 export const RUN_HISTORY_LIMIT = 10
 // Files window the drawer loads. Replay and its archive take no limit (#305).
@@ -60,9 +61,8 @@ export function useTaskDetail(taskId: string) {
     const token = latest.begin()
     try {
       setLoading(true)
-      const [task, cp, evs, fs, replaySet, replication, recoveryWindow] = await Promise.all([
+      const [task, evs, fs, replaySet, replication, recoveryWindow] = await Promise.all([
         getTask(id),
-        getCheckpoint(id),
         listEvents(id, 120),
         listFiles(id, TASK_DETAIL_INVENTORY_LIMIT),
         listReplay(id),
@@ -77,12 +77,15 @@ export function useTaskDetail(taskId: string) {
           }
           throw err
         })
-      const [leaseResult, runsResult, findingsResult] = await Promise.allSettled([
-        trackPartialUnauth(getTaskLease(id)),
-        trackPartialUnauth(listTaskRuns(id, RUN_HISTORY_LIMIT)),
-        hasOpenFindings
-          ? trackPartialUnauth(listTaskFindings(id, 200))
-          : Promise.resolve([] as Finding[]),
+      const [cp, [leaseResult, runsResult, findingsResult]] = await Promise.all([
+        shouldFetchCheckpoint(task, fs) ? getCheckpoint(id) : Promise.resolve(null),
+        Promise.allSettled([
+          trackPartialUnauth(getTaskLease(id)),
+          trackPartialUnauth(listTaskRuns(id, RUN_HISTORY_LIMIT)),
+          hasOpenFindings
+            ? trackPartialUnauth(listTaskFindings(id, 200))
+            : Promise.resolve([] as Finding[]),
+        ]),
       ])
       const lease = leaseResult.status === 'fulfilled' ? leaseResult.value : null
       const runs = runsResult.status === 'fulfilled' ? runsResult.value : []

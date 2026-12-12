@@ -10,6 +10,7 @@ import {
   formatUtcForPitr,
   isLeftoverDiskTask,
   shellToken,
+  shouldFetchCheckpoint,
   stoppedReasonText,
 } from './detail-format'
 
@@ -96,5 +97,14 @@ describe('detail-format', () => {
     // Ownerless control-plane nodes permit Start during STOPPING; the UI must not lock it out.
     expect(canStartTask('STOPPING')).toBe(true)
     expect(canStopTask('STOPPING')).toBe(false)
+  })
+  it('shouldFetchCheckpoint skips never-started CREATED tasks with no files', () => {
+    expect(shouldFetchCheckpoint({ state: 'CREATED', epoch: 0 }, [])).toBe(false)
+    expect(shouldFetchCheckpoint({ state: 'CREATED' }, [])).toBe(false)
+    expect(shouldFetchCheckpoint({ state: 'CREATED', epoch: 0 }, [{ file_name: 'b.1' }])).toBe(true)
+    expect(shouldFetchCheckpoint({ state: 'STOPPED', epoch: 0 }, [])).toBe(true)
+    expect(shouldFetchCheckpoint({ state: 'RUNNING', epoch: 1 }, [])).toBe(true)
+    expect(shouldFetchCheckpoint({ state: 'FAILED', epoch: 0 }, [])).toBe(true)
+    expect(shouldFetchCheckpoint(null, [])).toBe(false)
   })
 })
