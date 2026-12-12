@@ -393,3 +393,88 @@ func setSegmentDownloadState(t *testing.T, s *Scheduler, id string, state State)
 	task.State = state
 	s.tasks[id] = task
 }
+
+func TestOpenTaskSegment_JustRotatedOpenFallsBackToSealedSuccessor(t *testing.T) {
+	t.Run("disk scan plain sealed and epoch sealed", func(t *testing.T) {
+		dir := t.TempDir()
+		s := NewScheduler(WithDataDir(dir))
+		task, err := s.CreateTask("cluster-a", "cluster-a-key")
+		if err != nil {
+			t.Fatal(err)
+		}
+		taskDir := filepath.Join(dir, task.ID)
+		if err := os.MkdirAll(taskDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		plainBody := []byte("sealed-plain-bytes")
+		if err := os.WriteFile(filepath.Join(taskDir, "mysql-bin.000004"), plainBody, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// Client listed mysql-bin.000004.open.e2 before rotation renamed it to mysql-bin.000004.
+		rc, size, err := s.OpenTaskSegment(task.ID, "mysql-bin.000004.open.e2")
+		if err != nil {
+			t.Fatalf("plain sealed fallback: %v", err)
+		}
+		got, err := io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil || string(got) != string(plainBody) || size != int64(len(plainBody)) {
+			t.Fatalf("got %q size %d err %v, want %q", got, size, err, plainBody)
+		}
+
+		// When an older plain mysql-bin.000005 exists alongside epoch-2 sealed,
+		// requesting .open.e2 must serve .sealed.e2, not epoch 1's plain file.
+		if err := os.WriteFile(filepath.Join(taskDir, "mysql-bin.000005"), []byte("older-epoch"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		epochBody := []byte("sealed-epoch-2-bytes")
+		if err := os.WriteFile(filepath.Join(taskDir, "mysql-bin.000005.sealed.e2"), epochBody, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		rc, size, err = s.OpenTaskSegment(task.ID, "mysql-bin.000005.open.e2")
+		if err != nil {
+			t.Fatalf("epoch sealed fallback: %v", err)
+		}
+		got, err = io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil || string(got) != string(epochBody) || size != int64(len(epochBody)) {
+			t.Fatalf("got %q size %d err %v, want %q", got, size, err, epochBody)
+		}
+	})
+
+	t.Run("catalog matches epoch and refuses wrong epoch", func(t *testing.T) {
+		dir := t.TempDir()
+		store := newFakeFileStore()
+		store.files["1"] = []BinlogFile{{
+			TaskID:   "1",
+			FileName: "mysql-bin.000006",
+			FilePath: filepath.Join(dir, "1", "mysql-bin.000006"),
+			State:    "SEALED",
+			Epoch:    2,
+		}}
+		s := NewScheduler(WithFileStore(store), WithDataDir(dir))
+		if _, err := s.CreateTask("cluster-a", "cluster-a-key"); err != nil {
+			t.Fatal(err)
+		}
+		taskDir := filepath.Join(dir, "1")
+		if err := os.MkdirAll(taskDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		body := []byte("catalog-epoch-2-sealed")
+		if err := os.WriteFile(filepath.Join(taskDir, "mysql-bin.000006"), body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		rc, size, err := s.OpenTaskSegment("1", "mysql-bin.000006.open.e2")
+		if err != nil {
+			t.Fatalf("catalog matching epoch fallback: %v", err)
+		}
+		got, err := io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil || string(got) != string(body) || size != int64(len(body)) {
+			t.Fatalf("got %q size %d err %v, want %q", got, size, err, body)
+		}
+		// Mismatched epoch must NOT return epoch 2's sealed segment.
+		if _, _, err := s.OpenTaskSegment("1", "mysql-bin.000006.open.e9"); !errors.Is(err, ErrSegmentNotOnProcess) {
+			t.Fatalf("mismatched epoch err=%v, want ErrSegmentNotOnProcess", err)
+		}
+	})
+}

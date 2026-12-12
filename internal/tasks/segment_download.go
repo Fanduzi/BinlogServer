@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"binlog_server/internal/binlog"
@@ -52,7 +53,76 @@ func (s *Scheduler) OpenTaskSegment(taskID, name string) (io.ReadCloser, int64, 
 	if err != nil {
 		return nil, 0, err
 	}
-	return s.openInventorySegment(taskID, files, name)
+	rc, size, err := s.openInventorySegment(taskID, files, name)
+	if err == nil || !errors.Is(err, ErrSegmentNotOnProcess) || !binlog.OpenName(name) {
+		return rc, size, err
+	}
+	if sealedRC, sealedSize, ok := s.openSealedFallbackForOpen(taskID, files, name); ok {
+		return sealedRC, sealedSize, nil
+	}
+	return nil, 0, err
+}
+
+func (s *Scheduler) hasFileStore() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fileStore != nil
+}
+
+// openSealedFallbackForOpen resolves a just-rotated .open.eN download request
+// to the sealed file that replaced it (name.sealed.eN, or plain name when it
+// is the sole segment for that source file and matches the requested epoch).
+func (s *Scheduler) openSealedFallbackForOpen(taskID string, files []BinlogFile, openName string) (io.ReadCloser, int64, bool) {
+	named, ok := binlog.ClassifySegment(openName)
+	if !ok || !named.Open {
+		return nil, 0, false
+	}
+	if openRow, listed := findInventoryRow(files, openName); listed {
+		if _, body, size, found := s.openSealedSuccessor(taskID, openRow, openName, files); found {
+			return body, size, true
+		}
+		return nil, 0, false
+	}
+	epochName := named.Source + ".sealed.e" + strconv.FormatInt(named.Epoch, 10)
+	if inventoryIncludesBasename(files, epochName) {
+		if rc, size, err := s.openInventorySegment(taskID, files, epochName); err == nil {
+			return rc, size, true
+		}
+	}
+	plainRow, hasPlain := findInventoryRow(files, named.Source)
+	if !hasPlain || rowIsOpenSegment(plainRow) || countSourceRows(files, named.Source) != 1 {
+		return nil, 0, false
+	}
+	if plainRow.Epoch != named.Epoch && (plainRow.Epoch != 0 || s.hasFileStore()) {
+		return nil, 0, false
+	}
+	if rc, size, err := s.openInventorySegment(taskID, files, named.Source); err == nil {
+		return rc, size, true
+	}
+	return nil, 0, false
+}
+
+func findInventoryRow(files []BinlogFile, basename string) (BinlogFile, bool) {
+	for _, file := range files {
+		if segmentInventoryBasename(file) == basename {
+			return file, true
+		}
+	}
+	return BinlogFile{}, false
+}
+
+func countSourceRows(files []BinlogFile, source string) int {
+	n := 0
+	for _, file := range files {
+		if strings.TrimSpace(file.FileName) == source {
+			n++
+			continue
+		}
+		if named, ok := binlog.ClassifySegment(segmentInventoryBasename(file)); ok && named.Source == source {
+			n++
+		}
+	}
+	return n
 }
 
 // openInventorySegment is OpenTaskSegment against an inventory the caller

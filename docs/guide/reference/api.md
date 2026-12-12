@@ -603,7 +603,7 @@ curl "http://localhost:8080/api/tasks/1/upload-failures/reasons?limit=20"
 
 ### 5.5 回放窗口
 
-`GET /api/tasks/{id}/replay` 不带 `limit` 时返回恢复需要的每个文件，不套用文件清单的 200 默认上限（#305），与 `/window` 读的是同一条完整保留链。同一台源上按 binlog 序号升序。VIP 切到另一台服务器之后，先列出更早那台源的文件（按该源最早的 `created_at`），再列出新源的文件；新源自己的 `mysql-bin.000001` 不会排到旧源更高序号的前面。同一序号既有封存名又有 `.open.e*` 时，留下 epoch 最大的那条 open 路径，不返回封存名，也不返回其余 epoch。跨过切换的 `stop_datetime` 或 `stop_gtid` 也按这个顺序给出 `paths` 和 `command`。
+`GET /api/tasks/{id}/replay` 不带 `limit` 时返回恢复需要的每个文件，不套用文件清单的 200 默认上限（#305），与 `/window` 读的是同一条完整保留链。同一台源上按 binlog 序号升序。VIP 切到另一台服务器之后，先列出更早那台源的文件（按该源最早的 `created_at`），再列出新源的文件；新源自己的 `mysql-bin.000001` 不会排到旧源更高序号的前面。同一序号既有封存名又有 `.open.e*` 时，留下 epoch 最大的那条 open 路径，不返回封存名，也不返回其余 epoch。跨过切换的 `stop_datetime` 或 `stop_gtid` 也按这个顺序给出 `paths` 和 `command`。对正在运行的任务，返回的 `.open.eN` 路径可能在客户端直接读取宿主机磁盘前因 binlog 轮转被封存改名为同名封存文件或 `.sealed.eN`；建议优先使用 `GET /api/tasks/{id}/replay/archive`（内部自动回退封存文件并重试），或经 `GET /api/tasks/{id}/files/{name}` 下载（对刚封存的 `.open.eN` 自动回退同 epoch 封存后继），直接读本地磁盘时若遇 `ENOENT` 重新查询 `/replay` 或读取封存名即可（#363）。
 
 ```bash
 curl http://localhost:8080/api/tasks/1/replay

@@ -17,6 +17,9 @@ Maintenance rules:
 - 修复集群模式下旧 owner 被 `kill -9` 且任务已收敛为 `STOPPED` 后，`_health` 代评因 `DUMP_STALLED`/`SOURCE_UNREACHABLE` 仍要求 `ScopeSignals` 而无法关闭残留告警的问题（#366）；同时保留无时钟 `desired=RUN` 代评轮不误关保护。
 - 修复元数据只读拒绝写库时 `POST /api/tasks`、`POST /api/tasks/batch`、`PUT /api/tasks/{id}` 与 `POST /api/tasks/{id}/adopt` 返回 HTTP 500 的问题，统一返回 HTTP 400（standalone 任务记录不可用仍保持 HTTP 503 `TASK_RECORDS_UNAVAILABLE`，#365）。
 - 修复 Console 打开从未启动（`CREATED` 且无本地分段）的任务抽屉时发起 `GET /checkpoint` 导致浏览器控制台报 404 的问题（#367）。
+- 修复 `GET /api/tasks/{id}/replay` 与 `/replay/archive` 重复 `limit` 参数仅校验首值以及接受 `+5`/空格/`int64` 上限的问题，收紧为单个 `[1, 100000]` 纯十进制正整数（#312）。
+- 修复任务事件时间轴仅按数据库写入顺序返回导致只读元数据恢复后补写的 `*_REJECTED` 事件乱序的问题，`ListEvents` 与 Console 时间轴统一按事件发生时间稳定升序排列（#368）。
+- 修复单段下载 `GET /api/tasks/{id}/files/{name}` 请求刚被轮转封存的 `.open.eN` 时直接报 404 的问题，自动回退同源序号/同 epoch 的封存后继并补全 `/replay` 轮转改名说明（#363）。
 - 修复集群故障矩阵与滚动升级 E2E 脚本分两次 `curl` 读取 `state` 与 `owner_worker_id` 导致的轮询 TOCTOU 偶发失败。
 
 ### Changed
