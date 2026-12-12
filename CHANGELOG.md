@@ -12,20 +12,17 @@ Maintenance rules:
 
 ## [Unreleased]
 
-### Fixed
-- 修复集群 `_health` 持有者（如 control-plane）内存 `s.tasks` 缓存残留旧 owner 副本时，`proxyCandidates` 按任务 ID 跳过数据库里已让出（如磁盘满 `ENOSPC`）或 `FAILED` 变无主的最新任务行，导致不触发 `TASK_NO_PROGRESS`/`TASK_FAILED` 且 `/api/health` 持续返回 200 的问题。
-- 修复集群有期拒绝退避（如磁盘满 `ENOSPC` 连续让出）在认领检查、重启与未推进进度前就触发 `EventDumpReady` 时把 `attempts` 重置为 1 的问题，恢复 `2s -> 4s -> 8s -> refusal_retry_cap` 指数退避并在恢复推进后清理拒绝行。
-- 修复集群模式下旧 owner 被 `kill -9` 且任务已收敛为 `STOPPED` 后，`_health` 代评因 `DUMP_STALLED`/`SOURCE_UNREACHABLE` 仍要求 `ScopeSignals` 而无法关闭残留告警的问题（#366）；同时保留无时钟 `desired=RUN` 代评轮不误关保护。
-- 修复元数据只读拒绝写库时 `POST /api/tasks`、`POST /api/tasks/batch`、`PUT /api/tasks/{id}` 与 `POST /api/tasks/{id}/adopt` 返回 HTTP 500 的问题，统一返回 HTTP 400（standalone 任务记录不可用仍保持 HTTP 503 `TASK_RECORDS_UNAVAILABLE`，#365）。
-- 修复 Console 打开从未启动（`CREATED` 且无本地分段）的任务抽屉时发起 `GET /checkpoint` 导致浏览器控制台报 404 的问题（#367）。
-- 修复 `GET /api/tasks/{id}/replay` 与 `/replay/archive` 重复 `limit` 参数仅校验首值以及接受 `+5`/空格/`int64` 上限的问题，收紧为单个 `[1, 100000]` 纯十进制正整数（#312）。
-- 修复任务事件时间轴仅按数据库写入顺序返回导致只读元数据恢复后补写的 `*_REJECTED` 事件乱序的问题，`ListEvents` 与 Console 时间轴统一按事件发生时间稳定升序排列（#368）。
-- 修复单段下载 `GET /api/tasks/{id}/files/{name}` 请求刚被轮转封存的 `.open.eN` 时直接报 404 的问题，自动回退同源序号/同 epoch 的封存后继并补全 `/replay` 轮转改名说明（#363）。
-- 修复集群故障矩阵与滚动升级 E2E 脚本分两次 `curl` 读取 `state` 与 `owner_worker_id` 导致的轮询 TOCTOU 偶发失败。
+## [v1.0.0] - 2026-12-12
+
+首个 GA 正式封版。发布说明：`docs/releases/release-notes-v1.0.0.md` / `docs/releases/v1.0.0.zh-CN.md`。无新迁移（Schema 下限保持 11），无配置变更。
 
 ### Changed
-- 启动期只读源库探测（`log_bin`/`server_uuid`/`server_id`/`gtid_domain_id` 与 `SHOW MASTER/BINARY LOG STATUS`）复用到单条 `connectSource` 连接，并在 `FILE_POS` 续传 `atTip` 检查时直接复用，单次启动对源库连接数收紧至 2 条（1 条探测 + 1 条 dump，#539）。
-- 直接内嵌生成的 `swagger.json` 并由 `swaggo/files` 托管 Swagger UI，运行时把二进制有效构建版本注入 `/swagger/doc.json` 的 `info.version`（#571），同时从生产二进制移除 `github.com/swaggo/swag`、`gin-swagger`、`golang.org/x/tools` 与 `testing` 依赖（#538）。
+- 直接内嵌 `swagger.json` 并运行时注入真实构建版本（#571），从生产二进制移除 `swaggo/swag`、`gin-swagger`、`golang.org/x/tools` 与 `testing`（#538）。
+- 启动期只读源库探测与 `FILE_POS` 追平检查复用单条源库连接，单次启动收敛至 2 条连接（#539）。
+
+### Fixed
+- 修复集群 `_health` 代评因内存 `s.tasks` 缓存残留旧 owner 而跳过已让出/失败无主行、导致 `/api/health` 持续返回 200 的问题；修复有期拒绝退避 `attempts` 被清零问题及无主 `STOPPED` 残留 `DUMP_STALLED`/`SOURCE_UNREACHABLE` 未关闭问题（#366）。
+- 修复元库只读拒写返回 500（统一返回 400，standalone 记录不可用仍为 503，#365）、`/replay` 重复/越界 `limit` 校验（#312）、刚轮转 `.open.eN` 下载 404 自动回退封存后继（#363）、事件时间轴按 `event_time` 排序（#368）及 Console 打开 `CREATED` 任务触发 `/checkpoint` 404（#367）。
 
 ## [v0.7.3] - 2026-12-12
 

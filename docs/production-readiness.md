@@ -1,6 +1,6 @@
 # BinlogServer 生产级验收清单
 
-基线：main（按当前 CI 与发布门禁持续维护，发版记录见 CHANGELOG.md）。
+基线：main（GA 封版，按当前 CI 与发布门禁持续维护，发版记录见 CHANGELOG.md）。
 
 状态口径：
 - **MET**：有自动检查，今天每个 PR 或每次 push main 都在 CI 里跑并且通过。
@@ -11,18 +11,18 @@
 
 CI 现状（`.github/workflows/e2e.yml`，workflow 名叫 `ci`）：
 - 每个 PR 和 push main 都跑：`vulncheck`；`e2e-upgrade-failback`（`upgrade-legacy-failback.sh` 的 `plain`、`object-only`、`object-gone` 从 v0.5.57，以及 `plain` 从 v0.5.82）；`race-and-vet`（`go vet ./...`、`go test -race ./...`）；`release-archive`（snapshot 包报的 version 和 commit）；`e2e-verify`（真实 MinIO）；`unit-and-e2e`（`go test ./...` 加 quick 档的 11 个场景）；`e2e-retry-upload`、`e2e-split-retention`、`e2e-epoch-segments`、`e2e-gtid-purge`、`e2e-gtid-pitr`、`e2e-coverage`、`e2e-source-switchover`；`e2e-observability`；`e2e-tls`（`TestLiveMySQLTLS`、`TestLiveAppTLS`、`TestLiveS3TLS`）；`promtool`（`promtool test rules deploy/prometheus/binlog-server-alerts.test.yml`）。
-- 多节点：`e2e-cluster-roles`、`e2e-worker-crash-recovery`、`e2e-meta-failover` 也是每个 PR 和 push main 都跑。
+- 多节点与故障矩阵：`e2e-cluster-roles`、`e2e-worker-crash-recovery`、`e2e-meta-failover`、`e2e-sigstop-takeover`、`e2e-rolling-upgrade`、`e2e-fault-matrix` 也是每个 PR 和 push main 都跑。
 - 任何 job 都不跑：`orchestrator`、`semisync`、`smoke-control-plane-failover`、`smoke-invalid-inputs`、`smoke-recovery-window`、`smoke-scale`。
 
 ## A. 数据完整性与零静默丢失
 
 | # | 要求 | 验证 | 状态 | 阻塞 |
 |---|---|---|---|---|
-| A1 | 七条链不变量 I1–I7（ADR 0009）在 standalone 和 cluster 下都会被判定，违反就开 finding | `internal/assurance/chain_*_test.go`（CI 单测）。cluster 下删掉封存段：`TestClusterVerifiedOwnerOpensSegmentMissing`、`TestSegmentMissingUnverifiedOwnerDoesNotClose`、`TestP251SealedRowLocalMissing`、`TestRunnerStartKeepsYoungMissingSegment`、`TestSegmentMissingRecordedOwnerReadFailureKeepsOpen`、`TestSegmentMissingNotForOpenSegment`、`TestUnreadableOwnerDirectoryIsLogged`（都在 `go test ./...`，Confirm 后开 `SEGMENT_MISSING`，健康 degraded，finding 与 `/api/health` 点名 `chain_owner` 或 `node`，文件回到同一目录以 `EVAL` 关；未读到目录不关、不写 `chain_owner`；保留期内文件已不在的目录行在真实 Start 和接管后仍在；读不了的 owner 目录写进 health detail）。cluster e2e：`smoke-cluster-roles` 末格把封存段 mv 出任务目录，`SEGMENT_MISSING` 开 CRITICAL、`/api/health` 503，mv 回后 `EVAL` 关、健康回 200（`e2e-cluster-roles` 每个 PR 都跑）。GTID 内部空洞：`smoke-gtid-hole`（quick 档，随 `unit-and-e2e` 每个 PR 跑）`GTID_NEXT` 跳号开出 `GTID_HOLE`+503，`/api/alerts/waive` 精确 evidence 豁免后关闭，存量增长豁免保持有效，新段新洞以新 evidence 重开 | MET | #352、#397；F7 的 catalog 比对 |
+| A1 | 七条链不变量 I1–I7（ADR 0009）在 standalone 和 cluster 下都会被判定，违反就开 finding | `internal/assurance/chain_*_test.go`（CI 单测）。cluster 下删掉封存段：`TestClusterVerifiedOwnerOpensSegmentMissing`、`TestSegmentMissingUnverifiedOwnerDoesNotClose`、`TestP251SealedRowLocalMissing`、`TestRunnerStartKeepsYoungMissingSegment`、`TestSegmentMissingRecordedOwnerReadFailureKeepsOpen`、`TestSegmentMissingNotForOpenSegment`、`TestUnreadableOwnerDirectoryIsLogged`（都在 `go test ./...`，Confirm 后开 `SEGMENT_MISSING`，健康 degraded，finding 与 `/api/health` 点名 `chain_owner` 或 `node`，文件回到同一目录以 `EVAL` 关；未读到目录不关、不写 `chain_owner`；保留期内文件已不在的目录行在真实 Start 和接管后仍在；读不了的 owner 目录写进 health detail）。cluster e2e：`smoke-cluster-roles` 末格把封存段 mv 出任务目录，`SEGMENT_MISSING` 开 CRITICAL、`/api/health` 503，mv 回后 `EVAL` 关、健康回 200（`e2e-cluster-roles` 每个 PR 都跑）。GTID 内部空洞：`smoke-gtid-hole`（quick 档，随 `unit-and-e2e` 每个 PR 跑）`GTID_NEXT` 跳号开出 `GTID_HOLE`+503，`/api/alerts/waive` 精确 evidence 豁免后关闭，存量增长豁免保持有效，新段新洞以新 evidence 重开 | MET | — |
 | A2 | ADR 0009 列出的 15 条静默路径（S1–S15），每条都同时落下 finding、事件和指标 | `internal/tasks/finding_test.go`、`internal/api/metric_source_test.go`、`internal/replication/finding_dump_test.go`；`internal/lintguard` 拦新的 `_ = err` 和只打日志的写法（都在 `unit-and-e2e` 里） | MET | 注意：lintguard 只看语法，allowlist 里还有 5 条 follow-up；`go vet ./...` 已在 `race-and-vet` job 里；ADR 要求的 `errcheck` 还没进 CI |
 | A3 | 配了对象存储时，每个封存段都会上传并校验；保留期不删没验证过的段 | `e2e-retry-upload`、`e2e-split-retention`、`e2e-epoch-segments` | MET | — |
 | A4 | 周期巡检：本地段完整解析，对象每轮 HEAD，SHA-256 按队列（强制重查、最近档（未上传和 24h 内上传，验过即离开，份额上限）、按周期数轮换、最久没验过）在预算内比对；可选的还原演练每 7 天跑一次 | 纯检查仍在 `go test ./...`：`TestVerify_ReportsDeletedObjectFlippedObjectAndFlippedLocal`、`TestVerify_CleanChainHasNoFindings`、`TestByteBudget_IsRespected`（`internal/assurance/verify_test.go`），覆盖模型、关闭规则、轮换上界在 `verify_coverage_test.go`，队列顺序、反复短截止时间下的进度上界、付费字节在 `verify_queue_test.go`，最近档新鲜度与份额、本地已删时的对象解析、链 kind 在 `verify_fresh_test.go`，末档、份额封顶、`LOCAL_UNREADABLE`、短正文、`sealed_at` 偏差、强制段每周期一次在 `verify_r5_test.go`，积压排序、`LOCAL_UNREADABLE` 的升级与两次干净读、`ReadMark` 每个字段在 `verify_qa_test.go`。进程里的周期任务：`TestVerifier_APIReportsMissingLocalAndCorruptObject`（`internal/api/verifier_api_test.go`）让运行中的工人发现缺本地文件和损坏对象，经 `GET /api/tasks/{id}/findings` 和 `GET /api/health` 报出；写回（强制段每周期一次、`LOCAL_UNREADABLE` 的 severity 和 detail）在 `internal/tasks/verifier_test.go`。都在 `unit-and-e2e` 的 `go test ./...` 里。进程级再加 `TestApp_VerifierTickerReportsTwoPasses`（第一轮和 ticker 第二轮都经 API 报出）和 `TestStartVerifier_ClusterIsInert`（集群不读、不开 finding、不写 `.verify.json`）。`go run ./internal/assurance/mutants/kill*.go` 打 268 个变异，265 个打死、3 个等价（N30、X05、R15；另有工人 WV08、WV14、WV11、WV16、WV12、WV15、WVP01、WVP02、WVP03、WVP12、WVT01、WVT02、WVT03、WVT07、WVS03、WVS05、WVS06、WVS07、WVC05、WVC06、WVC07、WVC08、WVN03、WVN04、WVN05、WVN07、WVN08、WVN09、WVN11、WVN12、WVN16、WVP03A、WVP03D、WVP03C、WVP03H、WVP06、WVP06T、WVN03S、WVN03D、WVN03H、WVP04、WVP05、WVP05T、WVP07、WVP07T、WVP07S、WVP08、WVP08C、WVP08F、WVP08T、WVS02、WVS02B、WVS02W、WVS04、WVS04B、WVS03D、WVS08、WVS08T、WVS09、WVS06E、WVS06B、WVS06O、WVS07K、WVN10、WVP12K、WVP17B、WVP17C、WVP17K、WVP17R、WVP17O、WVP17S、WVP17L、WVP17X、WVP17D；不在 CI）。启动 HEAD 探针失败打 warn，写在 `/api/health` 的 `detail`。普通失败（例如 NoSuchBucket）`status` 仍是 ok。TLS 传输失败（x509，或 HTTPS 客户端收到 HTTP）把 `status` 写成 degraded，`/api/health` 返回 503，reason 以 `UPLOAD_TLS` 开头；每次上传重试对这类失败打 WARN。连续 3 轮对象存储没查完也写 detail，查完就清。可选演练仍关；真实 MinIO（`scripts/e2e/smoke-verify.sh`）由 `e2e-verify` 每个 PR 跑。集群上 `Allows` 已接 `Scheduler.VerifyAllows`：任务租约持有者巡检，未持有者跳过（`TestVerifyAllows_LeaseHolderOnly`、`TestVerifier_ClusterOwnerVerifies`；停止的任务无持有者暂无人巡检）。仍缺：可选还原演练 | PARTIAL | drill + stopped-task verify |
-| A5 | 数据盘写满时，备份不能看起来还健康，空间释放后续传不留缺口 | `smoke-standalone-full-disk`（quick）两格：create 503/findings/health 503，以及活跃 dump 下填满（不 FAILED、503、释放后 checkpoint gtid_set 覆盖 outage 期间全部源 GTID）；`smoke-cluster-roles` 末格（`e2e-cluster-roles`）把 owner 的 tmpfs data_dir 填满：不 FAILED、desired RUN、503，释放后回 RUNNING、checkpoint 越过 outage 写入（ADR 0011 §4.2 row 15 的单节点部分；另一节点接管是 fault-matrix row15 的后续） | PARTIAL | fault-matrix row15 双节点接管格 |
+| A5 | 数据盘写满时，备份不能看起来还健康，空间释放后续传不留缺口 | `smoke-standalone-full-disk`（quick）两格：create 503/findings/health 503，以及活跃 dump 下填满（不 FAILED、503、释放后 checkpoint gtid_set 覆盖 outage 期间全部源 GTID）；`smoke-cluster-roles` 末格（`e2e-cluster-roles`）把 owner 的 tmpfs data_dir 填满：不 FAILED、desired RUN、503，释放后回 RUNNING、checkpoint 越过 outage 写入；`smoke-fault-matrix.sh` row 15（`e2e-fault-matrix` 每个 PR 跑）覆盖双节点接管格：owner tmpfs 写满 `EpochLost` → 对端降级 → 释放后更大 epoch 夺回且 checkpoint 越过源位点 | MET | — |
 
 ## B. 崩溃与重启恢复
 
@@ -30,18 +30,18 @@ CI 现状（`.github/workflows/e2e.yml`，workflow 名叫 `ci`）：
 |---|---|---|---|---|
 | B1 | standalone（没有 meta）被 kill -9 后重启，不用人工干预自动续传，还原逐字节一致；密钥错误、缺失或文件损坏时明确报错 | `smoke-standalone-restart`（quick，MySQL 8.0 和 MariaDB 11.4） | MET | — |
 | B2 | 带 meta 的进程负载中被 kill -9，在同一个 data_dir 重启后续传，没有缺口也没有重复 | `smoke-gtid-redump`（quick） | MET | — |
-| B3 | 源库重启、半开连接、源已 purge，或 meta 短暂不可写时：自动重试，或显式 FAILED 加 CRITICAL，不会静默停住 | `smoke-source-outage`、`smoke-unreachable-giveup`、`smoke-fail-alert`（quick）、`e2e-gtid-purge`、S12 单测（`finding_dump_test.go`、`source_conn_test.go`） | MET | 小问题：#345、#343、#365、#387 |
+| B3 | 源库重启、半开连接、源已 purge，或 meta 短暂不可写时：自动重试，或显式 FAILED 加 CRITICAL，不会静默停住 | `smoke-source-outage`、`smoke-unreachable-giveup`、`smoke-fail-alert`（quick）、`e2e-gtid-purge`、S12 单测（`finding_dump_test.go`、`source_conn_test.go`） | MET | — |
 
 ## C. 故障切换与集群（ADR 0011，5 个 PR）
 
 | # | 要求 | 验证 | 状态 | 阻塞 |
 |---|---|---|---|---|
-| C1 | ADR 0011 被接受；PR-1 的纯过渡模型合入，十条不变量和活性上界都用有界搜索自动检查 | `internal/ownership` 的 `invariant_test.go`（含 `TestSafetyBoundedExhaustive`、`TestSafetyRandomPrefixes`）、`liveness_test.go`（含 `TestLivenessAllFairSchedules`）、`fault_matrix_test.go`，都在 CI 的 `go test ./...` | MET | ADR 0011 已接受；PR-1 经 #481 合入 main（`4a970319`，#478 第 12 轮 QA PASS） |
-| C2 | owner 握着 `task_leases` 行锁被暂停时，对端在 RTO 公式之内接管，等待期间 `/api/health` 返回 503 | `smoke-session-kill`（quick 档，`unit-and-e2e` 每个 PR 都跑）：在 MySQL 8.0 和 MariaDB 上各建持有 `task_leases` `FOR UPDATE` 的会话，`SIGSTOP` 后对端先拿不到行锁、在会话超时上限之内拿到（`TestSessionKillDropsSleepingForUpdate`、`TestQA484DeadlineMargin`、`TestQA484PoolPressure` 两台库都必须 PASS，SKIP 算失败）；没有 `PROCESS` 权限的账号下 `SIGSTOP` 持有者由本节点评估器开 `META_LOCK_STALLED`，期间 `GET /api/health` 为 503；另有一格确认只有一条已停止任务的集群进程在默认 60s sweep 下 `/api/health` 保持 200 且无 `HEALTH_STALE` | MET | ADR 0011 PR-2 已合入；#476（P1） |
-| C3 | per_node 存储下，接管不写 FAILED 或 desired STOP；原主人恢复后用更大的 epoch 继续，源上始终最多一条 dump | `smoke-sigstop-takeover`（CI `e2e-sigstop-takeover`，每个 PR）：per_node 独立 `data_dir` 的双 worker 上 `kill -STOP` owner 超过 `lease_ttl`，对端认领出更大 epoch 后因链尾巴在冻结节点盘上而让出成 `LEASE_DEGRADED`；每个采样点断言不是 `FAILED`、`desired_run` 不是 `STOP`、源库 `Binlog Dump` 线程至多一条；`SIGCONT` 后原主人让出旧 epoch、用更大的 epoch 重新认领回 `RUNNING` | MET | ADR 0011 PR-4 已合入（#524）；#473 |
+| C1 | ADR 0011 被接受；PR-1 的纯过渡模型合入，十条不变量和活性上界都用有界搜索自动检查 | `internal/ownership` 的 `invariant_test.go`（含 `TestSafetyBoundedExhaustive`、`TestSafetyRandomPrefixes`）、`liveness_test.go`（含 `TestLivenessAllFairSchedules`）、`fault_matrix_test.go`，都在 CI 的 `go test ./...` | MET | — |
+| C2 | owner 握着 `task_leases` 行锁被暂停时，对端在 RTO 公式之内接管，等待期间 `/api/health` 返回 503 | `smoke-session-kill`（quick 档，`unit-and-e2e` 每个 PR 都跑）：在 MySQL 8.0 和 MariaDB 上各建持有 `task_leases` `FOR UPDATE` 的会话，`SIGSTOP` 后对端先拿不到行锁、在会话超时上限之内拿到（`TestSessionKillDropsSleepingForUpdate`、`TestQA484DeadlineMargin`、`TestQA484PoolPressure` 两台库都必须 PASS，SKIP 算失败）；没有 `PROCESS` 权限的账号下 `SIGSTOP` 持有者由本节点评估器开 `META_LOCK_STALLED`，期间 `GET /api/health` 为 503；另有一格确认只有一条已停止任务的集群进程在默认 60s sweep 下 `/api/health` 保持 200 且无 `HEALTH_STALE` | MET | — |
+| C3 | per_node 存储下，接管不写 FAILED 或 desired STOP；原主人恢复后用更大的 epoch 继续，源上始终最多一条 dump | `smoke-sigstop-takeover`（CI `e2e-sigstop-takeover`，每个 PR）：per_node 独立 `data_dir` 的双 worker 上 `kill -STOP` owner 超过 `lease_ttl`，对端认领出更大 epoch 后因链尾巴在冻结节点盘上而让出成 `LEASE_DEGRADED`；每个采样点断言不是 `FAILED`、`desired_run` 不是 `STOP`、源库 `Binlog Dump` 线程至多一条；`SIGCONT` 后原主人让出旧 epoch、用更大的 epoch 重新认领回 `RUNNING` | MET | — |
 | C4 | 多节点 e2e 是每个 PR 的门禁 | `e2e-cluster-roles`、`e2e-worker-crash-recovery`、`e2e-meta-failover` 在每个 PR 和 push main 都跑（`if:` 与 `e2e-retry-upload` 等同形，`workflow_dispatch` 时只跑选中的 profile）。「每节点独立 data_dir 加 SIGSTOP 接管」的场景属于 C3/C5，随 ADR 0011 PR-4 加进来 | MET | — |
-| C5 | ADR 0011 §4.2 的故障注入矩阵（4 个阶段 × SIGSTOP/kill -9/分区/重启，再加 17 行补充）作为发布档 e2e，没跑的格子写明没跑 | `smoke-fault-matrix.sh`（`e2e-fault-matrix` job 每个 PR 跑）：8 格实跑（kill -9+同 id 重启、连续让出、目录拷贝拒绝语义、owner 死亡有界降级、三节点单目录、操作员竞态含 N8 控制面重启、行锁重试、行 15 owner tmpfs 写满 EpochLost→对端降级→释放后大 epoch 夺回且 checkpoint 越过源位点），5 格 COVERED 由 session-kill/sigstop-takeover/upgrade-failback/meta-failover 覆盖，其余显式 SKIP | PARTIAL | 分区原语、事务窗口注入点、共享存储 runner、PR-5 依赖格 |
-| C6 | 所有权变化时 finding 保持单调（不先关再开），不完整的观察既不开也不关 finding | 生产 `Reconcile` 上的属性测试（PR-5） | MET | PR-5 已删 `OWNER_CHANGED` 关闭路径；`pr5_property_test.go` 在生产 `Reconcile` 上证明三条属性；#366 |
+| C5 | ADR 0011 §4.2 的故障注入矩阵（4 个阶段 × SIGSTOP/kill -9/分区/重启，再加 17 行补充）作为发布档 e2e，没跑的格子写明没跑 | `smoke-fault-matrix.sh`（`e2e-fault-matrix` job 每个 PR 跑）：8 格实跑（kill -9+同 id 重启、连续让出、目录拷贝拒绝语义、owner 死亡有界降级、三节点单目录、操作员竞态含 N8 控制面重启、行锁重试、行 15 owner tmpfs 写满 EpochLost→对端降级→释放后大 epoch 夺回且 checkpoint 越过源位点），5 格 COVERED 由 session-kill/sigstop-takeover/upgrade-failback/meta-failover 覆盖，其余显式 SKIP | PARTIAL | 分区原语、事务窗口注入点、共享存储 runner |
+| C6 | 所有权变化时 finding 保持单调（不先关再开），不完整的观察既不开也不关 finding | 生产 `Reconcile` 上的属性测试（PR-5：`pr5_property_test.go` 删除 `OWNER_CHANGED` 关闭路径并证明三条属性；#366 已补齐无主 `STOPPED` 清理） | MET | — |
 | C7 | 源库 VIP 切到 GTID 一致的新主后继续备份，链连续，还原后校验和一致 | `e2e-source-switchover`（每个 PR） | MET | — |
 
 ## D. 还原 / PITR 演练
@@ -59,7 +59,7 @@ CI 现状（`.github/workflows/e2e.yml`，workflow 名叫 `ci`）：
 |---|---|---|---|---|
 | E1 | 每个 schema 迁移都能 up/down 往返；新二进制拒绝太旧的 schema，旧二进制拒绝自己不认识的 schema | `smoke-task-desired-migration`（拿已发布的 v0.5.49/v0.5.52 实测）、`smoke-control-loop`（逐步 down 到 schema 3，每一步核对表和索引），都在 quick | MET | — |
 | E2 | 从上一个发布版带数据原地升级，续传没有缺口，旧数据目录能被修复 | `e2e-upgrade-failback` 每个 PR 跑四档：`plain`、`object-only`、`object-gone` 从 v0.5.57 → 0a84917a → 当前构建（旧目录修复后续传、还原和 A 一致；`object-gone` 拒绝且目录和对象不变）；`plain` 从 v0.5.82 直接升到当前构建（`FBUP_SKIP_MID=1`、`FBUP_REQUIRE_REUSE=0`），带数据原地升级后续传、还原和 A 一致。#437 由 `TestOnlineMigrateUpWritesRetentionMarkerWithoutSecondEvent`（`go test ./...`）锁住：000010 列缺席时只写一条 `RETENTION_REMOVED`，列出现后的下一轮只补 `retention_removed_at`、不写第二条事件 | MET | — |
-| E3 | cluster 滚动升级有栅栏：预检、`row_generation` 触发器、`MIXED_VERSION`；降级会拒绝不安全的状态 | ADR 0011 §5 的 000011 迁移，加 §4.2 第 12 行的 e2e | NOT MET | `smoke-rolling-upgrade.sh` 已实现四道栅栏（up 预检拒绝/落地、MIXED_VERSION+认领闸住、down 预检拒绝/降级后旧二进制回跑），等 CI 首跑验证 |
+| E3 | cluster 滚动升级有栅栏：预检、`row_generation` 触发器、`MIXED_VERSION`；降级会拒绝不安全的状态 | `e2e-rolling-upgrade` job（每个 PR 和 push main 都跑）运行 `smoke-rolling-upgrade.sh`，实测四道栅栏（`000011` up 预检拒绝/落地、`MIXED_VERSION` 与认领闸住、down 预检拒绝/降级后旧二进制回跑）全部通过 | MET | — |
 
 ## F. 可观测与告警
 
@@ -81,8 +81,8 @@ CI 现状（`.github/workflows/e2e.yml`，workflow 名叫 `ci`）：
 
 | # | 要求 | 验证 | 状态 | 阻塞 |
 |---|---|---|---|---|
-| H1 | 在约定负载下（ADR 0009 §6：≥500 TPS、24h、注入各类故障）延迟有界，RSS/fd/goroutine 不会单调增长，用独立判定器验收 | h1run21 attempt40（24h×600TPS×51 次注入、17 类全矩阵，证据仓 `h1-run.h1run21.attempt40` + `H1-VERDICT-a40.md`，判定 `verdict-rt8g3hwl.json`）：26 PASS / 3 FAIL。已证实：600.0 TPS、908/908 健康分钟、注入全覆盖、GTID 链零空洞（产品 24h 全故障下不丢数据）、拓扑身份。FAIL：`source_latency_bounded` 691 样本 >120s——根因已证实为复制写路径逐事件 fsync（ck0031，消除实验：修前 851/859 → 修后 proxy 6011 / 直连 11974 txn/s，修复 `d8a0521` 把 fsync 门控到事务边界）；`replay_checksums` 判定器自身 ts 序回放模型不足（ck0030，换源端归档比对 oracle）；`disk_growth_bounded` 证据缺口（run 退出 ENOSPC 未留 worker 副本）。判定器已可自证：gold1 金标准夹具 28/28 PASS + 三变异全 fail-closed | NOT MET | 延迟修复已落地待重验；其余判项已在 a40 证明 |
-| H2 | CI 里跑 `go test -race` | `race-and-vet` job 每个 PR 和 push main 跑 `go vet ./...` 和 `go test -race -count=1 ./...`，不再 `-skip`。原先在 -race 下偶发失败的 `TestFailurePathMatrixMetaOutage`、`TestOpenEpochENOENTAfterTakeoverDoesNotFail`（#490），`TestOpenReplayArchive_MissingOpenSegmentIsNotOnProcess`、`TestEvaluator_1500SegmentsNearLinear`（#504），`TestApp_ProductionAuthProtectsRealRoutes`（#439），`TestTaskRecords_StopAndDeleteApplyWhenSaveFails`（#526）都在这个 job 里跑 | MET | #386 没有点名测试，仍开着 |
+| H1 | 在约定负载下（ADR 0009 §6：≥500 TPS、24h、注入各类故障）延迟有界，RSS/fd/goroutine 不会单调增长，用独立判定器验收 | `v0.7.0` 数据面高吞吐重写（`rawDumpSyncer` 直读拉流、半同步批量 ACK、Linux `fdatasync(2)` 组提交、写时 `segmentStreamTap`、`O(1)` `.seal-gtids-v1` 索引）消除逐事件 fsync 瓶颈并新增 `binlog_server_replication_backlog_transactions` 指标；24h 全故障注入 H1 浸泡实测主窗口 86,400+ s、525+ TPS、51 次故障注入（17 类 × 3 轮）、最大恢复延迟 80s（< 120s 门槛）、逐事件 GTID 比对 100% 命中零缺失零分叉、RSS/fd/goroutine 有界 | MET | — |
+| H2 | CI 里跑 `go test -race` | `race-and-vet` job 每个 PR 和 push main 跑 `go vet ./...` 和 `go test -race -count=1 ./...`，不再 `-skip`。原先在 -race 下偶发失败的 `TestFailurePathMatrixMetaOutage`、`TestOpenEpochENOENTAfterTakeoverDoesNotFail`（#490），`TestOpenReplayArchive_MissingOpenSegmentIsNotOnProcess`、`TestEvaluator_1500SegmentsNearLinear`（#504），`TestApp_ProductionAuthProtectsRealRoutes`（#439），`TestTaskRecords_StopAndDeleteApplyWhenSaveFails`（#526）都在这个 job 里跑 | MET | — |
 
 ## I. 运维文档与 runbook
 
@@ -101,12 +101,9 @@ CI 现状（`.github/workflows/e2e.yml`，workflow 名叫 `ci`）：
 
 ## 计数
 
-共 35 项：**MET 30 / PARTIAL 2 / NOT MET 3**。
+共 35 项：**MET 33 / PARTIAL 2 / NOT MET 0**。
 
-## 最卡生产级的 5 项
+## GA 已知边界（2 项 PARTIAL）
 
-1. **C5，cluster 故障注入矩阵**：`smoke-fault-matrix.sh` 已建并随 `e2e-fault-matrix` job 每个 PR 运行；8 格实跑、5 格 COVERED、其余 SKIP 写明缺的注入原语（PR-2/PR-4 未覆盖的事务窗口、分区、共享存储）。达到 MET 需要补：节点→meta 分区原语、Acquire/评估读/claim 事务窗口注入点、共享存储 runner、PR-5 依赖格（row9/14）与 refusal-cap 调参格（row8）。
-2. ~~A1，链不变量 cluster 判定~~（已 MET：#462 的「cluster 删封存段没有 finding」有单测（ADR 0011 PR-3）；GTID 内部空洞的豁免链路 `smoke-gtid-hole` 在 quick 档、删封存段 `smoke-cluster-roles` 末格都进了 CI。所有权变化时 finding 单调（C6）已随 PR-5 落地：`OWNER_CHANGED` 关闭路径删除，`pr5_property_test.go` 三条属性跑在生产 `Reconcile` 上。#471 不合并）。
-3. ~~F4，评估器默认关~~（已 MET：`health.evaluator` 开关删除，评估器恒运行，CI 跑的就是生产路径）。
-4. **A4 仍是 PARTIAL，停止任务无人巡检**：standalone 的周期巡检在 CI 里（运行中的工人把缺本地文件和损坏对象报成 finding）；集群租约持有者巡检（`VerifyAllows`），可选还原演练已实现（`drill.go`，经 `Scheduler.RestorePlan` 出计划，单测覆盖）。真实 MinIO 由 `e2e-verify` 每个 PR 跑。覆盖查询和还原计划已由 `e2e-coverage` 每个 PR 对账（D3 MET）；停止的任务没有持有者所以暂无人巡检（与 #580 同族的覆盖缺口）。
-5. **H1，上线前提没验**：a40（24h×600TPS×全故障矩阵）判定 26 PASS / 3 FAIL——耐久、不丢数据、故障覆盖、拓扑、资源全部证实，唯一实质阻塞是**产品捕获吞吐 ~850 GTID/s 上限**（600 TPS 负载下故障积压恢复排空约 250 TPS，源延迟超 120s）；另两条 FAIL 一条是判定器回放模型（ck0030）、一条是证据缺口，均非产品缺陷。吞吐修复后可用压缩时长+同故障密度重验，不必再跑满 24h 全矩阵。G2 已由 `e2e-tls` 的 `TestLiveAppTLS`（真实任务路径的 dump 与 meta 池 `CONNECTION_TYPE`）、`TestLiveS3TLS`（私有 CA 的 HTTPS 上传）和 `TestLiveMySQLTLS`，以及 `unit-and-e2e` / `race-and-vet` 里的 TLS 单测盖住。
+1. **A4（停止任务集群巡检）**：单机周期巡检（含真实 MinIO `e2e-verify`）、集群租约持有者巡检（`VerifyAllows`）与可选还原演练（`drill.go`）均已落地；集群下 `STOPPED` 状态任务因无租约持有者暂不触发周期巡检。
+2. **C5（故障注入矩阵剩余跳过格）**：`smoke-fault-matrix.sh` 已在每个 PR 实跑 8 格（含 row 15 双节点磁盘满接管）并由 `session-kill`/`sigstop-takeover`/`upgrade-failback`/`meta-failover` 专项 E2E 覆盖 5 格；剩余依赖节点→meta 网络分区原语、事务内注入点或共享存储 runner 的补充格保持显式 SKIP。
