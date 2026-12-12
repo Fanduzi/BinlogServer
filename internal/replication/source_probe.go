@@ -45,7 +45,7 @@ func (f *mysqlStatusFetcher) ProbeSourceStart(ctx context.Context, source tasks.
 	if err != nil {
 		return "", MasterStatus{}, false, classifySourceError(err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	identity, err := fetchServerUUIDOnConn(conn, source.Flavor)
 	if err != nil {

@@ -262,7 +262,7 @@ func TestMySQLTaskStore_RefusalState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sqlmock.New: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	store := &MySQLTaskStore{db: db}
 	query := regexp.QuoteMeta("SELECT refuse_until, attempts, NOW(6) FROM task_node_refusal WHERE task_id = ? AND node_id = ?")

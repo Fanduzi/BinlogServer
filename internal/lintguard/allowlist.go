@@ -35,6 +35,7 @@ var allowlist = map[string]Allowed{
 	"internal/replication/mysql_runner.go:defaultServerID:blank-call":                      {1, "hash.Hash.Write never returns an error"},
 	"internal/replication/source_conn.go:peekMySQLGreeting:blank-call":                     {5, cleanupOnErrorPath},
 	"internal/replication/source_conn.go:sourceSyncerTLS:blank-call":                       {1, "best-effort close of the plaintext probe connection; the TLS decision does not depend on it"},
+	"internal/replication/source_probe.go:mysqlStatusFetcher.ProbeSourceStart:blank-call":  {1, "best-effort close of the read-only start probe connection; the probe result does not depend on close"},
 	"internal/replication/source_switch.go:clearResumeGTID:blank-call":                     {1, "follow-up: a resume-GTID file that cannot be removed is read again on the next start; should report a finding"},
 	"internal/tasks/legacy_failback.go:fetchLegacySegment:blank-call":                      {1, cleanupOnErrorPath},
 	"internal/tasks/legacy_failback.go:syncDir:blank-call":                                 {1, "best-effort directory fsync; some filesystems reject fsync on a directory"},

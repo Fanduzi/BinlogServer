@@ -1436,8 +1436,9 @@ var taskUpdateBadRequestErrors = []error{
 
 // isTaskUpdateBadRequest 判断任务更新错误是否应返回 4xx。
 func isTaskUpdateBadRequest(err error) bool {
-	if errors.Is(err, tasks.ErrTransitionNotRecorded) {
-		return !taskRecordsUnavailable(err)
+	if errors.Is(err, tasks.ErrTransitionNotRecorded) && !taskRecordsUnavailable(err) {
+		msg := strings.ToLower(err.Error())
+		return strings.Contains(msg, "read-only") || strings.Contains(msg, "read only")
 	}
 	for _, target := range taskUpdateBadRequestErrors {
 		if errors.Is(err, target) {

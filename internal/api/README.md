@@ -49,8 +49,8 @@
 
 ## Features
 - 认证：支持 Bearer Token 或 API Key；凭证缺失、格式错误或不匹配一律 401（Bearer 模式带 `WWW-Authenticate`），不返回 403；`/healthz` 与 `/ui/*` 默认匿名，`/metrics` 与 `/api/*` 可配置保护。`/ui/*` 不挂鉴权中间件，浏览器可以打开 Console，在设置里粘贴凭证；Console 先读匿名的 `GET /auth/config`（`enabled`/`mode`/`header`/`scheme`，不含凭证）决定发哪个头。Bearer scheme 不区分大小写（RFC 7235），scheme 与 token 之间可用空格或 tab。`api.auth.enabled=true` 时 `/swagger/*` 使用保护 `/api/*` 的同一鉴权中间件（跟 `enabled`，不跟 `protect_api`）。`sanitizeTask` 在响应中清空 `source.password`（解密仅供内部使用）。
-- 创建任务：`CreateTaskFromSpec` 整包校验通过后才落库；400 返回 JSON `{"error","code"}`（元数据只读等 `ErrTransitionNotRecorded` 写拒同样返回 400，standalone 任务记录文件锁定或保存失败仍返回 503 `TASK_RECORDS_UNAVAILABLE`）。批量创建复用同一入口，单项错误不阻塞后续项，成功任务脱敏返回。
-- 更新任务：`PUT /api/tasks/{id}` 改 source、start、storage 或 `cluster_key` 时返回 200，并让 `spec_revision` 加一（元数据只读等 `ErrTransitionNotRecorded` 返回 400 且状态不变，standalone 记录不可用仍返回 503）。正在拉流的那一条仍用旧配置，直到 Close 返回；控制回路再用新配置开一条。只改 `name` 不增加修订号。响应里的 `source.password` 仍被清空。
+- 创建任务：`CreateTaskFromSpec` 整包校验通过后才落库；400 返回 JSON `{"error","code"}`（元数据只读拒绝写库同样返回 400，通用 store 错误保持 500，standalone 任务记录文件锁定或保存失败仍返回 503 `TASK_RECORDS_UNAVAILABLE`）。批量创建复用同一入口，单项错误不阻塞后续项，成功任务脱敏返回。
+- 更新任务：`PUT /api/tasks/{id}` 改 source、start、storage 或 `cluster_key` 时返回 200，并让 `spec_revision` 加一（元数据只读拒绝写库返回 400 且状态不变，通用 store 错误保持 500，standalone 记录不可用仍返回 503）。正在拉流的那一条仍用旧配置，直到 Close 返回；控制回路再用新配置开一条。只改 `name` 不增加修订号。响应里的 `source.password` 仍被清空。
 - 源身份：`GET /api/sources/lookup` 与 dashboard/summary/list 的 host 过滤共用 `tasks.SameSourceHost`。lookup 任务名单有 store 时走集群观测同一份 `ListClusterObservation` 抄本，不是启动内存快照。回环别名（localhost、127/8、::1，含括号 IPv6）是同一台源，端口仍严格匹配；非回环 host 保持修剪后的原文精确匹配且不做 DNS 解析。
 - 健康检查：`GET /healthz` 文本 `ok`（存活探针）；`GET /api/health` JSON `{"status":"ok"}`，有打开的 CRITICAL finding 时 503 `{"status":"degraded","reasons":[...]}`（#395）。启动探针的非 TLS 失败，以及连续 3 轮对象范围没查完，都写在 `detail`，不改变 `status`，HTTP 仍是 200。探针或上传的 TLS 传输失败是 `UPLOAD_TLS`，HTTP 503；上传或补传成功，或探针文本被替换之后，回到 200（`health_upload_tls_test.go`）。已经 degraded 时 `detail` 仍在
 - 可恢复窗口：`GET /api/tasks/{id}/window` 只读。任务不存在是 404 `task not found`。响应含 `continuous`、`earliest`、`latest`、`breaks`；MySQL 且链里有 GTID 事件时还有 `gtid_set`。不改变 `GET /replay` 的选出和错误。
