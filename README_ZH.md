@@ -94,10 +94,10 @@ BinlogServer 提供三种灵活的运行形态，完美契合不同规模与可�
 
 > ⚠️ **元数据库隔离红线：** 配置 `meta_dsn` 时，该 MySQL 实例必须独立部署，且**绝对不能**加入到备份任务集中。服务在启动与创建任务时会强校验 TCP `host:port` 与 Loopback 别名（`localhost`、`127/8`、`::1`），防止自引用死锁。
 
-### 1. 下载、校验并解压 v0.7.2
+### 1. 下载、校验并解压 v0.7.3
 
 ```bash
-VER=0.7.2
+VER=0.7.3
 OS=linux          # linux | darwin
 ARCH=amd64        # amd64 | arm64
 
@@ -109,12 +109,12 @@ tar -xzf "binlog-server_${VER}_${OS}_${ARCH}.tar.gz"
 cd "binlog-server_${VER}_${OS}_${ARCH}"
 ```
 
-请使用 `v0.7.2` GitHub Release 页面附带的 `checksums.txt` 校验归档完整性。
+请使用 `v0.7.3` GitHub Release 页面附带的 `checksums.txt` 校验归档完整性。
 
 发布包解压后的真实目录结构如下：
 
 ```text
-binlog-server_0.7.2_linux_amd64/
+binlog-server_0.7.3_linux_amd64/
   binlog-server                  # 服务主二进制程序
   migrate                        # 数据库 Schema 迁移工具
   migrations/                    # SQL 结构迁移脚本
@@ -262,7 +262,7 @@ curl -i -X POST http://127.0.0.1:8080/api/tasks/<task-id>/start
 
 ## 升级
 
-最新版本：`v0.7.2`。加固集群健康恢复与残留 dump 清理，补齐单机 checkpoint 与上传目录持久化及共享元库防护，新增 `/replay` 缺失段告警并修复启停租约并发竞态。
+最新版本：`v0.7.3`。保护无元库单机+S3 升级时的远端备份，修复租约释放与前台残留 dump 清理竞态，并完善单机目录迁移、Finding 合并与保留归因。
 
 升级前，按 [升级指南](docs/guide/admin/upgrade.zh-CN.md) 读完从你的版本到最新版本之间的每一条说明；有迁移的版本，先用新版 `migrate` 执行 `./migrate up` 再启动。完整内容见 [发布说明](docs/releases/) 和 [CHANGELOG](CHANGELOG.md)。
 

@@ -12,6 +12,10 @@ Maintenance rules:
 
 ## [Unreleased]
 
+## [v0.7.3] - 2026-12-12
+
+发布说明：`docs/releases/release-notes-v0.7.3.md` / `docs/releases/v0.7.3.zh-CN.md`。无新迁移（Schema 下限保持 11），无配置变更。
+
 ### Fixed
 - 修复无 `meta_dsn` 单机+S3 从 `v0.7.1` 升级时的历史封存段补登：保留已有 `.seal-sha256` 摘要，补传前先核对远端对象（一致直接转 `UPLOADED` 免重传，本地损坏或与远端不一致时拒绝自动覆写远端好副本）。
 - 修复任务退出释放租约失败进 `pendingRelease` 后立即 `StartTask` 可能被后续认领轮次误撤活租约的竞态，以及前台启动残留 dump 清理未先验证新 epoch/租约的竞态。

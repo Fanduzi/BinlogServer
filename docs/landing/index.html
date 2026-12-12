@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-version="0.7.2">
+<html lang="en" data-version="0.7.3">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -609,7 +609,7 @@
     <section class="hero">
       <div class="container" style="position:relative;">
         <div class="hero-badge">
-          <span class="tag tag-new" data-i18n="heroBadge">v0.7.2 — latest release</span>
+          <span class="tag tag-new" data-i18n="heroBadge">v0.7.3 — latest release</span>
         </div>
         <h1 data-i18n="heroTitle">Centralized MySQL Binlog Backup
 Control Plane</h1>
@@ -689,7 +689,7 @@ to verified backup health</h2>
             </div>
             <p data-i18n="step1Body">Fetch the official static binary, verify its SHA256 checksum, unpack the archive, generate a task key, and boot local evaluation.</p>
             <div class="step-code">
-              <code data-i18n="step1Code">VER=0.7.2 OS=linux ARCH=amd64
+              <code data-i18n="step1Code">VER=0.7.3 OS=linux ARCH=amd64
 curl -fsSL -O "https://github.com/Fanduzi/BinlogServer/releases/download/v${VER}/binlog-server_${VER}_${OS}_${ARCH}.tar.gz"
 curl -fsSL -O "https://github.com/Fanduzi/BinlogServer/releases/download/v${VER}/checksums.txt"
 sha256sum -c checksums.txt --ignore-missing
@@ -1032,7 +1032,7 @@ before the first production task</h2>
 into a production control plane</h2>
         <p data-i18n="ctaSub">Read the step-by-step deployment guide, inspect the real production configuration, and replace brittle cron jobs with an authoritative backup engine.</p>
         <div class="hero-actions" style="margin-bottom:0;">
-          <a href="#deployment" class="btn-primary" data-i18n="ctaPrimary">Get Started with v0.7.2</a>
+          <a href="#deployment" class="btn-primary" data-i18n="ctaPrimary">Get Started with v0.7.3</a>
           <a href="https://github.com/Fanduzi/BinlogServer/blob/main/docs/guide/admin/deployment.md" class="btn-secondary" data-i18n="ctaSecondary">Deployment Guide</a>
         </div>
       </div>
