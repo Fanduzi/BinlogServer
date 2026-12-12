@@ -12,6 +12,16 @@ Maintenance rules:
 
 ## [Unreleased]
 
+## [v0.7.2] - 2026-12-12
+
+发布说明：`docs/releases/release-notes-v0.7.2.md` / `docs/releases/v0.7.2.zh-CN.md`。无新迁移（Schema 下限保持 11），无配置变更。
+
+### Fixed
+- 集群健康与接管加固：非 owner 节点在 `SEGMENT_MISSING` 关闭后恢复健康（#510）、`_cluster` `HEALTH_STALE` 中断/挂起恢复宽限（#451）、无主 `TASK_NO_PROGRESS` 双阈值提示（#456）、防止旧 owner 误杀新 epoch dump（#455）、拆分保留标记去重与 `mtime` 回补（#558、#438）及 `Rehasher` 缺表日志节流（#446）。
+- 单机持久化与隔离：无 `meta_dsn` 单机装配内存 checkpoint 与 `{data_dir}/{task_id}/.catalog.json` 上传目录（修复 `checkpoint_age_seconds` 空 `task_id`、重启后 `/checkpoint` 404 及对象巡检，#494、#514、#488）；单机+`meta_dsn` 启用 `data_dir` 锁与 `worker_registrations` 互斥且补传仅限本目录（#559）。
+- `/replay` 对本机缺失且无远端对象的选中分段在 `warning` 中点名告警（#406）。
+- 修复启停并发竞态（#540）、`-race` 计时抖动（#573）、锁定 D4 `mysql84`/`mysql57` quick 覆盖（#556）、收紧崩溃接管 E2E 校验（#528）及变异 runner 环境错误分类（#503）。
+
 ## [v0.7.1] - 2026-12-11
 
 发布说明：`docs/releases/release-notes-v0.7.1.md` / `docs/releases/v0.7.1.zh-CN.md`。无新迁移（Schema 下限保持 11），无必填配置变更。
