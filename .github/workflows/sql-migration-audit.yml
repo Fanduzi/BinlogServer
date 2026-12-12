@@ -1,0 +1,56 @@
+name: sql-migration-audit
+
+on:
+  pull_request:
+    paths:
+      - "migrations/**/*.up.sql"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Collect migration files to audit
+        id: changed
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" = "pull_request" ]; then
+            git fetch --no-tags --quiet origin "${BASE_REF}"
+            base_sha=$(git merge-base "origin/${BASE_REF}" HEAD)
+            files=$(git -c core.quotepath=false diff --name-only --diff-filter=ACMR "${base_sha}...HEAD" -- ':(glob)migrations/**/*.up.sql')
+          else
+            files=$(git -c core.quotepath=false ls-files -- ':(glob)migrations/**/*.up.sql' | sort)
+          fi
+
+          if [ -n "${files}" ]; then
+            {
+              echo "files<<DELTASCOPE_FILES_EOF"
+              printf '%s\n' "${files}"
+              echo "DELTASCOPE_FILES_EOF"
+            } >> "${GITHUB_OUTPUT}"
+          else
+            echo "files=" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Audit SQL migrations with DeltaScope
+        if: ${{ steps.changed.outputs.files != '' }}
+        uses: Fanduzi/DeltaScope@v1.0.3
+        with:
+          version: 'v1.0.3'
+          dialect: mysql
+          preset: safety
+          files: ${{ steps.changed.outputs.files }}
+          fail-on: blocker

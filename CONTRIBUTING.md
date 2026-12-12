@@ -36,6 +36,7 @@
    - 确保通过 `go vet` 检查
    - 为新功能添加测试
    - 遵守[编码规范](docs/develop/coding-standards.zh-CN.md)（[English](docs/develop/coding-standards.md)），提交前跑 `make lint` 和 `make codehealth`
+   - 若修改 `migrations/*.up.sql`，PR 会自动触发 `sql-migration-audit`（DeltaScope `safety` 预设，`blocker` 级别阻断），建议提交前先用 DeltaScope 审核 `*.up.sql`
 
 4. **运行测试**
    ```bash

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "deltascope": {
+      "command": "npx",
+      "args": ["-y", "--prefer-online", "@fanduzi/deltascope-mcp@latest"]
+    }
+  }
+}
