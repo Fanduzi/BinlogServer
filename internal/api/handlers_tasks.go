@@ -1416,23 +1416,35 @@ func (s *Server) handleTaskEntity(w http.ResponseWriter, r *http.Request, taskID
 	}
 }
 
+var taskUpdateBadRequestErrors = []error{
+	tasks.ErrClusterKeyRequired,
+	tasks.ErrInvalidClusterKey,
+	tasks.ErrClusterKeyExists,
+	tasks.ErrInvalidTaskName,
+	tasks.ErrInvalidSourceConfig,
+	tasks.ErrSourceRequired,
+	tasks.ErrSourcePasswordRequired,
+	tasks.ErrFilePosRequired,
+	tasks.ErrGTIDSetRequired,
+	tasks.ErrInvalidStartMode,
+	tasks.ErrInvalidRetentionDays,
+	tasks.ErrDiskBackupReadOnly,
+	tasks.ErrTaskAlreadyHasMetadata,
+	tasks.ErrDiskResumePosition,
+	tasks.ErrTaskDumpConfigLocked,
+}
+
 // isTaskUpdateBadRequest 判断任务更新错误是否应返回 4xx。
 func isTaskUpdateBadRequest(err error) bool {
-	return errors.Is(err, tasks.ErrClusterKeyRequired) ||
-		errors.Is(err, tasks.ErrInvalidClusterKey) ||
-		errors.Is(err, tasks.ErrClusterKeyExists) ||
-		errors.Is(err, tasks.ErrInvalidTaskName) ||
-		errors.Is(err, tasks.ErrInvalidSourceConfig) ||
-		errors.Is(err, tasks.ErrSourceRequired) ||
-		errors.Is(err, tasks.ErrSourcePasswordRequired) ||
-		errors.Is(err, tasks.ErrFilePosRequired) ||
-		errors.Is(err, tasks.ErrGTIDSetRequired) ||
-		errors.Is(err, tasks.ErrInvalidStartMode) ||
-		errors.Is(err, tasks.ErrInvalidRetentionDays) ||
-		errors.Is(err, tasks.ErrDiskBackupReadOnly) ||
-		errors.Is(err, tasks.ErrTaskAlreadyHasMetadata) ||
-		errors.Is(err, tasks.ErrDiskResumePosition) ||
-		errors.Is(err, tasks.ErrTaskDumpConfigLocked)
+	if errors.Is(err, tasks.ErrTransitionNotRecorded) {
+		return !taskRecordsUnavailable(err)
+	}
+	for _, target := range taskUpdateBadRequestErrors {
+		if errors.Is(err, target) {
+			return true
+		}
+	}
+	return false
 }
 
 // handleAdoptDiskBackup attaches source identity to a leftover data directory on the same id.
