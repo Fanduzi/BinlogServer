@@ -733,15 +733,12 @@ func (s *Server) replayOmitted(task tasks.Task, limit int, selected []tasks.Binl
 // (0, negative, empty, not a number) is an error, so a typo is a 400 and
 // not a silent full set (#307).
 func replayLimit(r *http.Request) (limit int, given bool, err error) {
-	values := r.URL.Query()
-	if _, ok := values["limit"]; !ok {
+	rawList, ok := r.URL.Query()["limit"]
+	if !ok {
 		return allFilesLimit, false, nil
 	}
-	limit, perr := strconv.Atoi(strings.TrimSpace(values.Get("limit")))
-	if perr != nil || limit < 1 {
-		return 0, true, errors.New("invalid limit: must be a positive integer")
-	}
-	return limit, true, nil
+	limit, err = parseReplayLimitValues(rawList)
+	return limit, true, err
 }
 
 // replayLimitIgnoredWarning is added when limit comes with a point-in-time

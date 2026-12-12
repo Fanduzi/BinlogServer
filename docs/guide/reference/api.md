@@ -613,7 +613,7 @@ curl "http://localhost:8080/api/tasks/1/replay?limit=3"
 
 任务带 `storage_alert` 时，回放停在损坏分段之前：损坏分段、同一 binlog 序号的其它副本、以及之后的分段都不在 `paths` 里，响应多一个 `warning` 写明排除了哪个分段和新任务的 `gtid_set`。定点恢复（`stop_datetime`）、`stop_gtid`、`start_gtid_set` 和 `/replay/archive` 用同一个排除规则，前三者的响应同样带 `warning`。没有损坏时该字段不出现。
 
-显式给出 `limit` 时只保留序号最大的那个窗口；窗口比完整回放集少文件时，响应带 `omitted_files`（少了几个更早的文件）和 `warning`（写明从哪个文件起被省略、这一组单独回放不能从备份开头恢复），不会悄悄截断。`limit` 必须是正整数：0、负数、空值、小数或非数字是 HTTP 400，正文 `invalid limit: must be a positive integer`，不会悄悄当成不带 `limit`（#307）。`limit` 只作用于这种普通回放集；和 `stop_datetime`、`stop_gtid` 或 `start_gtid_set` 一起给时不生效，定点集合总是列出它需要的每个文件，响应的 `warning` 写明 `limit is ignored with stop_datetime, stop_gtid or start_gtid_set: ...`（不合法的 `limit` 在这些路径上同样是 400）。`paths` 是清单里的 `file_path`，不是 basename。窗口为空时 `paths` 是 `[]`，HTTP 仍是 200。任务不存在是 HTTP 404，正文 `task not found`。
+显式给出 `limit` 时只保留序号最大的那个窗口；窗口比完整回放集少文件时，响应带 `omitted_files`（少了几个更早的文件）和 `warning`（写明从哪个文件起被省略、这一组单独回放不能从备份开头恢复），不会悄悄截断。`limit` 必须是单个 `1`–`100000` 范围内的纯十进制正整数（`^[1-9][0-9]*$`）：0、负数、空值、小数、非数字、前导 `+`/空格/零、超过 100000 或重复出现多个 `limit` 参数均为 HTTP 400，正文 `invalid limit: must be a positive integer`，不会悄悄当成不带 `limit`（#307、#312）。`limit` 只作用于这种普通回放集；和 `stop_datetime`、`stop_gtid` 或 `start_gtid_set` 一起给时不生效，定点集合总是列出它需要的每个文件，响应的 `warning` 写明 `limit is ignored with stop_datetime, stop_gtid or start_gtid_set: ...`（不合法的 `limit` 在这些路径上同样是 400）。`paths` 是清单里的 `file_path`，不是 basename。窗口为空时 `paths` 是 `[]`，HTTP 仍是 200。任务不存在是 HTTP 404，正文 `task not found`。
 
 `source.flavor` 为 `mysql` 时，`client` 是 `mysqlbinlog`，`client_hint` 是 `MySQL mysqlbinlog`。`mariadb` 时 `client` 和 `client_hint` 都是 `mariadb-binlog`。其它 flavor（含空字符串）这两个字段是空字符串。
 

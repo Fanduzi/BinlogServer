@@ -31,7 +31,7 @@ func TestTaskAPI_ReplayLimitValidation(t *testing.T) {
 	}
 
 	for _, route := range []string{"/api/tasks/1/replay", "/api/tasks/1/replay/archive"} {
-		for _, bad := range []string{"0", "-1", "abc", "", "1.5"} {
+		for _, bad := range []string{"0", "-1", "abc", "", "1.5", "+5", " 5", "5 ", "05", "100001", "9223372036854775807"} {
 			for _, extra := range []string{"", "&stop_datetime=2024-01-01+01:20:00"} {
 				resp := httptest.NewRecorder()
 				handler.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, route+"?limit="+url.QueryEscape(bad)+extra, nil))
@@ -39,6 +39,20 @@ func TestTaskAPI_ReplayLimitValidation(t *testing.T) {
 					t.Fatalf("%s limit=%q%s: status=%d body=%s", route, bad, extra, resp.Code, resp.Body.String())
 				}
 			}
+		}
+		for _, dupQuery := range []string{"limit=5&limit=abc", "limit=abc&limit=5", "limit=5&limit=7", "limit=1&limit=1"} {
+			for _, extra := range []string{"", "&stop_datetime=2024-01-01+01:20:00"} {
+				resp := httptest.NewRecorder()
+				handler.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, route+"?"+dupQuery+extra, nil))
+				if resp.Code != http.StatusBadRequest || !strings.Contains(resp.Body.String(), "invalid limit") {
+					t.Fatalf("%s ?%s%s: status=%d body=%s", route, dupQuery, extra, resp.Code, resp.Body.String())
+				}
+			}
+		}
+		resp := httptest.NewRecorder()
+		handler.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, route+"?limit=100000", nil))
+		if resp.Code != http.StatusOK {
+			t.Fatalf("%s limit=100000: status=%d body=%s", route, resp.Code, resp.Body.String())
 		}
 	}
 
