@@ -315,3 +315,20 @@ export function shouldFetchCheckpoint(task: AnyRecord | null | undefined, files:
   if (hasFiles || Number(task.epoch || 0) > 0) return true
   return task.state !== 'CREATED'
 }
+
+function eventTimeMillis(ev: AnyRecord | null | undefined): number {
+  const raw = ev?.time
+  if (typeof raw !== 'string' && typeof raw !== 'number') return Number.POSITIVE_INFINITY
+  const parsed = Date.parse(String(raw))
+  return Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY
+}
+
+// Orders task timeline entries chronologically by event time, preserving
+// original order when timestamps match or are missing (so delayed *_REJECTED
+// events replayed after a read-only metadata window render in event-time order).
+export function sortEventsChronologically(events: AnyRecord[]): AnyRecord[] {
+  return events
+    .map((ev, idx) => ({ ev, idx, ms: eventTimeMillis(ev) }))
+    .sort((a, b) => (a.ms !== b.ms ? a.ms - b.ms : a.idx - b.idx))
+    .map((item) => item.ev)
+}

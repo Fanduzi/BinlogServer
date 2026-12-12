@@ -1310,10 +1310,15 @@ func (s *MySQLTaskStore) ListEvents(ctx context.Context, taskID string, limit in
 		return nil, err
 	}
 
-	// Return events in ascending order for stable timeline.
+	// Reverse the newest-first SQL window to insert order, then sort stably by
+	// event time so delayed/replayed rows (such as *_REJECTED events persisted
+	// after a read-only meta window) appear in chronological order.
 	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
 		out[i], out[j] = out[j], out[i]
 	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].Time.Before(out[j].Time)
+	})
 	return out, nil
 }
 

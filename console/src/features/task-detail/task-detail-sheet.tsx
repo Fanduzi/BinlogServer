@@ -120,6 +120,7 @@ import {
   showStoppedBanner,
   sourceServers,
   sourceSwitches,
+  sortEventsChronologically,
   stoppedMove,
   stoppedReasonText,
   storageAlertLines,
@@ -1639,8 +1640,11 @@ function DetailBody({
       >
         {events.length > 0 ? (
           <ol className='border-border relative ml-2 border-l'>
-            {events.map((ev) => (
-              <li key={`${ev.sequence}-${ev.type}`} className='mb-3 ml-4 last:mb-0'>
+            {sortEventsChronologically(events).map((ev, idx) => (
+              <li
+                key={`${ev.sequence}-${ev.type}-${ev.time ?? ''}-${idx}`}
+                className='mb-3 ml-4 last:mb-0'
+              >
                 <span className='bg-primary border-card absolute -left-1.5 mt-1.5 size-3 rounded-full border-2' />
                 <Timestamp value={ev.time} className='text-muted-foreground text-xs' />
                 <p className='text-sm font-semibold'>{ev.type}</p>

@@ -11,6 +11,7 @@ import {
   isLeftoverDiskTask,
   shellToken,
   shouldFetchCheckpoint,
+  sortEventsChronologically,
   stoppedReasonText,
 } from './detail-format'
 
@@ -106,5 +107,22 @@ describe('detail-format', () => {
     expect(shouldFetchCheckpoint({ state: 'RUNNING', epoch: 1 }, [])).toBe(true)
     expect(shouldFetchCheckpoint({ state: 'FAILED', epoch: 0 }, [])).toBe(true)
     expect(shouldFetchCheckpoint(null, [])).toBe(false)
+  })
+  it('sortEventsChronologically puts delayed rejected events in event-time order', () => {
+    const input = [
+      { sequence: 1, type: 'TASK_CREATED', time: '2026-12-12T10:00:00Z' },
+      { sequence: 3, type: 'TASK_RUNNING', time: '2026-12-12T10:00:30Z' },
+      { sequence: 2, type: 'TASK_START_REJECTED', time: '2026-12-12T10:00:05Z' },
+      { sequence: 4, type: 'TASK_STOPPED', time: '2026-12-12T10:00:30Z' },
+    ]
+    const sorted = sortEventsChronologically(input)
+    expect(sorted.map((e) => e.type)).toEqual([
+      'TASK_CREATED',
+      'TASK_START_REJECTED',
+      'TASK_RUNNING',
+      'TASK_STOPPED',
+    ])
+    // Does not mutate caller array.
+    expect(input[1].type).toBe('TASK_RUNNING')
   })
 })
