@@ -29,9 +29,12 @@ type runStart struct {
 	// continues. A rewound position does not carry the set; the stored row does.
 	gtidFallback string
 	// executed is the GTID set of transactions fully flushed.
-	executed  *executedGTID
-	trackGTID bool
-	session   *sourceSession
+	executed          *executedGTID
+	trackGTID         bool
+	session           *sourceSession
+	startStatus       MasterStatus
+	startStatusOK     bool
+	startStatusProbed bool
 }
 
 // resolveRunStart is phase 1: everything decided before the dump opens.
@@ -42,21 +45,13 @@ func (r *MySQLRunner) resolveRunStart(ctx context.Context, task tasks.Task) (*ru
 	// FILE_POS/GTID 追旧事件时 RUNNING 仍可 DELAYED；fresh LATEST，以及 FILE_POS 起点已经不落后于 master 时，StartSync 成功即在源 tip。
 	// dump 在请求位点之前下发的 format description 不是延迟。
 	// source_server_uuid 作为 object key 的稳定维度，避免 cluster_key 相同但源实例切换时冲突。
-	sourceServerUUID, err := r.fetcher.FetchServerUUID(ctx, task.Source)
-	if err != nil {
-		return nil, classifySourceError(err)
-	}
-	sourceServerUUID = strings.TrimSpace(sourceServerUUID)
-	if sourceServerUUID == "" {
-		return nil, tasks.NewPermanentError(tasks.CodeSourceIdentityUnavailable, "empty source server_uuid")
-	}
-
-	// 先解析请求的 start strategy（LATEST/FILE_POS/GTID）。
 	requestedLatest := task.Start.Mode == tasks.StartModeLatest || task.Start.Mode == ""
-	start, err := ResolveStart(ctx, task, r.fetcher)
+	probe, err := r.probeRunStart(ctx, task, requestedLatest)
 	if err != nil {
-		return nil, classifySourceError(err)
+		return nil, err
 	}
+	sourceServerUUID := probe.serverUUID
+	start := probe.start
 	var stored binlog.Checkpoint
 	checkpointExists := false
 	if r.checkpointStore != nil {
@@ -219,18 +214,21 @@ func (r *MySQLRunner) resolveRunStart(ctx context.Context, task tasks.Task) (*ru
 		return nil, err
 	}
 	return &runStart{
-		sourceServerUUID: session.active,
-		start:            start,
-		stored:           stored,
-		checkpointExists: checkpointExists,
-		atTip:            atTip,
-		segmentDir:       segmentDir,
-		carried:          carried,
-		flavor:           flavor,
-		gtidFallback:     gtidFallback,
-		executed:         executed,
-		trackGTID:        trackGTID,
-		session:          session,
+		sourceServerUUID:  session.active,
+		start:             start,
+		stored:            stored,
+		checkpointExists:  checkpointExists,
+		atTip:             atTip,
+		segmentDir:        segmentDir,
+		carried:           carried,
+		flavor:            flavor,
+		gtidFallback:      gtidFallback,
+		executed:          executed,
+		trackGTID:         trackGTID,
+		session:           session,
+		startStatus:       probe.status,
+		startStatusOK:     probe.statusOK,
+		startStatusProbed: probe.statusProbed,
 	}, nil
 }
 

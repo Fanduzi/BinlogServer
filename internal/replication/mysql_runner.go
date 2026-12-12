@@ -733,8 +733,13 @@ func (r *MySQLRunner) run(ctx context.Context, task tasks.Task, onReady func()) 
 	// master tip, report at-tip now. Waiting for the 2s idle poll lets the format
 	// description header (binlog create time) cross the delay threshold first.
 	if !l.atTip && l.start.Mode == tasks.StartModeFilePos && r.fetcher != nil {
-		status, statusErr := r.fetcher.FetchMasterStatus(ctx, task.Source)
-		if statusErr == nil && dumpAtOrBeyondMaster(seg.name, seg.pos, status) {
+		status, statusOK := l.startStatus, l.startStatusOK
+		if !l.startStatusProbed {
+			var statusErr error
+			status, statusErr = r.fetcher.FetchMasterStatus(ctx, task.Source)
+			statusOK = statusErr == nil
+		}
+		if statusOK && dumpAtOrBeyondMaster(seg.name, seg.pos, status) {
 			l.atTip = true
 		}
 	}
@@ -2119,14 +2124,7 @@ func (f *mysqlStatusFetcher) FetchServerUUID(ctx context.Context, source tasks.S
 	}
 	defer conn.Close()
 
-	logBin, err := queryVariable(conn, "log_bin")
-	if err != nil {
-		return "", classifySourceError(err)
-	}
-	serverUUID, uuidErr := queryVariable(conn, "server_uuid")
-	serverID, _ := queryVariable(conn, "server_id")
-	domainID, _ := queryVariable(conn, "gtid_domain_id")
-	identity, err := identityFromProbe(source.Flavor, logBin, serverUUID, uuidErr, serverID, domainID)
+	identity, err := fetchServerUUIDOnConn(conn, source.Flavor)
 	if err != nil {
 		return "", classifySourceError(err)
 	}

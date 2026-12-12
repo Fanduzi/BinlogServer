@@ -12,6 +12,16 @@ Maintenance rules:
 
 ## [Unreleased]
 
+### Fixed
+- 修复集群有期拒绝退避（如磁盘满 `ENOSPC` 连续让出）在认领检查、重启与未推进进度前就触发 `EventDumpReady` 时把 `attempts` 重置为 1 的问题，恢复 `2s -> 4s -> 8s -> refusal_retry_cap` 指数退避并在恢复推进后清理拒绝行。
+- 修复集群模式下旧 owner 被 `kill -9` 且任务已收敛为 `STOPPED` 后，`_health` 代评因 `DUMP_STALLED`/`SOURCE_UNREACHABLE` 仍要求 `ScopeSignals` 而无法关闭残留告警的问题（#366）；同时保留无时钟 `desired=RUN` 代评轮不误关保护。
+- 修复元数据只读拒绝写库时 `POST /api/tasks`、`POST /api/tasks/batch`、`PUT /api/tasks/{id}` 与 `POST /api/tasks/{id}/adopt` 返回 HTTP 500 的问题，统一返回 HTTP 400（standalone 任务记录不可用仍保持 HTTP 503 `TASK_RECORDS_UNAVAILABLE`，#365）。
+- 修复 Console 打开从未启动（`CREATED` 且无本地分段）的任务抽屉时发起 `GET /checkpoint` 导致浏览器控制台报 404 的问题（#367）。
+- 修复集群故障矩阵与滚动升级 E2E 脚本分两次 `curl` 读取 `state` 与 `owner_worker_id` 导致的轮询 TOCTOU 偶发失败。
+
+### Changed
+- 启动期只读源库探测（`log_bin`/`server_uuid`/`server_id`/`gtid_domain_id` 与 `SHOW MASTER/BINARY LOG STATUS`）复用到单条 `connectSource` 连接，并在 `FILE_POS` 续传 `atTip` 检查时直接复用，单次启动对源库连接数收紧至 2 条（1 条探测 + 1 条 dump，#539）。
+
 ## [v0.7.3] - 2026-12-12
 
 发布说明：`docs/releases/release-notes-v0.7.3.md` / `docs/releases/v0.7.3.zh-CN.md`。无新迁移（Schema 下限保持 11），无配置变更。
