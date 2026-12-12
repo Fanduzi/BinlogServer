@@ -133,6 +133,12 @@ func (s *Scheduler) ownershipState(task Task, now time.Time) ownership.State {
 			HeartbeatAt: now,
 		}}
 	}
+	if refs := s.refusals[task.ID]; len(refs) > 0 {
+		st.Refusal = make(map[string]ownership.Refusal, len(refs))
+		for node, r := range refs {
+			st.Refusal[node] = r
+		}
+	}
 	return st
 }
 
@@ -178,6 +184,25 @@ func (s *Scheduler) applyHolderEventWithMessageLocked(id string, kind ownership.
 	}
 	st := s.ownershipState(task, now)
 	node := s.holderNode()
+	prevRefusalAttempts := st.Refusal[node].Attempts
+	// If DumpReady cleared a prior refusal before any event or heartbeat
+	// advanced this run (e.g. reopening an existing .open file on a full disk
+	// before the first append hits ENOSPC), restore the prior attempt count so
+	// backoff escalates instead of looping at 2s forever.
+	if kind == ownership.EventEpochLost {
+		if p, ok := s.progress[id]; ok && p.epoch == task.Epoch && p.priorRefusalAttempts > st.Refusal[node].Attempts {
+			if st.Refusal == nil {
+				st.Refusal = map[string]ownership.Refusal{}
+			}
+			r := st.Refusal[node]
+			r.Attempts = p.priorRefusalAttempts
+			r.OpenEnded = false
+			if r.Until.IsZero() || r.Until.After(now) {
+				r.Until = now.Add(-time.Second)
+			}
+			st.Refusal[node] = r
+		}
+	}
 	synthesized := st.Lease.Owner == "" || !ownership.LeaseLive(st, now)
 	if synthesized {
 		if st.Lease.Epoch <= 0 {
@@ -213,6 +238,12 @@ func (s *Scheduler) applyHolderEventWithMessageLocked(id string, kind ownership.
 		next.RowGenerationKnown = true
 	}
 	s.tasks[id] = next
+	if kind == ownership.EventDumpReady && prevRefusalAttempts > 0 {
+		if p, ok := s.progress[id]; ok && p.epoch == next.Epoch {
+			p.priorRefusalAttempts = prevRefusalAttempts
+			s.progress[id] = p
+		}
+	}
 	s.rememberRefusalLocked(id, res.State)
 	s.noteStepIntentsLocked(id, res)
 	return res, true, persisted
@@ -337,13 +368,21 @@ func (s *Scheduler) commitYieldLocked(id string, kind ownership.Kind, message st
 		row.ExpectGeneration = loaded
 		s.noteRowGenerationLocked(id, loaded)
 	}
-	for node, refusal := range st.Refusal {
-		row.RefusalNode = node
+	if refusal, ok := st.Refusal[s.holderNode()]; ok {
+		row.RefusalNode = s.holderNode()
 		row.RefusalReason = refusal.Reason
 		row.RefusalUntil = refusal.Until
 		row.RefusalOpen = refusal.OpenEnded
 		row.RefusalAttempts = refusal.Attempts
-		break
+	} else {
+		for node, refusal := range st.Refusal {
+			row.RefusalNode = node
+			row.RefusalReason = refusal.Reason
+			row.RefusalUntil = refusal.Until
+			row.RefusalOpen = refusal.OpenEnded
+			row.RefusalAttempts = refusal.Attempts
+			break
+		}
 	}
 	for _, in := range res.Intents {
 		if in.Kind == ownership.IntentRelease {
@@ -413,18 +452,32 @@ func (s *Scheduler) noteStepIntentsLocked(id string, res ownership.Result) {
 	}
 }
 
-// storedRefusalOpenLocked reads task_node_refusal. A restart has an empty
-// memory map; the row is what still blocks Acquire. known is false when the
-// store has no refusal surface, so a memory lease or a plain store keeps the
-// in-memory check as the only record. Caller holds s.mu.
-func (s *Scheduler) storedRefusalOpenLocked(id string) (open, known bool, err error) {
+// storedRefusalStateLocked reads task_node_refusal. A restart has an empty
+// memory map; the row is what still blocks Acquire and carries the attempt
+// count for dated backoff escalation. known is false when the store has no
+// refusal surface, so a memory lease or a plain store keeps the in-memory
+// map as its only record. Caller holds s.mu.
+func (s *Scheduler) storedRefusalStateLocked(id string) (open bool, attempts int, exists, known bool, err error) {
 	store := s.store
 	node := s.clusterWorkerID
+	if q, ok := store.(interface {
+		RefusalState(context.Context, string, string) (bool, int, bool, error)
+	}); ok {
+		s.mu.Unlock()
+		ctx, cancel := s.withLeaseTimeout(context.Background())
+		open, attempts, exists, err = q.RefusalState(ctx, id, node)
+		cancel()
+		s.mu.Lock()
+		if err != nil {
+			return false, 0, false, false, err
+		}
+		return open, attempts, exists, true, nil
+	}
 	q, ok := store.(interface {
 		RefusalOpen(context.Context, string, string) (bool, error)
 	})
 	if !ok {
-		return false, false, nil
+		return false, 0, false, false, nil
 	}
 	s.mu.Unlock()
 	ctx, cancel := s.withLeaseTimeout(context.Background())
@@ -432,9 +485,29 @@ func (s *Scheduler) storedRefusalOpenLocked(id string) (open, known bool, err er
 	cancel()
 	s.mu.Lock()
 	if err != nil {
-		return false, false, err
+		return false, 0, false, false, err
 	}
-	return open, true, nil
+	return open, 0, open, true, nil
+}
+
+func (s *Scheduler) syncExpiredRefusalLocked(id, node string, attempts int, now time.Time) {
+	if s.refusals == nil {
+		s.refusals = map[string]map[string]ownership.Refusal{}
+	}
+	m := s.refusals[id]
+	if m == nil {
+		m = map[string]ownership.Refusal{}
+		s.refusals[id] = m
+	}
+	r := m[node]
+	if attempts > r.Attempts {
+		r.Attempts = attempts
+	}
+	r.OpenEnded = false
+	if r.Until.IsZero() || r.Until.After(now) {
+		r.Until = now.Add(-time.Second)
+	}
+	m[node] = r
 }
 
 // deleteStoredRefusalsLocked removes the task's refusal rows. Caller holds s.mu.
@@ -566,7 +639,7 @@ func (s *Scheduler) claimLeaseGateLocked(id string) (Task, error) {
 		return Task{}, err
 	}
 	if s.leaseStoredInMeta() {
-		open, known, err := s.storedRefusalOpenLocked(id)
+		open, attempts, exists, known, err := s.storedRefusalStateLocked(id)
 		if err != nil {
 			return Task{}, err
 		}
@@ -574,9 +647,17 @@ func (s *Scheduler) claimLeaseGateLocked(id string) (Task, error) {
 			if open {
 				return Task{}, ErrLeaseNotAcquired
 			}
-			// The row is gone: Start deleted it on another node. The local
-			// cache this process wrote at its own yield is stale.
-			delete(s.refusals, id)
+			if !exists {
+				// The row is gone: Start or DumpReady deleted it on another
+				// node. The local cache this process wrote at its own yield
+				// is stale.
+				delete(s.refusals, id)
+			} else {
+				// The dated refusal expired, but its row still carries the
+				// attempt counter so a repeat yield escalates backoff instead
+				// of resetting to attempt 1 (including across worker restarts).
+				s.syncExpiredRefusalLocked(id, s.clusterWorkerID, attempts, time.Now())
+			}
 		}
 	}
 	if s.refusalBlocksLocked(id, s.clusterWorkerID, time.Now()) {

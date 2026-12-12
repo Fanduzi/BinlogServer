@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"regexp"
 	"testing"
 	"time"
 
@@ -253,5 +254,71 @@ func TestMySQLTaskStore_ScanTaskReadsFailedAndTailUnreadableColumns(t *testing.T
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMySQLTaskStore_RefusalState(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db.Close()
+
+	store := &MySQLTaskStore{db: db}
+	query := regexp.QuoteMeta("SELECT refuse_until, attempts, NOW(6) FROM task_node_refusal WHERE task_id = ? AND node_id = ?")
+	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+
+	t.Run("missing row", func(t *testing.T) {
+		mock.ExpectQuery(query).WithArgs("t1", "w1").WillReturnError(sql.ErrNoRows)
+		open, attempts, exists, err := store.RefusalState(context.Background(), "t1", "w1")
+		if err != nil {
+			t.Fatalf("RefusalState: %v", err)
+		}
+		if open || exists || attempts != 0 {
+			t.Fatalf("got open=%v attempts=%d exists=%v, want false/0/false", open, attempts, exists)
+		}
+	})
+
+	t.Run("open-ended NULL refuse_until", func(t *testing.T) {
+		rows := sqlmock.NewRows([]string{"refuse_until", "attempts", "now"}).
+			AddRow(nil, 1, now)
+		mock.ExpectQuery(query).WithArgs("t1", "w1").WillReturnRows(rows)
+		open, attempts, exists, err := store.RefusalState(context.Background(), "t1", "w1")
+		if err != nil {
+			t.Fatalf("RefusalState: %v", err)
+		}
+		if !open || !exists || attempts != 1 {
+			t.Fatalf("got open=%v attempts=%d exists=%v, want true/1/true", open, attempts, exists)
+		}
+	})
+
+	t.Run("active dated refusal", func(t *testing.T) {
+		rows := sqlmock.NewRows([]string{"refuse_until", "attempts", "now"}).
+			AddRow(now.Add(8*time.Second), 3, now)
+		mock.ExpectQuery(query).WithArgs("t1", "w1").WillReturnRows(rows)
+		open, attempts, exists, err := store.RefusalState(context.Background(), "t1", "w1")
+		if err != nil {
+			t.Fatalf("RefusalState: %v", err)
+		}
+		if !open || !exists || attempts != 3 {
+			t.Fatalf("got open=%v attempts=%d exists=%v, want true/3/true", open, attempts, exists)
+		}
+	})
+
+	t.Run("expired dated refusal preserves attempts", func(t *testing.T) {
+		rows := sqlmock.NewRows([]string{"refuse_until", "attempts", "now"}).
+			AddRow(now.Add(-2*time.Second), 3, now)
+		mock.ExpectQuery(query).WithArgs("t1", "w1").WillReturnRows(rows)
+		open, attempts, exists, err := store.RefusalState(context.Background(), "t1", "w1")
+		if err != nil {
+			t.Fatalf("RefusalState: %v", err)
+		}
+		if open || !exists || attempts != 3 {
+			t.Fatalf("got open=%v attempts=%d exists=%v, want false/3/true", open, attempts, exists)
+		}
+	})
+
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet sqlmock expectations: %v", err)
 	}
 }

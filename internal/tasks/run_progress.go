@@ -13,11 +13,12 @@ import (
 // that never opened (a leftover dump that cannot be KILLed) and backoff do
 // not restart the clock.
 type runProgress struct {
-	epoch       int64
-	since       time.Time
-	lastAdvance time.Time
-	file        string
-	pos         uint32
+	epoch                int64
+	since                time.Time
+	lastAdvance          time.Time
+	file                 string
+	pos                  uint32
+	priorRefusalAttempts int
 }
 
 // beginRunProgressLocked opens the book when this node takes the task at
@@ -62,6 +63,7 @@ func (s *Scheduler) noteRunProgressLocked(id, file string, pos uint32, atTip boo
 	}
 	if advanced {
 		p.lastAdvance = time.Now()
+		p.priorRefusalAttempts = 0
 	}
 	s.progress[id] = p
 }
@@ -74,6 +76,7 @@ func (s *Scheduler) ReportSourceCaughtUp(taskID string) {
 	defer s.mu.Unlock()
 	if p, ok := s.progress[taskID]; ok {
 		p.lastAdvance = time.Now()
+		p.priorRefusalAttempts = 0
 		s.progress[taskID] = p
 	}
 }

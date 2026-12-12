@@ -149,13 +149,30 @@ WHERE task_id = ? AND epoch = ?`, row.TaskID, row.ReleaseEpoch); err != nil {
 // RefusalOpen reports a refusal row that still blocks this node.
 // NULL refuse_until is open-ended. A past timestamp does not block.
 func (s *MySQLTaskStore) RefusalOpen(ctx context.Context, taskID, nodeID string) (bool, error) {
-	var n int
-	err := s.db.QueryRowContext(ctx, `
-SELECT COUNT(*)
+	open, _, _, err := s.RefusalState(ctx, taskID, nodeID)
+	return open, err
+}
+
+// RefusalState reports whether a refusal row exists for (taskID, nodeID),
+// whether it still blocks claims (NULL or refuse_until > NOW(6)), and its
+// stored attempt count so dated refusals escalate backoff across retries
+// and worker restarts instead of resetting to attempt 1.
+func (s *MySQLTaskStore) RefusalState(ctx context.Context, taskID, nodeID string) (open bool, attempts int, exists bool, err error) {
+	var (
+		until sql.NullTime
+		dbNow time.Time
+	)
+	err = s.db.QueryRowContext(ctx, `
+SELECT refuse_until, attempts, NOW(6)
 FROM task_node_refusal
-WHERE task_id = ? AND node_id = ?
-  AND (refuse_until IS NULL OR refuse_until > NOW(6))`, taskID, nodeID).Scan(&n)
-	return n > 0, err
+WHERE task_id = ? AND node_id = ?`, taskID, nodeID).Scan(&until, &attempts, &dbNow)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, 0, false, nil
+	}
+	if err != nil {
+		return false, 0, false, err
+	}
+	return !until.Valid || until.Time.After(dbNow), attempts, true, nil
 }
 
 // DeleteTaskRefusals removes every refusal for the task.
