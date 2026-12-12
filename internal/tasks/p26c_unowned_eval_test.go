@@ -259,3 +259,36 @@ func TestPersistFailure_DropsClusterUnsavedAfterHealthLeaseLost(t *testing.T) {
 		t.Fatalf("persistFailure ids=%v err=%v, want the stale _cluster entry dropped after losing _health", ids, err)
 	}
 }
+
+// A frozen worker killed with SIGKILL after operator Stop leaves DUMP_STALLED
+// open on the now-STOPPED unowned row; the _health proxy pass must close it
+// immediately on the next sweep instead of leaving it open indefinitely.
+func TestUnownedStoppedClosesStaleDumpStalled(t *testing.T) {
+	f := newUnownedFixture(t)
+	ctx := context.Background()
+	task, err := f.store.GetTask(ctx, f.taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.State, task.DesiredRun, task.OwnerWorkerID, task.Epoch, task.LastError = StateStopped, TaskDesiredStop, "", 0, ""
+	if err := f.store.UpsertTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	dsKey := health.Key{TaskID: f.taskID, Kind: health.DumpStalled}
+	f.hs.open[f.taskID] = map[health.Key]health.Finding{
+		dsKey: {TaskID: f.taskID, Kind: health.DumpStalled, Severity: health.Warning, Detail: "stalled before kill -9"},
+	}
+	f.hs.health[f.taskID] = health.TaskHealth{TaskID: f.taskID, Status: health.StatusDegraded}
+
+	_, e1 := f.node(t, "n1")
+	if err := e1.SweepNow(ctx); err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	h, open, _ := f.hs.snapshot(f.taskID)
+	if _, stillOpen := open[dsKey]; stillOpen {
+		t.Fatalf("DUMP_STALLED remained open on unowned STOPPED task: %+v", open)
+	}
+	if h.Status != health.StatusHealthy {
+		t.Fatalf("health %s after closing DUMP_STALLED on STOPPED task, want HEALTHY", h.Status)
+	}
+}

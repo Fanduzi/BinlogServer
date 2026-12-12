@@ -156,9 +156,28 @@ func dumpStalledDerive(f *Facts) []Instance {
 		" (dump_stalled_after " + dumpStalledAfter(f).String() + "); the task is " + f.Task.State}}
 }
 
+// livenessCleared reports when a liveness-derived finding has positive proof
+// to close: the task is stopped/failed/owned elsewhere (so a proxy pass with
+// no liveness clock still closes findings left by a killed worker), or this
+// node holds a live clock that no longer triggers the finding. A proxy pass
+// on a desired-RUN task has no liveness clock and keeps the finding open.
+func livenessCleared(f *Facts, active func(*Facts) bool) bool {
+	t := f.Task
+	if t == nil {
+		return false
+	}
+	if !desiresRun(t) || t.OwnedElsewhere {
+		return true
+	}
+	if liveness(f) == nil {
+		return false
+	}
+	return !active(f)
+}
+
 // DUMP_STALLED closes when a byte is read again, the task is stopped or
 // owned elsewhere, or SOURCE_UNREACHABLE opens in the same pass (HANDED_OFF).
-func dumpStalledCleared(f *Facts, key Key) bool { return !stalled(f) }
+func dumpStalledCleared(f *Facts, key Key) bool { return livenessCleared(f, stalled) }
 
 func dumpStalledReason(f *Facts, key Key) string {
 	if unreachable(f) {
@@ -182,7 +201,7 @@ func sourceUnreachableDerive(f *Facts) []Instance {
 
 // SOURCE_UNREACHABLE closes once a byte is read after the latest failure,
 // or the task is stopped, FAILED (TASK_FAILED takes over) or owned elsewhere.
-func sourceUnreachableCleared(f *Facts, key Key) bool { return !unreachable(f) }
+func sourceUnreachableCleared(f *Facts, key Key) bool { return livenessCleared(f, unreachable) }
 
 func taskFailedDerive(f *Facts) []Instance {
 	t := f.Task

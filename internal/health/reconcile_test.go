@@ -376,7 +376,7 @@ var designScopes = map[Kind][]Scope{
 	UploadLate:               {ScopeChainLocal},
 	UploadUnverified:         {ScopeChainLocal, ScopeSignals},
 	UploadRecordFailed:       {ScopeSignals},
-	DumpStalled:              {ScopeTaskState, ScopeSignals},
+	DumpStalled:              {ScopeTaskState},
 	MetadataWriteBlocked:     {ScopeSignals},
 	TaskPersistFailed:        {ScopeSignals},
 	EventPersistFailed:       {ScopeSignals},
@@ -389,7 +389,7 @@ var designScopes = map[Kind][]Scope{
 	MetricSourceFailed:       {ScopeSignals},
 	TransitionStalled:        {ScopeTaskState},
 	TaskFailed:               {ScopeTaskState},
-	SourceUnreachable:        {ScopeTaskState, ScopeSignals},
+	SourceUnreachable:        {ScopeTaskState},
 	TaskUnadopted:            {ScopeTaskState},
 	TaskRecordsFailed:        {ScopeSignals},
 	TaskNoProgress:           {ScopeTaskState}, // §24.9

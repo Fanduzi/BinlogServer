@@ -340,3 +340,39 @@ func TestP24_TransitionStalledDerivesFromTheTaskRow(t *testing.T) {
 		}
 	}
 }
+
+func TestLivenessFindings_UnownedProxyClosesStoppedButNotDesiredRun(t *testing.T) {
+	r := DefaultRegistry()
+	open := []Finding{
+		{TaskID: "1", Kind: DumpStalled, Severity: Warning},
+		{TaskID: "1", Kind: SourceUnreachable, Severity: Critical},
+	}
+
+	// Proxy pass only completes ScopeTaskState (ScopeSignals is absent) and
+	// carries no liveness clock. Once the task is STOPPED, both findings must close.
+	stoppedProxy := &Facts{
+		TaskID:   "1",
+		Now:      st0,
+		Task:     &TaskFacts{State: stateStopped, Desired: desiredStop},
+		Complete: map[Scope]bool{ScopeTaskState: true},
+		Produced: map[Scope]bool{ScopeTaskState: true},
+	}
+	ts, _ := r.Reconcile(open, stoppedProxy)
+	got := opsOf(ts)
+	if got[Key{TaskID: "1", Kind: DumpStalled}].Op != OpClose || got[Key{TaskID: "1", Kind: SourceUnreachable}].Op != OpClose {
+		t.Fatalf("stopped proxy pass did not close liveness findings: %+v", ts)
+	}
+
+	// On a proxy pass for an unowned desired-RUN task (e.g. expired lease or
+	// LEASE_DEGRADED during failover), Liveness is nil: do not falsely close.
+	runningProxy := &Facts{
+		TaskID:   "1",
+		Now:      st0,
+		Task:     &TaskFacts{State: stateRunning, Desired: desiredRun, LeaseExpired: true},
+		Complete: map[Scope]bool{ScopeTaskState: true},
+		Produced: map[Scope]bool{ScopeTaskState: true},
+	}
+	if ts, _ := r.Reconcile(open, runningProxy); len(ts) != 0 {
+		t.Fatalf("desired-RUN proxy pass with no liveness must not close findings, got %+v", ts)
+	}
+}
