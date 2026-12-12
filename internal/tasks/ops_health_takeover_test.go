@@ -271,3 +271,146 @@ func TestRehasherLogsSchemaAbsentOnce(t *testing.T) {
 		t.Fatalf("expected subsequent non-schema error to log, got %d logs:\n%s", got, buf.String())
 	}
 }
+
+type hookFindingStore struct {
+	mu           sync.Mutex
+	rows         map[findingKey]Finding
+	onListOpen   func()
+	onUpsertHook func(f Finding)
+}
+
+func (s *hookFindingStore) UpsertFinding(_ context.Context, f Finding) error {
+	if s.onUpsertHook != nil {
+		s.onUpsertHook(f)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.rows == nil {
+		s.rows = map[findingKey]Finding{}
+	}
+	s.rows[findingKey{f.TaskID, f.Kind, f.Subject}] = f
+	return nil
+}
+
+func (s *hookFindingStore) ListFindings(_ context.Context, taskID string, includeResolved bool, _ int) ([]Finding, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []Finding
+	for _, f := range s.rows {
+		if f.TaskID != taskID {
+			continue
+		}
+		if !includeResolved && !f.Open() {
+			continue
+		}
+		out = append(out, f)
+	}
+	return out, nil
+}
+
+func (s *hookFindingStore) ListOpenFindings(_ context.Context, _ int) ([]Finding, error) {
+	s.mu.Lock()
+	var out []Finding
+	for _, f := range s.rows {
+		if f.Open() {
+			out = append(out, f)
+		}
+	}
+	hook := s.onListOpen
+	s.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return out, nil
+}
+
+func TestOpenFindings_LinearizableAcrossFlushAndIsolatedPerKey(t *testing.T) {
+	ctx := context.Background()
+	store := &hookFindingStore{rows: map[findingKey]Finding{}}
+	sched := NewScheduler(WithFindingStore(store))
+
+	// Case 1: DRILL_FAILED is pending locally; ListOpenFindings reads before flush
+	// commits, then flush completes before localOpenForMerge runs.
+	sched.Report(Finding{
+		TaskID:   "1",
+		Kind:     FindingDrillFailed,
+		Subject:  "drill",
+		Severity: FindingCritical,
+		Detail:   "replay missed target gtid",
+	})
+	var flushedOnce sync.Once
+	store.onListOpen = func() {
+		flushedOnce.Do(func() {
+			sched.FlushFindings(ctx)
+		})
+	}
+	got, err := sched.OpenFindings(ctx, 100)
+	if err != nil {
+		t.Fatalf("OpenFindings across flush: %v", err)
+	}
+	foundDrill := false
+	for _, f := range got {
+		if f.TaskID == "1" && f.Kind == FindingDrillFailed {
+			foundDrill = true
+		}
+	}
+	if !foundDrill {
+		t.Fatalf("critical DRILL_FAILED vanished across flush window: got %+v", got)
+	}
+	store.onListOpen = nil
+
+	// Case 2: an unrelated stale finding lingers in local b.open (already closed in store)
+	// while a different finding is actively in-flight in UpsertFinding. The unrelated
+	// stale finding must NOT be resurrected during that flush.
+	staleKey := findingKey{"2", FindingDumpStalled, "stale-old"}
+	sched.findings.mu.Lock()
+	sched.findings.open[staleKey] = Finding{
+		TaskID:   "2",
+		Kind:     FindingDumpStalled,
+		Subject:  "stale-old",
+		Severity: FindingWarning,
+		Detail:   "closed elsewhere",
+	}
+	sched.findings.mu.Unlock()
+
+	upsertEntered := make(chan struct{})
+	releaseUpsert := make(chan struct{})
+	store.onUpsertHook = func(f Finding) {
+		if f.TaskID == "3" && f.Kind == FindingRetryLoopFailed {
+			close(upsertEntered)
+			<-releaseUpsert
+		}
+	}
+	sched.Report(Finding{
+		TaskID:   "3",
+		Kind:     FindingRetryLoopFailed,
+		Subject:  "task",
+		Severity: FindingCritical,
+		Detail:   "retry failed",
+	})
+	flushDone := make(chan struct{})
+	go func() {
+		defer close(flushDone)
+		sched.FlushFindings(ctx)
+	}()
+	<-upsertEntered
+
+	duringFlush, err := sched.OpenFindings(ctx, 100)
+	close(releaseUpsert)
+	<-flushDone
+	if err != nil {
+		t.Fatalf("OpenFindings during unrelated flush: %v", err)
+	}
+	sawInflight := false
+	for _, f := range duringFlush {
+		if f.TaskID == "3" && f.Kind == FindingRetryLoopFailed {
+			sawInflight = true
+		}
+		if f.TaskID == "2" && f.Kind == FindingDumpStalled {
+			t.Fatalf("unrelated stale local finding resurrected during another key's flush: %+v", duringFlush)
+		}
+	}
+	if !sawInflight {
+		t.Fatalf("expected in-flight finding to stay visible, got %+v", duringFlush)
+	}
+}

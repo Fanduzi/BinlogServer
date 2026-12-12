@@ -178,6 +178,13 @@ func (s *Scheduler) ResumePosition(ctx context.Context, taskID string) (binlog.C
 	}
 	if found {
 		resume = withOpenTailGTID(dataDir, task, stored, ok, resume)
+	} else if task.StartFromDisk && task.Start.File != "" && task.Start.Pos > 0 {
+		resume = binlog.Checkpoint{
+			File:    task.Start.File,
+			Pos:     task.Start.Pos,
+			GTIDSet: strings.TrimSpace(task.Start.GTIDSet),
+		}
+		found = true
 	}
 	return resume, found, nil
 }

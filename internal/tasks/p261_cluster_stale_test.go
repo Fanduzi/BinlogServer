@@ -18,9 +18,20 @@ import (
 // recordingHealthStore records the fence of each health write and can fail ListHealth.
 type recordingHealthStore struct {
 	*leaseHealthStore
-	mu      sync.Mutex
-	fences  map[string][]health.Fence
-	listErr error
+	mu         sync.Mutex
+	fences     map[string][]health.Fence
+	listErr    error
+	storeClock func() time.Time
+}
+
+func (s *recordingHealthStore) StoreNow(_ context.Context) (time.Time, error) {
+	s.mu.Lock()
+	fn := s.storeClock
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(), nil
+	}
+	return time.Now().UTC(), nil
 }
 
 func (s *recordingHealthStore) ApplyTransitions(ctx context.Context, taskID string, f health.Fence, ts []health.Transition, h health.TaskHealth) (healthstore.Applied, error) {
@@ -69,11 +80,14 @@ func newStaleCluster(t *testing.T) *staleCluster {
 	// holder's next sweep.
 	start := time.Now().UTC()
 	hs := newLeaseHealthStore(NewMemoryLease())
-	return &staleCluster{
+	rec := &recordingHealthStore{leaseHealthStore: hs}
+	c := &staleCluster{
 		t: t, start: start, clock: start, leases: hs.leases, hs: hs,
-		rec:   &recordingHealthStore{leaseHealthStore: hs},
+		rec:   rec,
 		store: newFakeStore(),
 	}
+	rec.storeClock = c.now
+	return c
 }
 
 func (c *staleCluster) now() time.Time { return c.clock }
@@ -545,5 +559,57 @@ func TestClusterHealthStaleGraceAfterHostPause(t *testing.T) {
 	got := staleOpen(t, c.hs)
 	if len(got) != 1 || got[0].Subject != "2" {
 		t.Fatalf("post-pause HEALTH_STALE = %+v, want only dead task 2", got)
+	}
+}
+
+func TestClusterHealthStaleGraceWithClockSkewBetweenAppAndStore(t *testing.T) {
+	c := newStaleCluster(t)
+	// Store clock is 5 minutes behind the worker's local application clock.
+	storeNow := c.start.Add(-5 * time.Minute)
+	c.rec.storeClock = func() time.Time { return storeNow }
+
+	// Both tasks have evaluated_at older than stale_after on the store clock when recovery occurs.
+	healthy := c.putOwned("1", "n2", 1, storeNow.Add(-3*time.Minute), true)
+	dead := c.putOwned("2", "n3", 1, storeNow.Add(-3*time.Minute), true)
+	_, e1 := c.node("n1", []Task{healthy, dead}, false)
+	ctx := context.Background()
+
+	// Fail the very first stale sweep (no prior successful sample).
+	c.rec.mu.Lock()
+	c.rec.listErr = errors.New("meta unreachable")
+	c.rec.mu.Unlock()
+	if err := e1.SweepNow(ctx); err == nil {
+		t.Fatal("expected first sweep to fail during outage")
+	}
+
+	// Recover 1 minute later; store clock is still 4 minutes behind app clock.
+	c.advance(time.Minute)
+	storeNow = storeNow.Add(time.Minute)
+	c.rec.mu.Lock()
+	c.rec.listErr = nil
+	c.rec.mu.Unlock()
+
+	if err := e1.SweepNow(ctx); err != nil {
+		t.Fatalf("first recovery sweep: %v", err)
+	}
+	if got := staleOpen(t, c.hs); len(got) != 0 {
+		t.Fatalf("first recovery sweep under app/store clock skew falsely opened HEALTH_STALE: %+v", got)
+	}
+
+	// Healthy task 1 refreshes on the store clock during grace; dead task 2 stays stale.
+	c.hs.mu.Lock()
+	row := c.hs.health["1"]
+	row.EvaluatedAt = storeNow
+	c.hs.health["1"] = row
+	c.hs.mu.Unlock()
+
+	c.advance(time.Minute)
+	storeNow = storeNow.Add(time.Minute)
+	if err := e1.SweepNow(ctx); err != nil {
+		t.Fatalf("post-grace sweep: %v", err)
+	}
+	got := staleOpen(t, c.hs)
+	if len(got) != 1 || got[0].Subject != "2" {
+		t.Fatalf("post-grace HEALTH_STALE = %+v, want only dead task 2", got)
 	}
 }

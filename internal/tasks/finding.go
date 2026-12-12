@@ -163,7 +163,8 @@ type findingBook struct {
 	reported   map[FindingKind]int64
 	sinkErrors int64
 	pending    []findingOp
-	inflight   int // flushes that have taken a batch and not finished writing it
+	flushing   int                // flushes currently running (for quiet)
+	inflight   map[findingKey]int // open finding keys taken by an active flush
 	wake       chan struct{}
 	store      FindingStore
 	events     EventStore
@@ -375,19 +376,21 @@ func findingEvented(op findingOp) bool {
 func (b *findingBook) quiet() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return len(b.pending) == 0 && b.inflight == 0
+	return len(b.pending) == 0 && b.flushing == 0
 }
 
 func (b *findingBook) flush(ctx context.Context) {
 	b.mu.Lock()
-	b.inflight++
+	b.flushing++
 	store, events := b.store, b.events
 	batch := b.pending
 	b.pending = nil
+	b.trackInflightLocked(batch)
 	b.mu.Unlock()
 	defer func() {
 		b.mu.Lock()
-		b.inflight--
+		b.untrackInflightLocked(batch)
+		b.flushing--
 		b.mu.Unlock()
 	}()
 	if store == nil {
@@ -569,6 +572,7 @@ func (s *Scheduler) ListFindings(ctx context.Context, taskID string, includeReso
 	b.mu.Lock()
 	store := b.store
 	b.mu.Unlock()
+	preUnsaved := b.snapshotUnsavedOpen(taskID)
 	var stored []Finding
 	var err error
 	storeOK := false
@@ -580,7 +584,7 @@ func (s *Scheduler) ListFindings(ctx context.Context, taskID string, includeReso
 			storeOK = true
 		}
 	}
-	local := b.localOpenForMerge(taskID, storeOK)
+	local := b.localOpenForMerge(taskID, storeOK, preUnsaved)
 	var merr error
 	local, merr = s.appendManagedFindings(ctx, taskID, local)
 	if merr != nil {
@@ -613,6 +617,7 @@ func (s *Scheduler) OpenFindings(ctx context.Context, limit int) ([]Finding, err
 	b.mu.Lock()
 	store := b.store
 	b.mu.Unlock()
+	preUnsaved := b.snapshotUnsavedOpen("")
 	var stored []Finding
 	var err error
 	storeOK := false
@@ -624,7 +629,7 @@ func (s *Scheduler) OpenFindings(ctx context.Context, limit int) ([]Finding, err
 			storeOK = true
 		}
 	}
-	local := b.localOpenForMerge("", storeOK)
+	local := b.localOpenForMerge("", storeOK, preUnsaved)
 	if e := s.healthEval.Load(); e != nil {
 		seen := map[string]bool{}
 		ids := make([]string, 0)
@@ -789,8 +794,9 @@ func (s *Scheduler) OpenFindingCounts(ctx context.Context) (map[string]int, erro
 		return s.standaloneOpenFindingCounts(ctx, store, openKeys, e)
 	}
 	if store == nil {
-		return b.localOpenCounts(false), nil
+		return b.localOpenCounts(false, nil), nil
 	}
+	preUnsaved := b.snapshotUnsavedOpen("")
 	var stored map[string]int
 	var err error
 	if counter, ok := store.(FindingCounter); ok {
@@ -807,7 +813,7 @@ func (s *Scheduler) OpenFindingCounts(ctx context.Context) (map[string]int, erro
 	if errors.Is(err, ErrFindingStoreAbsent) {
 		storeOK, stored, err = false, nil, nil
 	}
-	out := b.localOpenCounts(storeOK)
+	out := b.localOpenCounts(storeOK, preUnsaved)
 	for task, n := range stored {
 		if n > out[task] {
 			out[task] = n

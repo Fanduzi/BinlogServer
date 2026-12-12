@@ -125,13 +125,31 @@ func (s *FileCatalogStore) ListFailedUploadBinlogFiles(_ context.Context, taskID
 		return nil, err
 	}
 	failed := make([]BinlogFile, 0, len(persisted))
-	for _, row := range persisted {
+	for key, row := range persisted {
 		if strings.EqualFold(strings.TrimSpace(row.State), "SEALED") &&
 			strings.EqualFold(strings.TrimSpace(row.UploadState), "UPLOAD_FAILED") {
+			row.FilePath = resolveCatalogLocalPath(dir, key, row)
 			failed = append(failed, row)
 		}
 	}
 	return WindowBinlogFilesForReplay(failed, limit), nil
+}
+
+func resolveCatalogLocalPath(dir, key string, row BinlogFile) string {
+	base := ""
+	if p := strings.TrimSpace(row.FilePath); p != "" {
+		base = filepath.Base(p)
+	}
+	if base == "" || base == "." || base == string(filepath.Separator) {
+		base = strings.TrimSpace(key)
+	}
+	if base == "" || base == "." || base == string(filepath.Separator) {
+		base = strings.TrimSpace(row.FileName)
+	}
+	if base == "" {
+		return strings.TrimSpace(row.FilePath)
+	}
+	return filepath.Join(dir, base)
 }
 
 // DeleteBinlogFile removes the persisted row matching (fileName, epoch).
@@ -382,5 +400,21 @@ func (s *FileCatalogStore) saveLocked(dir string, rows map[string]BinlogFile) er
 	if err := os.Rename(tmpName, target); err != nil {
 		return cleanup(fmt.Errorf("replace standalone catalog %s: %w", target, err))
 	}
+	if err := syncCatalogDir(dir); err != nil {
+		return fmt.Errorf("sync standalone catalog dir %s: %w", dir, err)
+	}
 	return nil
+}
+
+func syncCatalogDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	syncErr := d.Sync()
+	closeErr := d.Close()
+	if syncErr != nil {
+		return syncErr
+	}
+	return closeErr
 }

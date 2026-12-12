@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"binlog_server/internal/binlog"
+	"binlog_server/internal/taskrecords"
 )
 
 type standaloneObjectMock struct {
@@ -308,5 +309,101 @@ func TestBackgroundUploadRetry_SkipsForeignDataDirFiles(t *testing.T) {
 	localRow, ok := store.get(task.ID, "mysql-bin.000006")
 	if !ok || localRow.UploadState != "UPLOADED" {
 		t.Fatalf("local row should be uploaded, got %+v", localRow)
+	}
+}
+
+func TestFileCatalogStore_MovedDataDirRebasesFailedUploadPaths(t *testing.T) {
+	oldRoot := t.TempDir()
+	newRoot := t.TempDir()
+	const (
+		taskID  = "1"
+		segName = "mysql-bin.000007"
+	)
+	oldTaskDir := filepath.Join(oldRoot, taskID)
+	if err := os.MkdirAll(oldTaskDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll old: %v", err)
+	}
+	oldSegPath := filepath.Join(oldTaskDir, segName)
+	if err := os.WriteFile(oldSegPath, []byte("moved-segment-bytes"), 0o644); err != nil {
+		t.Fatalf("WriteFile old segment: %v", err)
+	}
+	oldCatalog := NewFileCatalogStore(oldRoot)
+	if err := oldCatalog.UpsertBinlogFile(context.Background(), BinlogFile{
+		TaskID:      taskID,
+		FileName:    segName,
+		FilePath:    oldSegPath,
+		Epoch:       1,
+		State:       "SEALED",
+		SealedAt:    time.Now().UTC(),
+		UploadState: "UPLOAD_FAILED",
+		UploadError: "network timeout",
+		ObjectKey:   "prefix/cluster/uuid/" + segName,
+	}); err != nil {
+		t.Fatalf("UpsertBinlogFile: %v", err)
+	}
+
+	// Move the entire task directory to a new data_dir and restart.
+	newTaskDir := filepath.Join(newRoot, taskID)
+	if err := os.Rename(oldTaskDir, newTaskDir); err != nil {
+		t.Fatalf("Rename task dir: %v", err)
+	}
+
+	newCatalog := NewFileCatalogStore(newRoot)
+	uploader := &checksumRetryUploader{}
+	sched := NewScheduler(WithFileStore(newCatalog), WithFileUploader(uploader), WithDataDir(newRoot))
+	sched.mu.Lock()
+	sched.tasks[taskID] = Task{ID: taskID, Name: "moved-standalone", ClusterKey: "moved-standalone", State: StateRunning}
+	sched.mu.Unlock()
+
+	stats, err := sched.retryFailedUploads(taskID, 10, retryUploadOptions{skipMissingLocal: true})
+	if err != nil {
+		t.Fatalf("retryFailedUploads after move: %v", err)
+	}
+	if stats.Succeeded != 1 || stats.Skipped != 0 || stats.Failed != 0 {
+		t.Fatalf("expected moved failed upload to succeed, got stats=%+v", stats)
+	}
+	rows, err := newCatalog.ListBinlogFiles(context.Background(), taskID, 10)
+	if err != nil {
+		t.Fatalf("ListBinlogFiles: %v", err)
+	}
+	if len(rows) != 1 || rows[0].UploadState != "UPLOADED" {
+		t.Fatalf("expected moved row UPLOADED, got %+v", rows)
+	}
+}
+
+func TestStandaloneRestart_StoppedTaskExposesDiskResumePosition(t *testing.T) {
+	dir := recordDir(t)
+	key := recordKey(t, 7)
+	sched1 := NewScheduler(WithDataDir(dir), WithTaskRecords(taskrecords.Open(dir, key, nil), nil))
+	task, err := sched1.CreateTask("stopped-standalone", "stopped-standalone")
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	if err := sched1.ConfigureSource(task.ID, SourceConfig{Host: "127.0.0.1", Port: 3306, User: "repl"}); err != nil {
+		t.Fatalf("ConfigureSource: %v", err)
+	}
+	taskDir := filepath.Join(dir, task.ID)
+	if err := os.MkdirAll(taskDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	writeDiskSegment(t, filepath.Join(taskDir, "mysql-bin.000001.open.e1"), 369367)
+
+	// Restore into a fresh scheduler while the task stays STOPPED (no runner started).
+	cpStore := NewMemoryCheckpointStore()
+	sched2 := NewScheduler(WithDataDir(dir), WithTaskRecords(taskrecords.Open(dir, key, nil), nil), WithCheckpointReader(cpStore))
+	if err := sched2.Restore(context.Background()); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	// GetCheckpoint must still not invent a stored checkpoint row from disk.
+	if _, ok, err := sched2.GetCheckpoint(context.Background(), task.ID); err != nil || ok {
+		t.Fatalf("GetCheckpoint must stay miss on disk-only stopped task, ok=%v err=%v", ok, err)
+	}
+	// ResumePosition (used by GET /api/tasks/{id}/checkpoint) exposes the validated disk position.
+	got, ok, err := sched2.ResumePosition(context.Background(), task.ID)
+	if err != nil {
+		t.Fatalf("ResumePosition: %v", err)
+	}
+	if !ok || got.File != "mysql-bin.000001" || got.Pos != 369367 {
+		t.Fatalf("expected disk resume position mysql-bin.000001:369367 for stopped task, got ok=%v cp=%+v", ok, got)
 	}
 }

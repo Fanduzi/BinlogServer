@@ -200,6 +200,10 @@ func (s *Scheduler) retryFailedUploads(taskID string, limit int, opts retryUploa
 			stats.Skipped++
 			continue
 		}
+		if remoteOverwriteRefused(file) {
+			stats.Skipped++
+			continue
+		}
 		// A row an earlier build pointed at the wrong failback file keeps
 		// its state until the repair rewrites it: uploading it now would put
 		// the later stint's bytes under the old key.

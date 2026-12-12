@@ -436,6 +436,14 @@ const (
 	// ChecksumVerifyPrefix prefixes upload_error when the object was stored but the
 	// comparison did not finish. The existing upload retry checks that object again.
 	ChecksumVerifyPrefix = "checksum verify failed: "
+	// EnrolledUploadPending marks a sealed file enrolled during startup recovery
+	// without prior catalog upload state so retry checks an existing remote object
+	// before putting and refuses to overwrite differing remote bytes.
+	EnrolledUploadPending = "upload pending: verify remote before upload"
+	// RemoteOverwriteRefusedPrefix prefixes upload_error when local bytes disagree
+	// with the seal ledger or an existing remote object; automatic retry must not
+	// overwrite the remote copy.
+	RemoteOverwriteRefusedPrefix = "remote overwrite refused: "
 )
 
 // ErrRetentionMarkerUnsupported means binlog_files has no retention_removed_at

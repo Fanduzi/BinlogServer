@@ -12,6 +12,12 @@ Maintenance rules:
 
 ## [Unreleased]
 
+### Fixed
+- 修复无 `meta_dsn` 单机+S3 从 `v0.7.1` 升级时的历史封存段补登：保留已有 `.seal-sha256` 摘要，补传前先核对远端对象（一致直接转 `UPLOADED` 免重传，本地损坏或与远端不一致时拒绝自动覆写远端好副本）。
+- 修复任务退出释放租约失败进 `pendingRelease` 后立即 `StartTask` 可能被后续认领轮次误撤活租约的竞态，以及前台启动残留 dump 清理未先验证新 epoch/租约的竞态。
+- 修复单机目录 `.catalog.json` 迁移 `data_dir` 后历史 `UPLOAD_FAILED` 路径失效、rename 后补齐目录 `fsync`，以及 `STOPPED`/源不可达单机重启后 `GET /api/tasks/{id}/checkpoint` 返回已校验磁盘续传位点；单机 `worker_registrations` 会话标识混入主机名与绝对目录路径以拒绝拷贝目录并发启动。
+- 修复拆分保留把保留期内意外消失的本地段错记为 `RETENTION_REMOVED`、Finding 落库瞬间 `OpenFindings` 漏报与无关旧条目误复活、`HEALTH_STALE` 恢复宽限期跨时钟比较，以及 `internal/assurance/mutants` 5 处锚点漂移并接入 `lintguard` preflight。
+
 ## [v0.7.2] - 2026-12-12
 
 发布说明：`docs/releases/release-notes-v0.7.2.md` / `docs/releases/v0.7.2.zh-CN.md`。无新迁移（Schema 下限保持 11），无配置变更。

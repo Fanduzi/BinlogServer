@@ -173,7 +173,7 @@ func (e *Evaluator) shouldSkipStaleSweep(now time.Time, staleAfter time.Duration
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if !e.staleGrace.errSince.IsZero() {
-		outage := now.After(e.staleGrace.errSince)
+		outage := e.cfg.Now().After(e.staleGrace.errSince)
 		e.staleGrace.errSince = time.Time{}
 		if outage {
 			e.staleGrace.graceUntil = now.Add(sweep)

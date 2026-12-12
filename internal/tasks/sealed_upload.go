@@ -2,7 +2,10 @@ package tasks
 
 import (
 	"context"
+	"errors"
 	"log"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -67,6 +70,20 @@ type sealedObjectChecker interface {
 	SealedObjectMatches(ctx context.Context, localPath, objectKey string) (bool, error)
 }
 
+// enrolledObjectHeader checks whether a remote object already exists before
+// uploading an enrolled historical segment.
+type enrolledObjectHeader interface {
+	HeadObject(ctx context.Context, objectKey string) (int64, error)
+}
+
+func enrolledUploadPending(file BinlogFile) bool {
+	return strings.EqualFold(strings.TrimSpace(file.UploadError), EnrolledUploadPending)
+}
+
+func remoteOverwriteRefused(file BinlogFile) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(file.UploadError)), RemoteOverwriteRefusedPrefix)
+}
+
 // ApplySealedUpload uploads one sealed file and records UPLOADED or UPLOAD_FAILED.
 // Upload errors are stored on the file row and not returned (best-effort).
 // A checksum mismatch is UPLOAD_FAILED with ChecksumMismatch and ChecksumMismatchError.
@@ -80,8 +97,18 @@ func ApplySealedUpload(ctx context.Context, uploader FileUploader, writer Binlog
 	if uploader == nil {
 		return file, nil
 	}
+	if remoteOverwriteRefused(file) {
+		return file, nil
+	}
 	done := beginSealedUpload(file)
 	defer done()
+	if enrolledUploadPending(file) {
+		resolved, handled, err := reconcileEnrolledUpload(ctx, uploader, writer, file)
+		if handled {
+			return resolved, err
+		}
+		file = resolved
+	}
 	err := uploader.UploadFile(ctx, file.TaskID, file.FilePath, file.ObjectKey)
 	if err != nil {
 		file.UploadState = "UPLOAD_FAILED"
@@ -168,12 +195,17 @@ func fillSealDigest(file BinlogFile) BinlogFile {
 	if strings.TrimSpace(file.SHA256) != "" || strings.TrimSpace(file.FilePath) == "" {
 		return file
 	}
+	existing, hasLedger := binlog.SealSumAt(filepath.Dir(file.FilePath), filepath.Base(file.FilePath))
 	facts, err := binlog.ReadSealFacts(file.FilePath)
-	if err != nil || facts.SHA256 == "" {
-		return file
+	if hasLedger && existing.SHA256 != "" {
+		file.SHA256 = existing.SHA256
+	} else {
+		if err != nil || facts.SHA256 == "" {
+			return file
+		}
+		file.SHA256 = facts.SHA256
 	}
-	file.SHA256 = facts.SHA256
-	if facts.HasSpan {
+	if err == nil && facts.HasSpan {
 		if file.FirstEventAt == nil {
 			first := facts.First
 			file.FirstEventAt = &first
@@ -183,12 +215,94 @@ func fillSealDigest(file BinlogFile) BinlogFile {
 			file.LastEventAt = &last
 		}
 	}
-	// The ledger is what a standalone process compares against when there is no catalog column.
-	// A failed append leaves that segment unavailable to the rehasher, as a seal without a ledger line already does.
-	if err := binlog.RecordSealFacts(file.FilePath, facts); err != nil {
-		log.Printf("seal checksum ledger task=%s file=%s: %v", file.TaskID, file.FilePath, err)
+	if !hasLedger || existing.SHA256 == "" {
+		// The ledger is what a standalone process compares against when there is no catalog column.
+		// A failed append leaves that segment unavailable to the rehasher, as a seal without a ledger line already does.
+		if err := binlog.RecordSealFacts(file.FilePath, facts); err != nil {
+			log.Printf("seal checksum ledger task=%s file=%s: %v", file.TaskID, file.FilePath, err)
+		}
 	}
 	return file
+}
+
+// reconcileEnrolledUpload inspects an enrolled historical segment before PUT.
+// If the local file disagrees with its seal ledger or an already-present remote
+// object, overwrite is refused; if the remote object already matches, the row
+// transitions directly to UPLOADED without uploading again.
+func reconcileEnrolledUpload(ctx context.Context, uploader FileUploader, writer BinlogFileWriter, file BinlogFile) (BinlogFile, bool, error) {
+	if existing, mismatch := localSealLedgerMismatch(file.FilePath); mismatch {
+		file.SHA256 = existing.SHA256
+		file.UploadState = "UPLOAD_FAILED"
+		file.Checksum = ChecksumMismatch
+		file.UploadError = RemoteOverwriteRefusedPrefix + "local file differs from seal ledger"
+		updated, err := persistBinlogFile(ctx, writer, file)
+		return updated, true, err
+	}
+	header, ok := uploader.(enrolledObjectHeader)
+	if !ok {
+		return file, false, nil
+	}
+	_, headErr := header.HeadObject(ctx, file.ObjectKey)
+	if errors.Is(headErr, os.ErrNotExist) {
+		return file, false, nil
+	}
+	if headErr != nil {
+		file.UploadState = "UPLOAD_FAILED"
+		file.UploadError = EnrolledUploadPending
+		file.Checksum = ""
+		updated, err := persistBinlogFile(ctx, writer, file)
+		return updated, true, err
+	}
+	checker, ok := uploader.(sealedObjectChecker)
+	if !ok {
+		file.UploadState = "UPLOAD_FAILED"
+		file.Checksum = ""
+		file.UploadError = RemoteOverwriteRefusedPrefix + "existing remote object cannot be verified"
+		updated, err := persistBinlogFile(ctx, writer, file)
+		return updated, true, err
+	}
+	match, checkErr := checker.SealedObjectMatches(ctx, file.FilePath, file.ObjectKey)
+	if checkErr != nil {
+		file.UploadState = "UPLOAD_FAILED"
+		file.UploadError = EnrolledUploadPending
+		file.Checksum = ""
+		updated, err := persistBinlogFile(ctx, writer, file)
+		return updated, true, err
+	}
+	if match {
+		file.UploadState = "UPLOADED"
+		file.UploadError = ""
+		file.Checksum = ChecksumMatch
+		if file.UploadedAt.IsZero() {
+			file.UploadedAt = time.Now()
+		}
+		updated, err := persistBinlogFile(ctx, writer, file)
+		return updated, true, err
+	}
+	file.UploadState = "UPLOAD_FAILED"
+	file.Checksum = ChecksumMismatch
+	file.UploadError = RemoteOverwriteRefusedPrefix + "existing remote object differs from local file"
+	updated, err := persistBinlogFile(ctx, writer, file)
+	return updated, true, err
+}
+
+func localSealLedgerMismatch(filePath string) (binlog.SealSum, bool) {
+	path := strings.TrimSpace(filePath)
+	if path == "" {
+		return binlog.SealSum{}, false
+	}
+	existing, ok := binlog.SealSumAt(filepath.Dir(path), filepath.Base(path))
+	if !ok || strings.TrimSpace(existing.SHA256) == "" {
+		return binlog.SealSum{}, false
+	}
+	facts, err := binlog.ReadSealFacts(path)
+	if err != nil {
+		return existing, false
+	}
+	if facts.Size != existing.Size || !strings.EqualFold(facts.SHA256, existing.SHA256) {
+		return existing, true
+	}
+	return existing, false
 }
 
 func checksumVerifyPending(file BinlogFile) bool {

@@ -87,7 +87,11 @@ type MySQLRunner struct {
 	// written while migration 000010 was absent. The next pass writes only
 	// the marker (#437).
 	retentionMarkerPending map[string]struct{}
-	retentionCleanAt       map[string]time.Time
+	// retentionDeletedPending tracks split-retention local files that this
+	// runner removed by mtime whose RETENTION_REMOVED audit/marker still needs
+	// catch-up, even when sealed_at is newer than local_retention_days.
+	retentionDeletedPending map[string]struct{}
+	retentionCleanAt        map[string]time.Time
 	retentionRecordFails   atomic.Uint64
 
 	dumpMu       sync.Mutex
@@ -1179,54 +1183,10 @@ func (r *MySQLRunner) enrollSealedUploads(ctx context.Context, task tasks.Task, 
 		if !exists && task.Epoch <= 0 {
 			continue
 		}
-		info, err := entry.Info()
+		next, err := r.buildEnrolledSealedRow(task, sourceServerUUID, path, entry, named, row, exists)
 		if err != nil {
 			return err
 		}
-		startPos := uint32(0)
-		endPos := uint32(0)
-		spanStart, spanEnd, spanOK := binlog.SegmentPositions(path)
-		if spanOK {
-			startPos = spanStart
-			endPos = spanEnd
-		}
-		next := tasks.BinlogFile{
-			TaskID:      task.ID,
-			FileName:    named.Source,
-			FilePath:    path,
-			Epoch:       catalogEpoch(path, task.Epoch),
-			State:       "SEALED",
-			SizeBytes:   info.Size(),
-			StartPos:    tasks.FilePos(startPos),
-			EndPos:      tasks.FilePos(endPos),
-			CreatedAt:   info.ModTime(),
-			SealedAt:    info.ModTime(),
-			ObjectKey:   buildObjectKey(r.uploadPrefix, task.ClusterKey, sourceServerUUID, entry.Name()),
-			UploadState: "UPLOAD_FAILED",
-			UploadError: sealedUploadPending,
-		}
-		if exists {
-			next.Epoch = row.Epoch
-			if strings.TrimSpace(row.ObjectKey) != "" {
-				next.ObjectKey = row.ObjectKey
-			}
-			if !spanOK && row.StartPos != 0 {
-				next.StartPos = row.StartPos
-			}
-			if !spanOK && row.EndPos != 0 {
-				next.EndPos = row.EndPos
-			}
-			if !row.CreatedAt.IsZero() {
-				next.CreatedAt = row.CreatedAt
-			}
-			if !row.SealedAt.IsZero() {
-				next.SealedAt = row.SealedAt
-			}
-		}
-		if next.SealedAt.IsZero() {
-			next.SealedAt = time.Now()
-		}
-		next = withSealFacts(next)
 		if err := r.fileMetaStore.UpsertBinlogFile(ctx, next); err != nil {
 			err = tasks.NewMetadataStoreError("upsert binlog file", err)
 			return err
@@ -2437,6 +2397,8 @@ type retentionObjects struct {
 	announce          func(name, uploadState string)
 	beforeLocalDelete func() error
 	recordLocal       func(name string, row tasks.BinlogFile) error
+	noteDeleted       func(name string, row tasks.BinlogFile)
+	wasDeleted        func(name string, row tasks.BinlogFile) bool
 }
 
 // collect keeps catalog rows whose segment name is in keep, and reports every
@@ -2515,6 +2477,12 @@ func (r *MySQLRunner) cleanupTaskBinlogs(ctx context.Context, task tasks.Task, d
 		objects.beforeLocalDelete = func() error { return r.fenceWrite(task, "retention local delete") }
 		objects.recordLocal = func(name string, row tasks.BinlogFile) error {
 			return r.recordLocalRetention(ctx, task, name, row)
+		}
+		objects.noteDeleted = func(name string, row tasks.BinlogFile) {
+			r.noteRetentionDeletedPending(retentionRecordKey(task.ID, name, row.Epoch))
+		}
+		objects.wasDeleted = func(name string, row tasks.BinlogFile) bool {
+			return r.isRetentionDeletedPending(retentionRecordKey(task.ID, name, row.Epoch))
 		}
 		return objects, nil
 	})
@@ -2790,13 +2758,16 @@ func purgeSplitRetention(ctx context.Context, dir string, localDays, bucketDays 
 		if localOnly && objects != nil && objects.recordLocal != nil {
 			row, ok := objects.byName[item.name]
 			if ok {
+				if objects.noteDeleted != nil {
+					objects.noteDeleted(item.name, row)
+				}
 				if err := objects.recordLocal(item.name, row); err != nil && retentionFenced(err) {
 					return nil, err
 				}
 			}
 		}
 	}
-	return removed, recordGoneLocalRetention(ctx, dir, expireBucket, objects, removed)
+	return removed, recordGoneLocalRetention(ctx, dir, expireLocal, expireBucket, objects, removed)
 }
 
 // release deletes the bucket object for one expired sealed file before the
@@ -3028,12 +2999,13 @@ func (r *MySQLRunner) recordLocalRetention(ctx context.Context, task tasks.Task,
 	if err := r.fenceWrite(task, "retention record"); err != nil {
 		return err
 	}
-	key := task.ID + "\x00" + name + "\x00" + strconv.FormatInt(row.Epoch, 10)
+	key := retentionRecordKey(task.ID, name, row.Epoch)
 	r.retentionMu.Lock()
 	_, noted := r.retentionRemovedNoted[key]
 	_, pending := r.retentionMarkerPending[key]
 	r.retentionMu.Unlock()
 	if noted && !pending {
+		r.clearRetentionDeletedPending(key)
 		return nil
 	}
 	if pending {
@@ -3050,6 +3022,7 @@ func (r *MySQLRunner) recordLocalRetention(ctx context.Context, task tasks.Task,
 		}
 	} else if marked {
 		r.noteRetentionRemoved(key)
+		r.clearRetentionDeletedPending(key)
 		return nil
 	}
 	uploadState := strings.TrimSpace(row.UploadState)
@@ -3078,6 +3051,7 @@ func (r *MySQLRunner) recordLocalRetention(ctx context.Context, task tasks.Task,
 	}
 	r.noteRetentionRemoved(key)
 	r.clearRetentionMarkerPending(key)
+	r.clearRetentionDeletedPending(key)
 	r.signalOK(task.ID, tasks.FindingRetentionRecordFailed, name)
 	return nil
 }
@@ -3097,6 +3071,7 @@ func (r *MySQLRunner) catchUpRetentionMarker(ctx context.Context, taskID, name, 
 		return err
 	} else if marked {
 		r.clearRetentionMarkerPending(key)
+		r.clearRetentionDeletedPending(key)
 		return nil
 	}
 	if err := r.markRetentionRemoved(ctx, taskID, row); err != nil {
@@ -3110,6 +3085,7 @@ func (r *MySQLRunner) catchUpRetentionMarker(ctx context.Context, taskID, name, 
 		return err
 	}
 	r.clearRetentionMarkerPending(key)
+	r.clearRetentionDeletedPending(key)
 	r.signalOK(taskID, tasks.FindingRetentionRecordFailed, name)
 	return nil
 }
@@ -3208,49 +3184,6 @@ func (r *MySQLRunner) failRetentionRecord(taskID, name, detail string) {
 
 func retentionFenced(err error) bool {
 	return errors.Is(err, tasks.ErrWriteFenced) || errors.Is(err, ErrLeaseEpochMismatch)
-}
-
-func recordGoneLocalRetention(ctx context.Context, dir string, expireBucket time.Time, objects *retentionObjects, attempted map[string]struct{}) error {
-	if objects == nil || objects.recordLocal == nil || objects.walk == nil {
-		return nil
-	}
-	dir = filepath.Clean(dir)
-	return objects.walk(func(page []tasks.BinlogFile) error {
-		for _, row := range page {
-			if row.RetentionRemovedAt != nil || !verifiedUploaded(row) {
-				continue
-			}
-			path := strings.TrimSpace(row.FilePath)
-			if path == "" || filepath.Clean(filepath.Dir(path)) != dir {
-				continue
-			}
-			name := catalogSegmentName(row)
-			if _, seen := attempted[name]; seen {
-				continue
-			}
-			_, err := os.Stat(path)
-			if err == nil {
-				continue
-			}
-			if !os.IsNotExist(err) {
-				return err
-			}
-			age := row.SealedAt
-			if age.IsZero() {
-				age = row.UploadedAt
-			}
-			if age.IsZero() || age.Before(expireBucket) {
-				continue
-			}
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if err := objects.recordLocal(name, row); err != nil && retentionFenced(err) {
-				return err
-			}
-		}
-		return nil
-	})
 }
 
 func (r *MySQLRunner) announceRetentionSkip(ctx context.Context, taskID, name, uploadState string) {
@@ -3506,20 +3439,29 @@ func sourceEventTime(event *replication.BinlogEvent) time.Time {
 // checksum ledger, the rehasher's source without a catalog sha (P2-3). A file that cannot be read leaves them unknown; the seal
 // itself does not depend on them.
 func withSealFacts(row tasks.BinlogFile) tasks.BinlogFile {
+	existing, hasLedger := binlog.SealSumAt(filepath.Dir(row.FilePath), filepath.Base(row.FilePath))
 	facts, err := binlog.ReadSealFacts(row.FilePath)
-	if err != nil {
-		log.Printf("seal facts unavailable task=%s file=%s: %v", row.TaskID, row.FilePath, err)
-		return row
-	}
-	row.SHA256 = facts.SHA256
-	if facts.HasSpan {
-		first, last := facts.First, facts.Last
-		row.FirstEventAt, row.LastEventAt = &first, &last
-	}
-	if err := binlog.RecordSealFacts(row.FilePath, facts); err != nil {
-		// The rehasher counts the segment unavailable, as it did before the
-		// ledger existed; the seal does not depend on it.
-		log.Printf("seal checksum ledger task=%s file=%s: %v", row.TaskID, row.FilePath, err)
+	if hasLedger && existing.SHA256 != "" {
+		row.SHA256 = existing.SHA256
+		if err == nil && facts.HasSpan {
+			first, last := facts.First, facts.Last
+			row.FirstEventAt, row.LastEventAt = &first, &last
+		}
+	} else {
+		if err != nil {
+			log.Printf("seal facts unavailable task=%s file=%s: %v", row.TaskID, row.FilePath, err)
+			return row
+		}
+		row.SHA256 = facts.SHA256
+		if facts.HasSpan {
+			first, last := facts.First, facts.Last
+			row.FirstEventAt, row.LastEventAt = &first, &last
+		}
+		if err := binlog.RecordSealFacts(row.FilePath, facts); err != nil {
+			// The rehasher counts the segment unavailable, as it did before the
+			// ledger existed; the seal does not depend on it.
+			log.Printf("seal checksum ledger task=%s file=%s: %v", row.TaskID, row.FilePath, err)
+		}
 	}
 	if err := binlog.RecordSealedGTIDs(row.FilePath); err != nil {
 		log.Printf("sealed resume index task=%s file=%s: %v", row.TaskID, row.FilePath, err)

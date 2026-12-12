@@ -31,7 +31,7 @@ const (
 	worker    = "internal/tasks/verifier.go"
 	health    = "internal/tasks/finding.go"
 	probe     = "internal/app/app.go"
-	store     = "internal/meta/mysql_store.go"
+	store     = "internal/meta/binlog_file_store.go"
 	evalFacts = "internal/tasks/evaluator.go"
 	reconFile = "internal/health/reconcile.go"
 	fenceFile = "internal/health/fence.go"
@@ -108,7 +108,8 @@ var mutants = []mutant{
 	{id: "M19", desc: "retry list does not load sha256/times", file: store,
 		old: "\t\tquery = listFailedSealedBinlogFilesWithSealFactsSQL\n\t\twithFacts = true\n", new: ""},
 	{id: "M20", desc: "no 1054 fallback", file: store,
-		old: "\tif withFacts && isMySQLUnknownColumnError(err) {", new: "\tif false && isMySQLUnknownColumnError(err) {"},
+		old: "\tif withFacts && isMySQLUnknownColumnError(err) {\n\t\ts.noteSealColumns(false, 0)\n\t\twithFacts = false\n\t\trows, err = s.db.QueryContext(ctx, listFailedSealedBinlogFilesSQL, taskID, limit)\n\t}",
+		new: "\tif false && isMySQLUnknownColumnError(err) {\n\t\ts.noteSealColumns(false, 0)\n\t\twithFacts = false\n\t\trows, err = s.db.QueryContext(ctx, listFailedSealedBinlogFilesSQL, taskID, limit)\n\t}"},
 	{id: "M21", desc: "VerifiedAt advances for segments a finding names", file: verify,
 		old: "\t\tif !named[name] && contentVerified(cov) {", new: "\t\tif contentVerified(cov) {"},
 	{id: "M22", desc: "chain checked after a local read error", file: verify,
@@ -355,7 +356,7 @@ var mutants = []mutant{
 	{id: "S24", desc: "object-side finding not marked as the object", file: verify,
 		old: "DetailObjectPrefix+detail", new: "detail"},
 	{id: "S25", desc: "a parse failure stops the read (digest of a prefix)", file: verify,
-		old: "\t\t_, err = io.Copy(w, br)\n", new: "\t\tif rd.parseErr == nil {\n\t\t\t_, err = io.Copy(w, br)\n\t\t}\n"},
+		old: "\t\t_, err = io.Copy(w, stream)\n", new: "\t\tif rd.parseErr == nil {\n\t\t\t_, err = io.Copy(w, stream)\n\t\t}\n"},
 	{id: "S26", desc: "object parsed for any open kind", file: verify,
 		old: "\t\tif k == kind {\n", new: "\t\tif len(k) >= 0 {\n"},
 	{id: "S30", desc: "row removed closes chain kinds", file: verify,
@@ -707,7 +708,7 @@ var mutants = []mutant{
 		old: "\t\t\t\tfence.ChainVerified = true\n",
 		new: "\t\t\t\tfence.ChainVerified = false\n"},
 	{id: "SM07", desc: "ChainVerified is set when the directory was not read", file: evalFacts,
-		old: "\t\tif chain := e.chainFactsInto(task, now, facts); chain != nil {\n\t\t\tfacts.Chain = chain\n\t\t\tfacts.Complete[health.ScopeChainLocal] = true\n\t\t\tif fence.Mode == health.FenceCluster && !fence.Proxy && !fence.Delegated {\n\t\t\t\tfence.ChainVerified = true\n\t\t\t\tif e.s != nil && !e.s.confirmChainVerified(task.ID, fence.Node) {\n\t\t\t\t\tfence.ChainVerified = false\n\t\t\t\t}\n\t\t\t}\n\t\t}\n",
+		old: "\t\tif chain := e.chainFactsInto(task, now, facts); chain != nil {\n\t\t\tfacts.Chain = chain\n\t\t\tfacts.Complete[health.ScopeChainLocal] = true\n\t\t\tif fence.Mode == health.FenceCluster && !fence.Proxy && !fence.Delegated {\n\t\t\t\tfence.ChainVerified = true\n\t\t\t\tif e.s != nil {\n\t\t\t\t\tif _, ok, _ := e.s.confirmChainVerified(ctx, task, fence.Node, e.healthNow(ctx), e.cfg.Sweep, e.cfg.NodeGoneAfter); !ok {\n\t\t\t\t\t\tfence.ChainVerified = false\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n",
 		new: "\t\tif fence.Mode == health.FenceCluster && !fence.Proxy && !fence.Delegated {\n\t\t\tfence.ChainVerified = true\n\t\t}\n\t\tif chain := e.chainFactsInto(task, now, facts); chain != nil {\n\t\t\tfacts.Chain = chain\n\t\t\tfacts.Complete[health.ScopeChainLocal] = true\n\t\t}\n"},
 	// PR #507 QA: a runner start must not drop the row of a missing segment
 	// inside local retention (P2); Q02 and Q08 were surviving test gaps.
@@ -766,12 +767,23 @@ func main() {
 	if _, err := os.Stat(filepath.Join(root, verify)); err != nil {
 		fatal(fmt.Errorf("run from the module root: %w", err))
 	}
+	preflightOnly := false
 	only := map[string]bool{}
 	for _, a := range os.Args[1:] {
+		if a == "-preflight" || a == "--preflight" {
+			preflightOnly = true
+			continue
+		}
 		only[a] = true
 	}
-	src := map[string]string{}
+	var todo []mutant
 	for _, m := range mutants {
+		if len(only) == 0 || only[m.id] {
+			todo = append(todo, m)
+		}
+	}
+	src := map[string]string{}
+	for _, m := range todo {
 		if _, ok := src[m.file]; !ok {
 			b, err := os.ReadFile(filepath.Join(root, m.file))
 			if err != nil {
@@ -783,11 +795,9 @@ func main() {
 			fatal(fmt.Errorf("%s: %s matched %d times", m.id, m.file, n))
 		}
 	}
-	var todo []mutant
-	for _, m := range mutants {
-		if len(only) == 0 || only[m.id] {
-			todo = append(todo, m)
-		}
+	if preflightOnly {
+		fmt.Printf("preflight ok: %d mutants matched\n", len(todo))
+		return
 	}
 	type result struct{ id, desc, status, test string }
 	out := make([]result, len(todo))

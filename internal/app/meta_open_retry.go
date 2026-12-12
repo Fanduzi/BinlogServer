@@ -2,10 +2,13 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -136,7 +139,7 @@ func acquireWorkerRegistrationForRun(
 		err       error
 	)
 	if !isClusterMode(cfg) && strings.TrimSpace(cfg.DataDir) != "" {
-		sessionID, err = tasks.LoadOrCreateNodeID(cfg.DataDir)
+		sessionID, err = standaloneWorkerSessionID(cfg.DataDir)
 	} else {
 		sessionID, err = generateWorkerSessionID()
 	}
@@ -178,4 +181,24 @@ func acquireWorkerRegistrationForRun(
 		}
 	}
 	return cleanup, nil
+}
+
+// standaloneWorkerSessionID derives a stable registration session ID for a
+// standalone instance on a given host and data_dir: an immediate crash-restart
+// on the same host+directory reuses the same session ID, while copying data_dir
+// (including .node_id) to another path or host produces a distinct session ID.
+func standaloneWorkerSessionID(dataDir string) (string, error) {
+	nodeID, err := tasks.LoadOrCreateNodeID(dataDir)
+	if err != nil {
+		return "", err
+	}
+	cleanDir := strings.TrimSpace(dataDir)
+	if absDir, absErr := filepath.Abs(cleanDir); absErr == nil {
+		cleanDir = absDir
+	} else {
+		cleanDir = filepath.Clean(cleanDir)
+	}
+	host, _ := os.Hostname()
+	sum := sha256.Sum256([]byte(nodeID + "\x00" + strings.TrimSpace(host) + "\x00" + cleanDir))
+	return "standalone-" + hex.EncodeToString(sum[:16]), nil
 }

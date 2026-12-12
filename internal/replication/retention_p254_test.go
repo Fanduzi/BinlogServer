@@ -344,3 +344,40 @@ func TestSplitRetentionCatchUpMatchesMtimeDeletedRowWithRecentSealedAt(t *testin
 		t.Fatalf("expected RETENTION_RECORD_FAILED cleared on catch-up")
 	}
 }
+
+func TestSplitRetentionDoesNotMarkUnexpectedlyDeletedRecentLocalFile(t *testing.T) {
+	dir := t.TempDir()
+	taskID := "task-1"
+	taskDir := filepath.Join(dir, taskID)
+	if err := os.MkdirAll(taskDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	recent := time.Now().Add(-10 * time.Minute)
+	missingPath := filepath.Join(taskDir, "mysql-bin.000001")
+	// Local file was accidentally removed outside retention while still well inside 7d local retention.
+	catalog := &purgeCatalog{
+		rows: map[string]tasks.BinlogFile{
+			"mysql-bin.000001": {
+				TaskID: taskID, FileName: "mysql-bin.000001", FilePath: missingPath,
+				State: "SEALED", UploadState: "UPLOADED", ObjectKey: "obj-1",
+				Checksum: tasks.ChecksumMatch, SealedAt: recent, UploadedAt: recent, Epoch: 1,
+			},
+		},
+	}
+	runner := NewMySQLRunner(dir, WithFileMetaStore(catalog), WithObjectDeleter(&purgeDeleter{}))
+	task := tasks.Task{
+		ID: taskID, Epoch: 1, Storage: tasks.Storage{RetentionDays: 30, LocalRetentionDays: 7, BucketRetentionDays: 30},
+	}
+	file, _, _, err := runner.openBinlogWriter(context.Background(), task, "mysql-bin.000009", 4, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = file.Close()
+
+	if n := countRetentionRemoved(catalog.events, "mysql-bin.000001"); n != 0 {
+		t.Fatalf("unexpected disappearance inside local retention must not emit RETENTION_REMOVED, got %d events: %+v", n, catalog.events)
+	}
+	if catalog.rows["mysql-bin.000001"].RetentionRemovedAt != nil {
+		t.Fatalf("unexpected disappearance inside local retention must not set retention_removed_at")
+	}
+}

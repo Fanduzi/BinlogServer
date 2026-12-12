@@ -50,6 +50,9 @@ func (s *Scheduler) retryPendingReleases() {
 	s.pendingRelease = nil
 	s.pendingMu.Unlock()
 	for id, rel := range pending {
+		if s.isActiveRunLease(id, rel.owner, rel.epoch) {
+			continue
+		}
 		s.releaseTaskLease(id, rel.owner, rel.epoch)
 	}
 }
@@ -63,6 +66,9 @@ type taskStart struct {
 }
 
 func (s *Scheduler) StartTask(id string) error {
+	if err := s.flushPendingRelease(id); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	before := int64(0)
 	if current, ok := s.tasks[id]; ok {
@@ -93,6 +99,9 @@ func (s *Scheduler) StartTask(id string) error {
 // startTask 启动任务。resetBudget 仅操作员 Start 为真，计数器归零。
 // 认领续跑读 backup_tasks 上的计数，不归零。
 func (s *Scheduler) startTask(id string, opts taskStart) error {
+	if err := s.flushPendingRelease(id); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	// Shutdown: no new run once the process run context ended, before any
 	// state is written.
@@ -236,30 +245,10 @@ func (s *Scheduler) startTask(id string, opts taskStart) error {
 	// The progress book follows the held epoch, not one run: a start that
 	// never opens its dump (a leftover KILL that fails) still ages (§24.15).
 	s.beginRunProgressLocked(id, task.Epoch, opts.resetBudget)
-	pending := s.leftoverDumpLocked(id, task)
-	killer := s.dumpKiller
-	if pending.ConnectionID == 0 && s.persistsPendingDumpLocked() {
-		store := s.store
+	pending, killer, err := s.resolveForegroundLeftoverLocked(id, &task)
+	if err != nil {
 		s.mu.Unlock()
-		readCtx, cancelRead := s.withReadTimeout(context.Background())
-		fresh, readErr := store.GetTask(readCtx, id)
-		cancelRead()
-		s.mu.Lock()
-		if current, ok := s.tasks[id]; ok {
-			current.OwnerWorkerID = task.OwnerWorkerID
-			current.Epoch = task.Epoch
-			current.RunID = task.RunID
-			current.DesiredRun = task.DesiredRun
-			current.SpecRevision = task.SpecRevision
-			current.Source = task.Source
-			task = current
-		}
-		if readErr == nil && fresh.PendingDumpCleanup != nil && fresh.PendingDumpCleanup.ConnectionID != 0 {
-			pending = *fresh.PendingDumpCleanup
-			s.rememberPendingDumpLocked(id, pending)
-		} else if again := s.leftoverDumpLocked(id, task); again.ConnectionID != 0 {
-			pending = again
-		}
+		return err
 	}
 	if pending.ConnectionID != 0 {
 		s.mu.Unlock()

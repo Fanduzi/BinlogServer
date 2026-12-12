@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -159,6 +161,34 @@ func TestApp_StandaloneRejectsSharedMetaDSNAndAllowsSameNodeCrashRestart(t *test
 		cancelA()
 		waitRunExit(t, errChA)
 		t.Fatalf("expected second standalone on shared meta_dsn to be rejected, got %v", errB)
+	}
+
+	// Even if someone copies A's data_dir (including .node_id) to a second
+	// directory and starts another standalone against the same meta_dsn, it must
+	// derive a different session ID and be rejected.
+	dirCopy := t.TempDir()
+	rawNodeID, err := os.ReadFile(filepath.Join(dirA, ".node_id"))
+	if err != nil {
+		cancelA()
+		waitRunExit(t, errChA)
+		t.Fatalf("read A .node_id: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dirCopy, ".node_id"), rawNodeID, 0o600); err != nil {
+		cancelA()
+		waitRunExit(t, errChA)
+		t.Fatalf("write copied .node_id: %v", err)
+	}
+	appCopy := New(config.Config{
+		DataDir:    dirCopy,
+		MetaDSN:    "fake-meta",
+		Mode:       "standalone",
+		ListenAddr: "127.0.0.1:0",
+	})
+	errCopy := appCopy.Run(context.Background())
+	if errCopy == nil || !strings.Contains(errCopy.Error(), "worker_id is already in use: standalone") {
+		cancelA()
+		waitRunExit(t, errChA)
+		t.Fatalf("expected copied data_dir standalone on shared meta_dsn to be rejected, got %v", errCopy)
 	}
 
 	// Capture A's persisted node session ID before stopping A, then re-seed the

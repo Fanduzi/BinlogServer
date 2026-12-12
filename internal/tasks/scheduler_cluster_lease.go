@@ -287,3 +287,124 @@ func (s *Scheduler) releaseRunLeaseBeforeDoneLocked(id, owner string, epoch int6
 	s.releaseTaskLease(id, owner, epoch)
 	s.mu.Lock()
 }
+
+func (s *Scheduler) isActiveRunLease(taskID, owner string, epoch int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	done, open := s.runs[taskID]
+	if !open || isClosed(done) {
+		return false
+	}
+	cur, ok := s.tasks[taskID]
+	return ok && cur.OwnerWorkerID == owner && cur.Epoch == epoch
+}
+
+// flushPendingRelease resolves a failed prior lease release for taskID before
+// any acquisition or held-lease reuse for that task, so a queued release cannot
+// later revoke a reused epoch.
+func (s *Scheduler) flushPendingRelease(taskID string) error {
+	if s.leaseManager == nil || taskID == "" {
+		return nil
+	}
+	s.pendingMu.Lock()
+	rel, ok := s.pendingRelease[taskID]
+	s.pendingMu.Unlock()
+	if !ok {
+		return nil
+	}
+	if s.isActiveRunLease(taskID, rel.owner, rel.epoch) {
+		s.pendingMu.Lock()
+		if cur, exists := s.pendingRelease[taskID]; exists && cur == rel {
+			delete(s.pendingRelease, taskID)
+		}
+		s.pendingMu.Unlock()
+		return nil
+	}
+	ctx, cancel := s.withLeaseTimeout(context.Background())
+	released, err := s.leaseManager.Release(ctx, taskID, rel.owner, rel.epoch)
+	cancel()
+	if err != nil {
+		log.Printf("lease release retry failed before start task=%s owner=%s epoch=%d err=%v", taskID, rel.owner, rel.epoch, err)
+		return err
+	}
+	s.pendingMu.Lock()
+	if cur, exists := s.pendingRelease[taskID]; exists && cur == rel {
+		delete(s.pendingRelease, taskID)
+	}
+	s.pendingMu.Unlock()
+	if !released {
+		log.Printf("lease release retry before start task=%s owner=%s epoch=%d released=false", taskID, rel.owner, rel.epoch)
+	}
+	return nil
+}
+
+// resolveForegroundLeftoverLocked loads any leftover dump cleanup marker and
+// proves that this worker still owns task.Epoch (and that the marker is not a
+// newer/current epoch's held dump) before issuing a foreground KILL. Caller
+// holds s.mu on entry and on return.
+func (s *Scheduler) resolveForegroundLeftoverLocked(id string, task *Task) (DumpCleanup, func(SourceConfig, uint32) error, error) {
+	pending := s.leftoverDumpLocked(id, *task)
+	killer := s.dumpKiller
+	if pending.ConnectionID == 0 && s.persistsPendingDumpLocked() {
+		store := s.store
+		s.mu.Unlock()
+		readCtx, cancelRead := s.withReadTimeout(context.Background())
+		fresh, readErr := store.GetTask(readCtx, id)
+		cancelRead()
+		s.mu.Lock()
+		if current, ok := s.tasks[id]; ok {
+			current.OwnerWorkerID = task.OwnerWorkerID
+			current.Epoch = task.Epoch
+			current.RunID = task.RunID
+			current.DesiredRun = task.DesiredRun
+			current.SpecRevision = task.SpecRevision
+			current.Source = task.Source
+			*task = current
+		}
+		if readErr == nil && s.leaseManager != nil && task.Epoch > 0 && rowTakenOver(fresh, task.OwnerWorkerID, task.Epoch) {
+			s.clearStaleOwnerLocked(id, task.OwnerWorkerID, task.Epoch)
+			return DumpCleanup{}, nil, ErrLeaseNotAcquired
+		}
+		if readErr == nil && fresh.PendingDumpCleanup != nil && fresh.PendingDumpCleanup.ConnectionID != 0 {
+			cand := *fresh.PendingDumpCleanup
+			if cand.Held && cand.Epoch > 0 && task.Epoch > 0 && cand.Epoch >= task.Epoch {
+				s.clearStaleOwnerLocked(id, task.OwnerWorkerID, task.Epoch)
+				return DumpCleanup{}, nil, ErrLeaseNotAcquired
+			}
+			pending = cand
+			s.rememberPendingDumpLocked(id, pending)
+		} else if again := s.leftoverDumpLocked(id, *task); again.ConnectionID != 0 {
+			pending = again
+		}
+	}
+	if pending.ConnectionID == 0 {
+		return pending, killer, nil
+	}
+	if pending.Held && pending.Epoch > 0 && task.Epoch > 0 && pending.Epoch >= task.Epoch {
+		s.clearStaleOwnerLocked(id, task.OwnerWorkerID, task.Epoch)
+		return DumpCleanup{}, nil, ErrLeaseNotAcquired
+	}
+	if s.leaseManager != nil && task.Epoch > 0 {
+		proved, err := s.proveLeaseBeforeDumpLocked(task)
+		if err != nil {
+			return DumpCleanup{}, nil, err
+		}
+		if !proved {
+			s.clearStaleOwnerLocked(id, task.OwnerWorkerID, task.Epoch)
+			return DumpCleanup{}, nil, ErrLeaseNotAcquired
+		}
+		if done, open := s.runs[id]; open && !isClosed(done) {
+			return DumpCleanup{}, nil, errLocalRunOpen
+		}
+	}
+	return pending, killer, nil
+}
+
+func (s *Scheduler) clearStaleOwnerLocked(id, owner string, epoch int64) {
+	if current, ok := s.tasks[id]; ok && current.OwnerWorkerID == owner && current.Epoch == epoch {
+		current.OwnerWorkerID = ""
+		current.Epoch = 0
+		current.RunID = ""
+		s.tasks[id] = current
+	}
+}

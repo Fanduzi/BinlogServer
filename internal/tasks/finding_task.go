@@ -10,13 +10,78 @@ import (
 	"binlog_server/internal/healthstore"
 )
 
-// localOpenForMerge returns in-memory open findings to merge with a store read.
-// When storeOK is true, only unsaved or in-flight local writes are merged so
-// rows closed by another node are not resurrected from a startup snapshot.
-func (b *findingBook) localOpenForMerge(taskID string, storeOK bool) []Finding {
+func (b *findingBook) trackInflightLocked(batch []findingOp) {
+	if len(batch) == 0 {
+		return
+	}
+	if b.inflight == nil {
+		b.inflight = make(map[findingKey]int, len(batch))
+	}
+	for _, op := range batch {
+		if !op.resolve {
+			key := findingKey{op.finding.TaskID, op.finding.Kind, op.finding.Subject}
+			b.inflight[key]++
+		}
+	}
+}
+
+func (b *findingBook) untrackInflightLocked(batch []findingOp) {
+	for _, op := range batch {
+		if !op.resolve {
+			key := findingKey{op.finding.TaskID, op.finding.Kind, op.finding.Subject}
+			if b.inflight[key] <= 1 {
+				delete(b.inflight, key)
+			} else {
+				b.inflight[key]--
+			}
+		}
+	}
+}
+
+// snapshotUnsavedOpen captures locally open findings that are queued or
+// currently being flushed to the store before a store read begins, closing the
+// window where a flush commits after the store read starts and clears pending
+// before the post-read merge runs.
+func (b *findingBook) snapshotUnsavedOpen(taskID string) []Finding {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !storeOK || b.inflight > 0 {
+	if len(b.pending) == 0 && len(b.inflight) == 0 {
+		return nil
+	}
+	seen := make(map[findingKey]struct{}, len(b.pending)+len(b.inflight))
+	var out []Finding
+	addKey := func(key findingKey) {
+		if taskID != "" && key.task != taskID {
+			return
+		}
+		if _, dup := seen[key]; dup {
+			return
+		}
+		if f, ok := b.open[key]; ok {
+			seen[key] = struct{}{}
+			out = append(out, f)
+		}
+	}
+	for key := range b.inflight {
+		addKey(key)
+	}
+	for _, op := range b.pending {
+		if op.resolve {
+			continue
+		}
+		addKey(findingKey{op.finding.TaskID, op.finding.Kind, op.finding.Subject})
+	}
+	return out
+}
+
+// localOpenForMerge returns in-memory open findings to merge with a store read.
+// When storeOK is true, only unsaved or in-flight local writes (including any
+// captured in preUnsaved before the store read that remain open locally) are
+// merged so rows closed by another node are not resurrected from a startup snapshot.
+func (b *findingBook) localOpenForMerge(taskID string, storeOK bool, preUnsaved []Finding) []Finding {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !storeOK {
 		out := make([]Finding, 0, len(b.open))
 		for k, f := range b.open {
 			if taskID == "" || k.task == taskID {
@@ -25,25 +90,41 @@ func (b *findingBook) localOpenForMerge(taskID string, storeOK bool) []Finding {
 		}
 		return out
 	}
-	if len(b.pending) == 0 {
+	if len(b.pending) == 0 && len(b.inflight) == 0 && len(preUnsaved) == 0 {
 		return nil
 	}
+	seen := make(map[findingKey]struct{}, len(b.pending)+len(b.inflight)+len(preUnsaved))
 	var out []Finding
-	for _, op := range b.pending {
-		if op.resolve || (taskID != "" && op.finding.TaskID != taskID) {
-			continue
+	addKey := func(key findingKey) {
+		if taskID != "" && key.task != taskID {
+			return
 		}
-		key := findingKey{op.finding.TaskID, op.finding.Kind, op.finding.Subject}
+		if _, dup := seen[key]; dup {
+			return
+		}
 		if f, ok := b.open[key]; ok {
+			seen[key] = struct{}{}
 			out = append(out, f)
 		}
+	}
+	for _, f := range preUnsaved {
+		addKey(findingKey{f.TaskID, f.Kind, f.Subject})
+	}
+	for key := range b.inflight {
+		addKey(key)
+	}
+	for _, op := range b.pending {
+		if op.resolve {
+			continue
+		}
+		addKey(findingKey{op.finding.TaskID, op.finding.Kind, op.finding.Subject})
 	}
 	return out
 }
 
-func (b *findingBook) localOpenCounts(storeOK bool) map[string]int {
+func (b *findingBook) localOpenCounts(storeOK bool, preUnsaved []Finding) map[string]int {
 	out := make(map[string]int)
-	for _, f := range b.localOpenForMerge("", storeOK) {
+	for _, f := range b.localOpenForMerge("", storeOK, preUnsaved) {
 		out[f.TaskID]++
 	}
 	return out
@@ -60,7 +141,7 @@ func (b *findingBook) forgetSyncedManaged(reg health.Registry) {
 }
 
 func (b *findingBook) hasUnsavedOpenLocked(key findingKey) bool {
-	if b.inflight > 0 {
+	if b.inflight[key] > 0 {
 		return true
 	}
 	for _, op := range b.pending {

@@ -117,6 +117,9 @@ var errLocalRunOpen = errors.New("local run still open")
 // convergeTask applies decideConverge once. started is true when this pass
 // launched a run. A lost race with a run that is already open is not an error.
 func (s *Scheduler) convergeTask(id string) (bool, error) {
+	if err := s.flushPendingRelease(id); err != nil {
+		return false, err
+	}
 	task, err := s.authoritativeTask(id)
 	if err != nil {
 		return false, err

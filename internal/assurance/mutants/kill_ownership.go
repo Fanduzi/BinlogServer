@@ -5,7 +5,7 @@ package main
 var mutantsOwnership = []mutant{
 	// ADR 0011 PR-4 claim and stop guards.
 	{id: "P401", desc: "a stored refusal does not block Acquire", file: ownFile,
-		old: "\tif err := s.refuseStoredClaimLocked(id); err != nil {\n\t\treturn Task{}, err\n\t}\n",
+		old: "\t\t\tif open {\n\t\t\t\treturn Task{}, ErrLeaseNotAcquired\n\t\t\t}\n",
 		new: ""},
 	{id: "P402", desc: "an in-memory refusal does not block Acquire", file: ownFile,
 		old: "\tif s.refusalBlocksLocked(id, s.clusterWorkerID, time.Now()) {\n\t\treturn Task{}, ErrLeaseNotAcquired\n\t}\n",

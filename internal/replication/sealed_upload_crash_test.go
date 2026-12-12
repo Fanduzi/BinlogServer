@@ -276,6 +276,16 @@ func (u *recordingUploader) UploadFile(_ context.Context, _, localPath, objectKe
 	return nil
 }
 
+func (u *recordingUploader) HeadObject(_ context.Context, objectKey string) (int64, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	body, ok := u.objects[objectKey]
+	if !ok {
+		return 0, os.ErrNotExist
+	}
+	return int64(len(body)), nil
+}
+
 func (u *recordingUploader) SealedObjectMatches(_ context.Context, localPath, objectKey string) (bool, error) {
 	local, err := os.ReadFile(localPath)
 	if err != nil {
@@ -331,4 +341,117 @@ func rowByName(rows []tasks.BinlogFile, name string) (tasks.BinlogFile, bool) {
 		}
 	}
 	return tasks.BinlogFile{}, false
+}
+
+// TestEnrollSealedUploads_StandaloneUpgradeProtectsRemoteBackup verifies that
+// upgrading a v0.7.1 standalone+S3 directory (no .catalog.json) neither
+// overwrites existing .seal-sha256 entries nor overwrites a good remote object
+// with damaged local bytes, while promoting an intact already-uploaded segment
+// without redundant PUTs.
+func TestEnrollSealedUploads_StandaloneUpgradeProtectsRemoteBackup(t *testing.T) {
+	dir := t.TempDir()
+	const (
+		taskID     = "task-1"
+		clusterKey = "cluster-a"
+		serverUUID = "11111111-1111-1111-1111-111111111111"
+	)
+	taskDir := filepath.Join(dir, taskID)
+	if err := os.MkdirAll(taskDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	goodLedgerBytes := append([]byte{0xfe, 'b', 'i', 'n'}, []byte("GOOD-SEGMENT-01")...)
+	damagedLedgerBytes := append([]byte{0xfe, 'b', 'i', 'n'}, []byte("BAD!-SEGMENT-01")...)
+	goodNoLedgerBytes := append([]byte{0xfe, 'b', 'i', 'n'}, []byte("GOOD-SEGMENT-02")...)
+	damagedNoLedgerBytes := append([]byte{0xfe, 'b', 'i', 'n'}, []byte("BAD!-SEGMENT-02")...)
+	intactBytes := append([]byte{0xfe, 'b', 'i', 'n'}, []byte("GOOD-SEGMENT-03")...)
+
+	p1 := filepath.Join(taskDir, "mysql-bin.000001")
+	p2 := filepath.Join(taskDir, "mysql-bin.000002")
+	p3 := filepath.Join(taskDir, "mysql-bin.000003")
+	if err := os.WriteFile(p1, goodLedgerBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	facts1, err := binlog.ReadSealFacts(p1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := binlog.RecordSealFacts(p1, facts1); err != nil {
+		t.Fatal(err)
+	}
+	// Damage file 1 in-place while preserving exact filename and byte length.
+	if err := os.WriteFile(p1, damagedLedgerBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// File 2 has no ledger entry, local copy is damaged, remote copy is good.
+	if err := os.WriteFile(p2, damagedNoLedgerBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// File 3 is intact and already matches remote object.
+	if err := os.WriteFile(p3, intactBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	k1 := buildObjectKey("prefix", clusterKey, serverUUID, "mysql-bin.000001")
+	k2 := buildObjectKey("prefix", clusterKey, serverUUID, "mysql-bin.000002")
+	k3 := buildObjectKey("prefix", clusterKey, serverUUID, "mysql-bin.000003")
+	uploader := &recordingUploader{
+		objects: map[string][]byte{
+			k1: append([]byte(nil), goodLedgerBytes...),
+			k2: append([]byte(nil), goodNoLedgerBytes...),
+			k3: append([]byte(nil), intactBytes...),
+		},
+	}
+	catalog := tasks.NewFileCatalogStore(dir)
+	runner := NewMySQLRunner(dir,
+		WithFileMetaStore(catalog),
+		WithUploader(uploader, "prefix"),
+	)
+	task := tasks.Task{ID: taskID, ClusterKey: clusterKey, Epoch: 1}
+	if err := runner.enrollSealedUploads(context.Background(), task, serverUUID); err != nil {
+		t.Fatalf("enrollSealedUploads: %v", err)
+	}
+
+	// Verify .seal-sha256 for file 1 preserved original good digest.
+	sum1, ok := binlog.SealSumAt(taskDir, "mysql-bin.000001")
+	if !ok || sum1.SHA256 != facts1.SHA256 {
+		t.Fatalf("seal ledger overwritten: got %+v ok=%v, want sha=%s", sum1, ok, facts1.SHA256)
+	}
+
+	rows, err := catalog.ListFailedUploadBinlogFiles(context.Background(), taskID, 10)
+	if err != nil {
+		t.Fatalf("ListFailedUploadBinlogFiles: %v", err)
+	}
+	for _, row := range rows {
+		if _, err := tasks.ApplySealedUpload(context.Background(), uploader, catalog, row); err != nil {
+			t.Fatalf("ApplySealedUpload %s: %v", row.FileName, err)
+		}
+	}
+
+	if uploader.callCount() != 0 {
+		t.Fatalf("expected 0 PUT calls across damaged/intact existing remote objects, got %d", uploader.callCount())
+	}
+	if string(uploader.objects[k1]) != string(goodLedgerBytes) {
+		t.Fatalf("remote backup k1 was overwritten: %q", uploader.objects[k1])
+	}
+	if string(uploader.objects[k2]) != string(goodNoLedgerBytes) {
+		t.Fatalf("remote backup k2 was overwritten: %q", uploader.objects[k2])
+	}
+
+	after, err := catalog.ListBinlogFiles(context.Background(), taskID, 10)
+	if err != nil {
+		t.Fatalf("ListBinlogFiles: %v", err)
+	}
+	r1, _ := rowByName(after, "mysql-bin.000001")
+	if !strings.HasPrefix(r1.UploadError, tasks.RemoteOverwriteRefusedPrefix) || r1.UploadState != "UPLOAD_FAILED" {
+		t.Fatalf("file 1 want overwrite refusal, got %+v", r1)
+	}
+	r2, _ := rowByName(after, "mysql-bin.000002")
+	if !strings.HasPrefix(r2.UploadError, tasks.RemoteOverwriteRefusedPrefix) || r2.UploadState != "UPLOAD_FAILED" {
+		t.Fatalf("file 2 want overwrite refusal, got %+v", r2)
+	}
+	r3, _ := rowByName(after, "mysql-bin.000003")
+	if r3.UploadState != "UPLOADED" || r3.Checksum != tasks.ChecksumMatch {
+		t.Fatalf("file 3 want promoted UPLOADED/match without PUT, got %+v", r3)
+	}
 }

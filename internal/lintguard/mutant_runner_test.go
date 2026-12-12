@@ -42,6 +42,13 @@ func TestMutantRunnersClassifyBuildVsEnvironmentErrors(t *testing.T) {
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("mutant runner %s failed to build: %v\n%s", tc.name, err, string(out))
 		}
+		if tc.name == "assurance" {
+			pre := exec.Command(outBin, "-preflight")
+			pre.Dir = root
+			if out, err := pre.CombinedOutput(); err != nil {
+				t.Fatalf("assurance mutant runner preflight failed: %v\n%s", err, string(out))
+			}
+		}
 	}
 
 	// Execute the real classification helper against compile-error vs environment-error logs.
