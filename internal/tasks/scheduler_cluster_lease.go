@@ -361,7 +361,7 @@ func (s *Scheduler) resolveForegroundLeftoverLocked(id string, task *Task) (Dump
 			current.Source = task.Source
 			*task = current
 		}
-		if readErr == nil && s.leaseManager != nil && task.Epoch > 0 && rowTakenOver(fresh, task.OwnerWorkerID, task.Epoch) {
+		if readErr == nil && s.leaseManager != nil && task.Epoch > 0 && rowTakenOverByNewer(fresh, task.OwnerWorkerID, task.Epoch) {
 			s.clearStaleOwnerLocked(id, task.OwnerWorkerID, task.Epoch)
 			return DumpCleanup{}, nil, ErrLeaseNotAcquired
 		}
@@ -407,4 +407,17 @@ func (s *Scheduler) clearStaleOwnerLocked(id, owner string, epoch int64) {
 		current.RunID = ""
 		s.tasks[id] = current
 	}
+}
+
+// rowTakenOverByNewer reports whether the stored task row already moved to a
+// newer epoch (or a different owner at the same epoch). An older epoch owned by
+// a previous worker is the expired owner this worker just took over from.
+func rowTakenOverByNewer(row Task, owner string, epoch int64) bool {
+	if row.Epoch <= 0 {
+		return false
+	}
+	if row.Epoch > epoch {
+		return true
+	}
+	return row.Epoch == epoch && row.OwnerWorkerID != "" && row.OwnerWorkerID != owner
 }

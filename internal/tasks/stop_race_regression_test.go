@@ -490,3 +490,77 @@ func TestStartTask_ForegroundDumpCleanupDoesNotKillNewOwnersHeldDump(t *testing.
 		t.Fatalf("stale worker-a must not KILL worker-b's live dump connection, killed=%v", killed)
 	}
 }
+
+func TestStartTask_ForegroundDumpCleanupAllowsCrossWorkerTakeoverFromOlderEpoch(t *testing.T) {
+	baseStore := &blockingStopCommitStore{tasks: map[string]Task{}}
+	store := &foregroundDumpCleanupStore{blockingStopCommitStore: baseStore}
+	leases := NewMemoryLease()
+	killer := &spyDumpKiller{}
+
+	// Seed an expired epoch-1 lease and task row owned by dead worker-a with a
+	// held dump marker from epoch 1 (exact cross-worker takeover scenario).
+	task := Task{
+		ID:            "1",
+		Name:          "takeover-older-epoch",
+		ClusterKey:    "takeover-older-epoch",
+		State:         StateRunning,
+		DesiredRun:    TaskDesiredRun,
+		OwnerWorkerID: "worker-a",
+		Epoch:         1,
+		Source:        SourceConfig{Host: "127.0.0.1", Port: 3306, User: "repl"},
+		PendingDumpCleanup: &DumpCleanup{
+			ConnectionID: 101,
+			Host:         "127.0.0.1",
+			Port:         3306,
+			Held:         true,
+			Epoch:        1,
+		},
+	}
+	baseStore.tasks[task.ID] = task
+	leases.mu.Lock()
+	leases.rows[task.ID] = memoryLeaseRow{
+		owner:  "worker-a",
+		epoch:  1,
+		expire: time.Now().Add(-time.Second),
+	}
+	leases.mu.Unlock()
+
+	sched := NewScheduler(
+		WithStore(store),
+		WithClusterLeaseManager(leases),
+		WithClusterWorkerID("worker-b"),
+		WithClusterLease(2*time.Second, 50*time.Millisecond, 500*time.Millisecond),
+	)
+	started := make(chan int64, 1)
+	sched.SetRunner(runnerFunc(func(ctx context.Context, runTask Task) error {
+		started <- runTask.Epoch
+		<-ctx.Done()
+		return nil
+	}))
+	sched.dumpKiller = killer.KillDumpThread
+	if err := sched.Restore(context.Background()); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+
+	if err := sched.startTask(task.ID, taskStart{acquireLease: true}); err != nil {
+		t.Fatalf("cross-worker takeover from older epoch 1 failed: %v", err)
+	}
+	select {
+	case ep := <-started:
+		if ep != 2 {
+			t.Fatalf("expected takeover run at epoch 2, got %d", ep)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("takeover run did not start")
+	}
+	killed := killer.list()
+	if len(killed) != 1 || killed[0] != 101 {
+		t.Fatalf("expected worker-b to KILL dead worker-a's epoch-1 dump 101, got %v", killed)
+	}
+	if err := sched.StopTask(task.ID); err != nil {
+		t.Fatalf("StopTask: %v", err)
+	}
+	if !sched.WaitRuns(2 * time.Second) {
+		t.Fatal("takeover run did not stop cleanly")
+	}
+}

@@ -92,7 +92,7 @@ type MySQLRunner struct {
 	// catch-up, even when sealed_at is newer than local_retention_days.
 	retentionDeletedPending map[string]struct{}
 	retentionCleanAt        map[string]time.Time
-	retentionRecordFails   atomic.Uint64
+	retentionRecordFails    atomic.Uint64
 
 	dumpMu       sync.Mutex
 	dumpConn     map[string]uint32

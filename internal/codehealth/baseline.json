@@ -19,12 +19,12 @@
     "internal/meta/health_store.go": 896,
     "internal/meta/mysql_store.go": 1568,
     "internal/ownership/step.go": 828,
-    "internal/replication/mysql_runner.go": 3517,
+    "internal/replication/mysql_runner.go": 3470,
     "internal/tasks/evaluator.go": 1637,
     "internal/tasks/finding.go": 1059,
     "internal/tasks/legacy_failback.go": 1023,
     "internal/tasks/scheduler.go": 1069,
-    "internal/tasks/scheduler_lifecycle.go": 1631,
+    "internal/tasks/scheduler_lifecycle.go": 1626,
     "internal/tasks/verifier.go": 831
   },
   "test_files": {
@@ -56,12 +56,12 @@
     "internal/health:CanonicalGTIDRanges": 41,
     "internal/healthstore/storetest:Run": 59,
     "internal/ownership:CheckStep": 69,
-    "internal/replication:MySQLRunner.enrollSealedUploads": 52,
+    "internal/replication:MySQLRunner.enrollSealedUploads": 42,
     "internal/replication:MySQLRunner.resolveRunStart": 45,
     "internal/tasks:Evaluator.evaluate": 48,
     "internal/tasks:Scheduler.runTask": 68,
     "internal/tasks:Scheduler.settleForeignStop": 44,
-    "internal/tasks:Scheduler.startTask": 75,
+    "internal/tasks:Scheduler.startTask": 70,
     "internal/tasks:planLegacyFailback": 71,
     "internal/tasks:planStoredHole": 42
   },
@@ -83,10 +83,9 @@
     "internal/app:App.Run": 297,
     "internal/config:LoadConfigWithEncryption": 275,
     "internal/healthstore/storetest:Run": 196,
-    "internal/replication:MySQLRunner.enrollSealedUploads": 154,
     "internal/replication:MySQLRunner.resolveRunStart": 155,
     "internal/tasks:Scheduler.runTask": 194,
-    "internal/tasks:Scheduler.startTask": 271,
+    "internal/tasks:Scheduler.startTask": 254,
     "internal/tasks:planLegacyFailback": 216
   },
   "statement_functions": {
@@ -94,7 +93,7 @@
     "internal/config:LoadConfigWithEncryption": 111,
     "internal/tasks:Evaluator.evaluate": 108,
     "internal/tasks:Scheduler.runTask": 117,
-    "internal/tasks:Scheduler.startTask": 204,
+    "internal/tasks:Scheduler.startTask": 190,
     "internal/tasks:planLegacyFailback": 151
   },
   "issue_refs": {
