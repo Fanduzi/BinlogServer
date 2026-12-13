@@ -143,6 +143,23 @@ func assertLanding(t testing.TB, fsys fs.FS, ver string) {
 	}
 }
 
+// The posters and on-demand videos have their own budgets. Check their metadata
+// without reading or scanning the MP4s as text on every guard test.
+func checkFilmFile(path string, entry fs.DirEntry) error {
+	info, err := entry.Info()
+	if err != nil {
+		return err
+	}
+	limit := int64(landingPosterMaxBytes)
+	if strings.HasSuffix(path, ".mp4") {
+		limit = landingVideoMaxBytes
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > limit {
+		return fmt.Errorf("%s must be a regular file of 1 to %d bytes, got %d bytes", path, limit, info.Size())
+	}
+	return nil
+}
+
 // checkLanding returns one line per rule the tree breaks.
 func checkLanding(fsys fs.FS, ver string) []string {
 	var problems []string
@@ -161,18 +178,7 @@ func checkLanding(fsys fs.FS, ver string) []string {
 		}
 		files = append(files, p)
 		if slices.Contains(landingFilm, p) {
-			info, err := d.Info()
-			if err != nil {
-				return err
-			}
-			limit := int64(landingPosterMaxBytes)
-			if strings.HasSuffix(p, ".mp4") {
-				limit = landingVideoMaxBytes
-			}
-			if !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > limit {
-				bad("%s must be a regular file of 1 to %d bytes, got %d bytes", p, limit, info.Size())
-			}
-			return nil
+			return checkFilmFile(p, d)
 		}
 		b, err := fs.ReadFile(fsys, p)
 		if err != nil {
