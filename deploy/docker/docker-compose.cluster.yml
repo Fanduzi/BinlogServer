@@ -1,0 +1,145 @@
+# BinlogServer HA cluster stack:
+#   meta-mysql + migrate + control-plane + worker-1 + worker-2
+#
+# Run from the repository root (reusing .env created from .env.example):
+#   docker compose --env-file .env -f deploy/docker/docker-compose.cluster.yml up -d
+#   open http://127.0.0.1:8080/ui/
+#
+# To build from local source:
+#   docker compose --env-file .env -f deploy/docker/docker-compose.cluster.yml up -d --build
+
+x-common-env: &common-env
+  PRODUCTION: "${PRODUCTION:-false}"
+  BINLOG_SERVER_MODE: cluster
+  BINLOG_SERVER_DATA_DIR: /var/lib/binlog-server
+  BINLOG_SERVER_META_DSN: "${META_MYSQL_USER:-binlog_meta}:${META_MYSQL_PASSWORD:?set META_MYSQL_PASSWORD in .env}@tcp(meta-mysql:3306)/${META_MYSQL_DATABASE:-binlog_server_meta}?parseTime=true"
+  BINLOG_SERVER_ENCRYPTION_KEY: "${BINLOG_SERVER_ENCRYPTION_KEY:?set a 32-byte BINLOG_SERVER_ENCRYPTION_KEY in .env}"
+  BINLOG_SERVER_API_AUTH_ENABLED: "true"
+  BINLOG_SERVER_API_AUTH_MODE: bearer
+  BINLOG_SERVER_API_AUTH_BEARER_TOKEN: "${BINLOG_SERVER_API_AUTH_BEARER_TOKEN:?set BINLOG_SERVER_API_AUTH_BEARER_TOKEN in .env}"
+  BINLOG_SERVER_API_AUTH_PROTECT_API: "true"
+  BINLOG_SERVER_API_AUTH_PROTECT_METRICS: "true"
+  BINLOG_SERVER_CLUSTER_STORAGE: "${BINLOG_SERVER_CLUSTER_STORAGE:-per_node}"
+  BINLOG_SERVER_UPLOAD_ENDPOINT: "${BINLOG_SERVER_UPLOAD_ENDPOINT:-}"
+  BINLOG_SERVER_UPLOAD_BUCKET: "${BINLOG_SERVER_UPLOAD_BUCKET:-}"
+  BINLOG_SERVER_UPLOAD_ACCESS_KEY: "${BINLOG_SERVER_UPLOAD_ACCESS_KEY:-}"
+  BINLOG_SERVER_UPLOAD_SECRET_KEY: "${BINLOG_SERVER_UPLOAD_SECRET_KEY:-}"
+  BINLOG_SERVER_UPLOAD_REGION: "${BINLOG_SERVER_UPLOAD_REGION:-us-east-1}"
+  BINLOG_SERVER_UPLOAD_PREFIX: "${BINLOG_SERVER_UPLOAD_PREFIX:-binlog-backup}"
+  BINLOG_SERVER_UPLOAD_USE_SSL: "${BINLOG_SERVER_UPLOAD_USE_SSL:-true}"
+
+services:
+  meta-mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${META_MYSQL_DATABASE:-binlog_server_meta}
+      MYSQL_USER: ${META_MYSQL_USER:-binlog_meta}
+      MYSQL_PASSWORD: ${META_MYSQL_PASSWORD:?set META_MYSQL_PASSWORD in .env}
+      MYSQL_ROOT_PASSWORD: ${META_MYSQL_ROOT_PASSWORD:?set META_MYSQL_ROOT_PASSWORD in .env}
+      TZ: UTC
+    volumes:
+      - cluster-meta-mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysql -h 127.0.0.1 -u\"$$MYSQL_USER\" -p\"$$MYSQL_PASSWORD\" -e 'SELECT 1' \"$$MYSQL_DATABASE\" >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 15s
+
+  migrate:
+    image: ${BINLOG_SERVER_IMAGE:-ghcr.io/fanduzi/binlogserver:latest}
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    restart: "no"
+    depends_on:
+      meta-mysql:
+        condition: service_healthy
+    entrypoint: ["/usr/local/bin/migrate"]
+    command: ["up", "--path", "/app/migrations"]
+    environment:
+      META_DSN: "${META_MYSQL_USER:-binlog_meta}:${META_MYSQL_PASSWORD:?set META_MYSQL_PASSWORD in .env}@tcp(meta-mysql:3306)/${META_MYSQL_DATABASE:-binlog_server_meta}?parseTime=true"
+
+  control-plane:
+    image: ${BINLOG_SERVER_IMAGE:-ghcr.io/fanduzi/binlogserver:latest}
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      meta-mysql:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "${BINLOG_SERVER_BIND_ADDR:-127.0.0.1}:${BINLOG_SERVER_PORT:-8080}:8080"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - cluster-cp-data:/var/lib/binlog-server
+    environment:
+      <<: *common-env
+      BINLOG_SERVER_LISTEN_ADDR: ":8080"
+      BINLOG_SERVER_CLUSTER_ROLE: control-plane
+      BINLOG_SERVER_CLUSTER_WORKER_ID: control-plane-1
+
+  worker-1:
+    image: ${BINLOG_SERVER_IMAGE:-ghcr.io/fanduzi/binlogserver:latest}
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      meta-mysql:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - cluster-worker1-data:/var/lib/binlog-server
+    environment:
+      <<: *common-env
+      BINLOG_SERVER_CLUSTER_ROLE: worker
+      BINLOG_SERVER_CLUSTER_WORKER_ID: worker-1
+      BINLOG_SERVER_CLUSTER_WORKER_HEALTH_LISTEN_ADDR: ":18081"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:18081/healthz >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  worker-2:
+    image: ${BINLOG_SERVER_IMAGE:-ghcr.io/fanduzi/binlogserver:latest}
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      meta-mysql:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - cluster-worker2-data:/var/lib/binlog-server
+    environment:
+      <<: *common-env
+      BINLOG_SERVER_CLUSTER_ROLE: worker
+      BINLOG_SERVER_CLUSTER_WORKER_ID: worker-2
+      BINLOG_SERVER_CLUSTER_WORKER_HEALTH_LISTEN_ADDR: ":18081"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:18081/healthz >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  cluster-meta-mysql-data:
+  cluster-cp-data:
+  cluster-worker1-data:
+  cluster-worker2-data:

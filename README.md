@@ -208,6 +208,17 @@ A task in `RUNNING`, `STARTING`, `LEASE_DEGRADED`, or `RETRY_BACKOFF` is already
 - **Interactive Swagger:** Open `http://127.0.0.1:8080/swagger/index.html`.
 - **API Task List:** `curl -fsS http://127.0.0.1:8080/api/tasks`
 
+### 7. Docker Compose (with bundled metadata MySQL)
+
+Prefer containers with an automatic metadata MySQL + `migrate up` setup?
+
+```bash
+cp .env.example .env   # set strong passwords, 32-byte encryption key, and bearer token
+docker compose up -d
+```
+
+For a multi-node HA cluster (`control-plane` + 2 workers + `meta-mysql`), run `docker compose --env-file .env -f deploy/docker/docker-compose.cluster.yml up -d`. Full instructions live in [`deploy/docker/README.md`](deploy/docker/README.md).
+
 ---
 
 ## Production Deployment Checklist

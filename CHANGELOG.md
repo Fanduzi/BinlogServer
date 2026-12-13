@@ -12,6 +12,9 @@ Maintenance rules:
 
 ## [Unreleased]
 
+### Added
+- 新增官方多架构 `Dockerfile`（`linux/amd64`、`linux/arm64`，内置 `binlog-server`、`migrate` 与 `migrations/`）、`.dockerignore`、`.env.example` 与两套 Docker Compose 编排（根目录单节点+专用元库 MySQL `docker-compose.yml` 与 `deploy/docker/docker-compose.cluster.yml` 高可用集群），并在 `release.yml` 接入 GHCR 多架构镜像自动发布。
+
 ## [v1.0.0] - 2026-12-12
 
 首个 GA 正式封版。发布说明：`docs/releases/release-notes-v1.0.0.md` / `docs/releases/v1.0.0.zh-CN.md`。无新迁移（Schema 下限保持 11），无配置变更。

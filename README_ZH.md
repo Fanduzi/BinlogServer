@@ -207,6 +207,17 @@ curl -i -X POST http://127.0.0.1:8080/api/tasks/<task-id>/start
 - **Swagger 调试页面:** 浏览器访问 `http://127.0.0.1:8080/swagger/index.html`
 - **API 查询任务:** `curl -fsS http://127.0.0.1:8080/api/tasks`
 
+### 7. Docker Compose 一键部署（自带元库 MySQL 与自动迁移）
+
+想直接用容器一键拉起 BinlogServer、专用元库 MySQL 并自动执行 `migrate up`：
+
+```bash
+cp .env.example .env   # 设置强密码、32 字节加密密钥与 Bearer Token
+docker compose up -d
+```
+
+如需一键拉起高可用集群（`control-plane` + 2×`worker` + `meta-mysql`），运行 `docker compose --env-file .env -f deploy/docker/docker-compose.cluster.yml up -d`。详细说明见 [`deploy/docker/README.md`](deploy/docker/README.md)。
+
 ---
 
 ## 生产部署安全检查清单

@@ -85,6 +85,14 @@ binlog-server_1.0.0_linux_amd64/
 └── docs/guide/                    # 运维指南，含本地分段回放
 ```
 
+### 3.1 Docker Compose 容器化部署（自带元库 MySQL）
+
+除二进制归档外，仓库根目录提供官方多架构 `Dockerfile`（`linux/amd64`、`linux/arm64`，内置 `binlog-server`、`migrate` 与 `migrations/`）及两套开箱即用的 Compose 编排（详见 `deploy/docker/README.md`）：
+
+- **单节点 + 专用元库 MySQL**：`cp .env.example .env`（设置强密码、32 字节 `BINLOG_SERVER_ENCRYPTION_KEY` 与 `BINLOG_SERVER_API_AUTH_BEARER_TOKEN`）后执行 `docker compose up -d`，自动完成 `meta-mysql` 就绪检查、`./migrate up` 建表并启动服务。
+- **高可用集群（`control-plane` + `worker-1` + `worker-2` + `meta-mysql`）**：执行 `docker compose --env-file .env -f deploy/docker/docker-compose.cluster.yml up -d`。
+- 镜像发布地址：`ghcr.io/fanduzi/binlogserver`（随发布 tag 自动构建推送多架构镜像；也可用 `docker compose up -d --build` 从源码本地构建）。
+
 ---
 
 ## 4. 拓扑部署实施步骤
