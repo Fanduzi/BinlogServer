@@ -15,73 +15,74 @@ if ! command -v node >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "[landing-assets] inspecting images referenced in $HTML_FILE"
+echo "[landing-assets] inspecting images and videos referenced in $HTML_FILE"
 
-# Extract all src and href attributes ending in an image extension
-img_refs="$(node -e '
+# Include the localized poster and MP4 paths assigned by the inline player.
+landing_asset_references() {
+  node - "$HTML_FILE" <<'NODE'
 const fs = require("fs");
-const html = fs.readFileSync(process.argv[1], "utf8");
-const matches = [...html.matchAll(/(?:src|href)="([^"]+\.(?:png|jpe?g|gif|webp|svg))"/gi)].map(m => m[1]);
+const html = fs.readFileSync(process.argv[2], "utf8");
+const matches = [
+  ...html.matchAll(/(?:src|href)="([^"]+\.(?:png|jpe?g|gif|webp|svg|mp4))"/gi),
+  ...html.matchAll(/\bfilm(?:Poster|File):\s*['"]([^'"]+)['"]/g),
+].map(m => m[1]);
 const unique = Array.from(new Set(matches));
 if (unique.length === 0) {
-  console.error("No image assets referenced in landing HTML");
+  console.error("No media assets referenced in landing HTML");
   process.exit(1);
 }
 for (const ref of unique) {
   console.log(ref);
 }
-' "$HTML_FILE")"
+NODE
+}
 
-mapfile -t refs <<< "$img_refs"
-
-is_valid_png() {
-  local f="$1"
-  # PNG signature: 89 50 4E 47 0D 0A 1A 0A
-  # Compare first 8 bytes
+has_media_signature() {
   local sig
-  sig="$(head -c 8 "$f" | od -An -tx1 | tr -d ' \n')"
-  [[ "$sig" == "89504e470d0a1a0a" ]]
+  sig="$(head -c 8 "$1" | od -An -tx1 | tr -d ' \n')"
+  case "$1" in
+    *.png) [[ "$sig" == 89504e470d0a1a0a ]] ;;
+    *.jpg|*.jpeg) [[ "$sig" == ffd8ff* ]] ;;
+    *.mp4) [[ "$sig" == ????????66747970 ]] ;; # ftyp box
+    *) return 0 ;;
+  esac
 }
 
 failed=0
+asset_refs="$(landing_asset_references)"
 
-for ref in "${refs[@]}"; do
+while IFS= read -r ref; do
   # Ignore absolute external URLs if any
   if [[ "$ref" =~ ^https?:// ]]; then
     continue
   fi
 
   target_path="$LANDING_DIR/$ref"
-  # Canonicalize path if possible
-  canonical_target="$(realpath -m "$target_path")"
 
-  if [[ ! -f "$canonical_target" ]]; then
-    echo "[landing-assets] error: referenced asset does not exist: $ref -> $canonical_target" >&2
+  if [[ ! -f "$target_path" ]]; then
+    echo "[landing-assets] error: referenced asset does not exist: $ref -> $target_path" >&2
     failed=1
     continue
   fi
 
-  if [[ ! -s "$canonical_target" ]]; then
-    echo "[landing-assets] error: asset is zero bytes: $ref -> $canonical_target" >&2
+  if [[ ! -s "$target_path" ]]; then
+    echo "[landing-assets] error: asset is zero bytes: $ref -> $target_path" >&2
     failed=1
     continue
   fi
 
-  # Check PNG header if it is a .png
-  if [[ "$ref" == *.png ]]; then
-    if ! is_valid_png "$canonical_target"; then
-      echo "[landing-assets] error: asset is not a valid PNG file (possibly text/html fallback): $ref -> $canonical_target" >&2
-      failed=1
-      continue
-    fi
+  if ! has_media_signature "$target_path"; then
+    echo "[landing-assets] error: unexpected file signature (possibly text/html fallback): $ref" >&2
+    failed=1
+    continue
   fi
 
-  echo "[landing-assets] ok: $ref (PNG valid, $(wc -c < "$canonical_target" | tr -d ' ') bytes)"
-done
+  echo "[landing-assets] ok: $ref ($(wc -c < "$target_path" | tr -d ' ') bytes)"
+done <<< "$asset_refs"
 
 if [[ "$failed" -ne 0 ]]; then
   echo "[landing-assets] FAILED: landing page assets check failed" >&2
   exit 1
 fi
 
-echo "[landing-assets] OK: all landing page images exist and are valid PNG assets"
+echo "[landing-assets] OK: landing page images and videos checked"

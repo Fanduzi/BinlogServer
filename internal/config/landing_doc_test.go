@@ -22,20 +22,30 @@ import (
 // Changing the page's shape means editing these lists on purpose.
 
 const (
-	landingDir          = "docs/landing"
-	landingHTML         = "index.html"
-	landingHTMLMaxBytes = 96 << 10  // the single page, inline CSS and JS included
-	landingMaxBytes     = 700 << 10 // everything under docs/landing, screenshots included
+	landingDir            = "docs/landing"
+	landingHTML           = "index.html"
+	landingHTMLMaxBytes   = 96 << 10  // the single page, inline CSS and JS included
+	landingMaxBytes       = 700 << 10 // page, redirects and screenshots
+	landingPosterMaxBytes = 256 << 10
+	landingVideoMaxBytes  = 10 << 20
 )
 
+// In translation order, with the poster before the on-demand MP4 in each locale.
+var landingFilm = []string{
+	"videos/BinlogServer-en.jpg",
+	"videos/BinlogServer-en.mp4",
+	"videos/BinlogServer-zh-CN.jpg",
+	"videos/BinlogServer-zh-CN.mp4",
+}
+
 // landingFiles is the complete file set under docs/landing.
-var landingFiles = []string{
+var landingFiles = append([]string{
 	"_redirects", // Cloudflare Pages: 301 /docs/images/* to /images/* (old screenshot paths)
 	"images/console-dashboard.png",
 	"images/swagger.png",
 	"images/task-detail.png",
 	landingHTML,
-}
+}, landingFilm...)
 
 // landingIDs is every element id on the page, in order. "changelog" keeps old
 // /#changelog links landing on the line that links the CHANGELOG.
@@ -64,7 +74,7 @@ var landingHeadings = []string{
 
 // landingSrcs is every src= value; landingLinkHrefs is every <link href>.
 var (
-	landingSrcs      = []string{"images/console-dashboard.png", "images/task-detail.png", "images/swagger.png"}
+	landingSrcs      = []string{"videos/BinlogServer-en.jpg", "images/console-dashboard.png", "images/task-detail.png", "images/swagger.png"}
 	landingLinkHrefs = []string{
 		"https://fonts.googleapis.com",
 		"https://fonts.gstatic.com",
@@ -111,6 +121,7 @@ var (
 	}
 	landingIDPattern      = regexp.MustCompile(`(?i)\bid\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))`)
 	landingSrcPattern     = regexp.MustCompile(`(?i)\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))`)
+	landingFilmPattern    = regexp.MustCompile(`\bfilm(?:Poster|File):\s*(?:"([^"]*)"|'([^']*)'|([^\s,]+))`)
 	landingLinkPattern    = regexp.MustCompile(`(?i)<link\b[^>]*>`)
 	landingHrefPattern    = regexp.MustCompile(`(?i)\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))`)
 	landingSectionPattern = regexp.MustCompile(`(?i)<section\b`)
@@ -145,11 +156,28 @@ func checkLanding(fsys fs.FS, ver string) []string {
 		if err != nil || d.IsDir() {
 			return err
 		}
+		if d.Name() == ".DS_Store" { // Finder metadata, ignored by Git
+			return nil
+		}
+		files = append(files, p)
+		if slices.Contains(landingFilm, p) {
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			limit := int64(landingPosterMaxBytes)
+			if strings.HasSuffix(p, ".mp4") {
+				limit = landingVideoMaxBytes
+			}
+			if !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > limit {
+				bad("%s must be a regular file of 1 to %d bytes, got %d bytes", p, limit, info.Size())
+			}
+			return nil
+		}
 		b, err := fs.ReadFile(fsys, p)
 		if err != nil {
 			return err
 		}
-		files = append(files, p)
 		total += len(b)
 		if !strings.HasSuffix(p, ".png") {
 			texts[p] = string(b)
@@ -161,7 +189,7 @@ func checkLanding(fsys fs.FS, ver string) []string {
 	}
 	sort.Strings(files)
 	if !slices.Equal(files, landingFiles) {
-		bad("%s holds %v, want exactly %v: one self-contained page plus its screenshots; add a file by listing it in landingFiles", landingDir, files, landingFiles)
+		bad("%s holds %v, want exactly %v: one page with local screenshots and demo; add a file by listing it in landingFiles", landingDir, files, landingFiles)
 	}
 	if total > landingMaxBytes {
 		bad("%s is %d bytes in total, over the %d-byte bound: %s", landingDir, total, landingMaxBytes, why)
@@ -196,7 +224,7 @@ func checkLanding(fsys fs.FS, ver string) []string {
 				bad("%s (%s) holds a %d-character hex run %.16s…; checksums belong in checksums.txt, which the install steps verify", name, view.label, len(m), m)
 			}
 			if m := landingNetPattern.FindString(view.text); m != "" {
-				bad("%s (%s) loads something at runtime (%q); the page loads nothing beyond its screenshots and fonts", name, view.label, m)
+				bad("%s (%s) loads something at runtime (%q); the page loads only its screenshots, fonts and demo", name, view.label, m)
 			}
 		}
 		for _, re := range landingDatePatterns {
@@ -213,6 +241,9 @@ func checkLanding(fsys fs.FS, ver string) []string {
 	}
 
 	visible := landingCommentPattern.ReplaceAllString(page, "")
+	if media := attrValues(landingFilmPattern, visible); !slices.Equal(media, landingFilm) {
+		bad("%s film assets are %v, want %v in EN and zh order", landingHTML, media, landingFilm)
+	}
 	for _, site := range landingVersionSites(ver) {
 		if !strings.Contains(visible, site) {
 			bad("%s lacks %q outside HTML comments; set the version in these sites only", landingHTML, site)
@@ -234,7 +265,7 @@ func checkLanding(fsys fs.FS, ver string) []string {
 	}
 	for _, src := range attrValues(landingSrcPattern, page) {
 		if !slices.Contains(landingSrcs, src) {
-			bad("%s loads src=%q; only the screenshots %v may load", landingHTML, src, landingSrcs)
+			bad("%s loads src=%q; only the local images %v may load", landingHTML, src, landingSrcs)
 		}
 	}
 	for _, tag := range landingLinkPattern.FindAllString(page, -1) {
@@ -357,6 +388,11 @@ func TestLandingGuardRejects(t *testing.T) {
 
 		// One case per rule.
 		{"file set: _redirects removed", drop("_redirects"), "", "want exactly"},
+		{"film: missing Chinese video", drop("videos/BinlogServer-zh-CN.mp4"), "", "want exactly"},
+		{"film: wrong language", replace("filmFile: 'videos/BinlogServer-zh-CN.mp4'", "filmFile: 'videos/BinlogServer-en.mp4'"), "", "film assets are"},
+		{"film: empty video", put("videos/BinlogServer-en.mp4", ""), "", "got 0 bytes"},
+		{"film: oversized video", put("videos/BinlogServer-en.mp4", strings.Repeat("x", landingVideoMaxBytes+1)), "", "10485760 bytes"},
+		{"film: oversized poster", put("videos/BinlogServer-zh-CN.jpg", strings.Repeat("x", landingPosterMaxBytes+1)), "", "262144 bytes"},
 		{"size: page over 96 KiB", inject("<!--" + strings.Repeat("x", 20000) + "-->"), "", "bytes, over the 98304-byte bound"},
 		{"size: tree over 700 KiB", put("images/swagger.png", strings.Repeat("x", 300000)), "", "bytes in total"},
 		{"version: four-part non-address", inject(`<p>` + ver + `.1</p>`), "", `names "` + ver + `.1"`},
