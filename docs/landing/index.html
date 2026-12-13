@@ -197,6 +197,18 @@
       transition: background var(--transition), color var(--transition);
     }
     .film-play:is(:hover, :focus-visible) svg { background: var(--accent); color: var(--bg); }
+    .film-play[aria-busy="true"] { cursor: progress; }
+    .film-play[aria-busy="true"] svg {
+      color: transparent;
+      background: var(--bg);
+      border: 3px solid var(--border);
+      border-top-color: var(--accent);
+      animation: loading-film 1s linear infinite;
+    }
+    @keyframes loading-film { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) {
+      .film-play[aria-busy="true"] svg { animation: none; }
+    }
     .film-play .mono { font-size: .8rem; }
     .btn-primary {
       padding: 12px 28px;
@@ -1171,6 +1183,7 @@ into a production control plane</h2>
         filmTitle: 'Before the Delete',
         filmLabel: 'BinlogServer demo: Before the Delete',
         filmPlay: 'Play Before the Delete, 27 seconds',
+        filmLoading: 'Loading video…',
         filmRetry: 'Video unavailable. Try again',
         filmPoster: 'videos/BinlogServer-en.jpg',
         filmFile: 'videos/BinlogServer-en.mp4',
@@ -1335,6 +1348,7 @@ into a production control plane</h2>
         filmTitle: '误删之前',
         filmLabel: 'BinlogServer 产品演示《误删之前》',
         filmPlay: '播放《误删之前》，时长 27 秒',
+        filmLoading: '正在加载视频…',
         filmRetry: '视频加载失败，点击重试',
         filmPoster: 'videos/BinlogServer-zh-CN.jpg',
         filmFile: 'videos/BinlogServer-zh-CN.mp4',
@@ -1489,44 +1503,84 @@ into a production control plane</h2>
     const root = document.getElementById('i18n-root');
     const film = document.querySelector('.hero-film video');
     const filmPlay = document.querySelector('.film-play');
-    film.addEventListener('error', () => {
-      const retry = translations[document.querySelector('.lang-btn.active').dataset.lang].filmRetry;
-      const focused = document.activeElement === film;
+    let pendingFilm;
+    let filmURL;
+
+    const resetFilm = () => {
+      film.pause();
       film.controls = false;
       film.removeAttribute('src');
       film.load();
+      if (filmURL) URL.revokeObjectURL(filmURL);
+      filmURL = null;
+      filmPlay.hidden = false;
+    };
+
+    const filmError = () => {
+      const retry = translations[document.querySelector('.lang-btn.active').dataset.lang].filmRetry;
+      const focused = document.activeElement === film;
+      resetFilm();
       filmPlay.querySelector('[data-i18n]').textContent = retry;
       filmPlay.setAttribute('aria-label', retry);
-      filmPlay.hidden = false;
       if (focused) filmPlay.focus({ preventScroll: true });
-    });
+    };
+    film.addEventListener('error', filmError);
+
+    const loadFilm = async (content, position, playing) => {
+      pendingFilm?.request.abort();
+      const request = new AbortController();
+      const { signal } = request;
+      pendingFilm = { request, position, playing };
+      resetFilm();
+      filmPlay.setAttribute('aria-busy', 'true');
+      filmPlay.setAttribute('aria-label', content.filmLoading);
+      filmPlay.querySelector('[data-i18n]').textContent = content.filmLoading;
+      try {
+        // Pages serves the full MP4 for range requests. A blob lets Chrome seek
+        // even on a cold load. Local file previews can seek directly.
+        if (location.protocol !== 'file:') {
+          const response = await fetch(content.filmFile, { signal });
+          if (!response.ok) throw new Error(response.statusText);
+          const blob = await response.blob();
+          if (signal.aborted) return;
+          filmURL = URL.createObjectURL(blob);
+        }
+        const focused = document.activeElement === filmPlay;
+        filmPlay.hidden = true;
+        film.controls = true;
+        film.preload = 'metadata';
+        film.setAttribute('src', filmURL || content.filmFile);
+        film.currentTime = position;
+        if (focused) film.focus({ preventScroll: true });
+        if (playing) film.play().catch(() => { /* Native controls remain available. */ });
+      } catch {
+        if (!signal.aborted) filmError();
+      } finally {
+        if (!signal.aborted) {
+          pendingFilm = null;
+          filmPlay.removeAttribute('aria-busy');
+        }
+      }
+    };
 
     filmPlay.addEventListener('click', (event) => {
       if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
-      filmPlay.hidden = true;
-      film.controls = true;
-      film.setAttribute('src', filmPlay.href);
-      film.focus({ preventScroll: true });
-      film.play().catch(() => { /* Native controls remain available. */ });
+      if (!pendingFilm) loadFilm(translations[document.querySelector('.lang-btn.active').dataset.lang], 0, true);
     });
 
     const localizeFilm = (content) => {
+      const changed = filmPlay.getAttribute('href') !== content.filmFile;
       film.poster = content.filmPoster;
       filmPlay.href = content.filmFile;
-      if (!film.hasAttribute('src') || film.currentSrc === filmPlay.href) return;
-      const position = film.ended ? 0 : film.currentTime;
-      const playing = !film.paused;
-      film.preload = 'metadata';
-      film.setAttribute('src', filmPlay.href);
-      film.currentTime = position;
-      if (playing) film.play().catch(() => { /* Resume manually if required. */ });
+      if (changed && (pendingFilm || film.hasAttribute('src'))) {
+        loadFilm(content, pendingFilm?.position ?? (film.ended ? 0 : film.currentTime), pendingFilm?.playing ?? !film.paused);
+      }
     };
 
     const applyLanguage = (lang) => {
       const content = translations[lang] || translations.en;
       document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
-      localizeFilm(content);
       document.title = content.pageTitle;
       const description = document.querySelector('meta[name="description"]');
       if (description) description.setAttribute('content', content.pageDescription);
@@ -1547,6 +1601,7 @@ into a production control plane</h2>
         button.setAttribute('aria-pressed', isActive ? 'true' : 'false');
       });
 
+      localizeFilm(content);
       try {
         localStorage.setItem('binlogserver-lang', lang);
       } catch { /* The player also works without persistent storage. */ }

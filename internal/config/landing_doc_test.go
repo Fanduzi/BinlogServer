@@ -202,6 +202,11 @@ func checkLanding(fsys fs.FS, ver string) []string {
 	inSource, inText := 0, 0
 	for _, name := range sortedKeys(texts) {
 		raw := texts[name]
+		// Only the player may request the two local filmFile values checked below.
+		// Keep all other calls, including a second copy, in both scans.
+		if name == landingHTML {
+			raw = strings.Replace(raw, "fetch(content.filmFile, { signal })", "content.filmFile", 1)
+		}
 		// Text with tags removed, entities decoded, and whitespace, quotes and
 		// + dropped, so values split across lines, tags or JS string concatenation
 		// read as one run.
@@ -390,6 +395,8 @@ func TestLandingGuardRejects(t *testing.T) {
 		{"file set: _redirects removed", drop("_redirects"), "", "want exactly"},
 		{"film: missing Chinese video", drop("videos/BinlogServer-zh-CN.mp4"), "", "want exactly"},
 		{"film: wrong language", replace("filmFile: 'videos/BinlogServer-zh-CN.mp4'", "filmFile: 'videos/BinlogServer-en.mp4'"), "", "film assets are"},
+		{"film: remote video", replace("filmFile: 'videos/BinlogServer-en.mp4'", "filmFile: 'https://example.com/demo.mp4'"), "", "film assets are"},
+		{"film: second request site", inject(`<script>fetch(content.filmFile, { signal })</script>`), "", `loads something at runtime ("fetch")`},
 		{"film: empty video", put("videos/BinlogServer-en.mp4", ""), "", "got 0 bytes"},
 		{"film: oversized video", put("videos/BinlogServer-en.mp4", strings.Repeat("x", landingVideoMaxBytes+1)), "", "10485760 bytes"},
 		{"film: oversized poster", put("videos/BinlogServer-zh-CN.jpg", strings.Repeat("x", landingPosterMaxBytes+1)), "", "262144 bytes"},
