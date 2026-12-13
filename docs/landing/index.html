@@ -99,6 +99,7 @@
     .nav-actions { display: flex; align-items: center; gap: 14px; }
     .nav-lang {
       display: inline-flex; align-items: center; gap: 8px;
+      white-space: nowrap;
       color: var(--muted); font-size: 0.82rem;
       border: 1px solid var(--border); border-radius: 999px; padding: 4px 10px;
       background: rgba(255,255,255,0.02);
@@ -120,7 +121,7 @@
 
     p code, td code, li code { font-family: 'IBM Plex Mono', monospace; font-size: 0.85em; color: var(--text); background: rgba(110,118,129,0.15); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
     .hero {
-      padding: 150px 0 90px;
+      padding: 128px 0 72px;
       text-align: center;
       position: relative;
       overflow: hidden;
@@ -133,31 +134,70 @@
       background: radial-gradient(ellipse at center, rgba(88,166,255,0.08) 0%, transparent 70%);
       pointer-events: none;
     }
-    .hero-badge { margin-bottom: 24px; }
+    .hero-intro {
+      display: grid;
+      grid-template-columns: 45fr 55fr;
+      gap: 44px;
+      align-items: center;
+      margin-bottom: 48px;
+      text-align: left;
+    }
+    .hero-badge { margin-bottom: 20px; }
     .hero h1 {
-      font-size: clamp(2.6rem, 5.5vw, 4.2rem);
+      font-size: clamp(2rem, 4.2vw, 2.85rem);
       font-weight: 900;
       letter-spacing: -0.04em;
       line-height: 1.1;
-      margin-bottom: 24px;
+      margin-bottom: 20px;
       background: linear-gradient(135deg, #e6edf3 30%, #79c0ff 100%);
       -webkit-background-clip: text;
       -webkit-text-fill-color: transparent;
       background-clip: text;
       white-space: pre-line;
-      max-width: 920px;
-      margin-left: auto;
-      margin-right: auto;
+      text-wrap: balance;
     }
+    html:lang(zh) .hero h1 { font-size: clamp(1.5rem, 3.19vw, 2.15rem); line-height: 1.32; }
     .hero-sub {
-      font-size: clamp(1rem, 2.2vw, 1.18rem);
+      font-size: 1rem;
       color: var(--muted);
-      max-width: 800px;
-      margin: 0 auto 36px;
+      margin: 0 auto 28px;
       line-height: 1.75;
       white-space: pre-line;
+      text-wrap: pretty;
     }
     .hero-actions { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin-bottom: 40px; }
+    .hero-intro .hero-actions { justify-content: flex-start; margin-bottom: 0; }
+    .hero-film {
+      position: relative;
+      min-width: 0;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: #060c17;
+      box-shadow: 0 20px 52px rgba(0,0,0,.3);
+    }
+    .hero-film video { display: block; width: 100%; height: auto; aspect-ratio: 16/9; }
+    .hero-film noscript img { position: absolute; inset: 0; width: 100%; }
+    .hero-film:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 4px; }
+    .film-play {
+      position: absolute; inset: 0;
+      display: flex; justify-content: space-between; align-items: flex-end;
+      padding: clamp(12px, 2vw, 20px);
+      background: linear-gradient(transparent 66%, rgba(0,0,0,.72));
+      color: var(--text); text-decoration: none;
+      font-size: .88rem; font-weight: 600;
+    }
+    .film-play[hidden] { display: none; }
+    .film-play svg {
+      position: absolute; inset: 0; margin: auto;
+      width: clamp(44px, 12%, 64px); height: auto;
+      padding: clamp(12px, 3.25%, 18px);
+      border-radius: 50%; border: 1px solid rgba(255,255,255,.55);
+      background: rgba(13,30,55,.8); color: white;
+      transition: background var(--transition), color var(--transition);
+    }
+    .film-play:is(:hover, :focus-visible) svg { background: var(--accent); color: var(--bg); }
+    .film-play .mono { font-size: .8rem; }
     .btn-primary {
       padding: 12px 28px;
       background: var(--accent); color: #0d1117;
@@ -181,7 +221,6 @@
       border: 1px solid var(--border);
       border-radius: var(--radius);
       padding: 20px 28px;
-      max-width: 760px;
       margin: 0 auto;
       text-align: left;
       position: relative;
@@ -552,6 +591,9 @@
     }
 
     @media (max-width: 980px) {
+      .hero-intro { grid-template-columns: 1fr; gap: 32px; text-align: center; margin: 0 auto 32px; max-width: 720px; }
+      .hero-intro .hero-actions { justify-content: center; }
+      html:lang(zh) .hero h1 { font-size: clamp(1.35rem, 6.6vw, 2.35rem); }
       .card-grid,
       .gallery-grid,
       .surface-grid,
@@ -571,12 +613,19 @@
       .trust-grid,
       .step-grid,
       .footer-grid { grid-template-columns: 1fr; }
-      .hero { padding: 120px 0 60px; }
+      .hero { padding: 100px 0 60px; }
+      .hero h1 { font-size: clamp(1.65rem, 8vw, 2rem); }
+      .hero-intro .hero-actions a { padding: 11px 15px; font-size: .9rem; }
       .pipeline { flex-direction: column; }
       .pipeline-arrow { transform: rotate(90deg); }
+      nav .container { gap: 8px; padding-inline: 16px; }
       .nav-actions { gap: 8px; }
       .nav-cta { padding: 7px 12px; }
       .footer-bottom { flex-direction: column; align-items: flex-start; }
+    }
+    @media (max-width: 380px) {
+      nav .nav-logo-icon { display: none; }
+      .hero-intro .hero-actions a { padding-inline: 10px; font-size: .85rem; }
     }
   </style>
 </head>
@@ -608,15 +657,27 @@
 
     <section class="hero">
       <div class="container" style="position:relative;">
-        <div class="hero-badge">
-          <span class="tag tag-new" data-i18n="heroBadge">v1.0.1 — latest release</span>
-        </div>
-        <h1 data-i18n="heroTitle">Centralized MySQL Binlog Backup
-Control Plane</h1>
-        <p class="hero-sub" data-i18n="heroSub">Continuous replication with local fsync-backed checkpoints, multi-worker lease failover, and decoupled S3 archiving. Built for MySQL DBAs who need deterministic RPO and real operational control — not fragile shell scripts.</p>
-        <div class="hero-actions">
-          <a href="#deployment" class="btn-primary" data-i18n="heroPrimary">Quick Start</a>
-          <a href="#console" class="btn-secondary" data-i18n="heroSecondary">Inspect Live Console</a>
+        <div class="hero-intro">
+          <div>
+            <div class="hero-badge">
+              <span class="tag tag-new" data-i18n="heroBadge">v1.0.1 — latest release</span>
+            </div>
+            <h1 data-i18n="heroTitle">Centralized MySQL Binlog Backup Control Plane</h1>
+            <p class="hero-sub" data-i18n="heroSub">Continuous replication with local fsync-backed checkpoints, multi-worker lease failover, and decoupled S3 archiving. Built for MySQL DBAs who need deterministic RPO and real operational control — not fragile shell scripts.</p>
+            <div class="hero-actions">
+              <a href="#deployment" class="btn-primary" data-i18n="heroPrimary">Quick Start</a>
+              <a href="#console" class="btn-secondary" data-i18n="heroSecondary">Inspect Live Console</a>
+            </div>
+          </div>
+          <div class="hero-film">
+            <video width="1920" height="1080" playsinline preload="none" data-i18n-aria-label="filmLabel" aria-label="BinlogServer demo: Before the Delete"></video>
+            <noscript><img src="videos/BinlogServer-en.jpg" alt="" /></noscript>
+            <a class="film-play" href="videos/BinlogServer-en.mp4" data-i18n-aria-label="filmPlay" aria-label="Play Before the Delete, 27 seconds">
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 3.8a1 1 0 0 1 1.5-.86l14 8.2a1 1 0 0 1 0 1.72l-14 8.2A1 1 0 0 1 6 20.2Z"/></svg>
+              <span data-i18n="filmTitle">Before the Delete</span>
+              <span class="mono">0:27</span>
+            </a>
+          </div>
         </div>
         <div class="hero-code">
           <code data-i18n="heroCode">DURABILITY    Local fsync precedes checkpoint advance (zero optimistic progress)
@@ -1106,7 +1167,13 @@ into a production control plane</h2>
         navChangelog: 'Checklist',
         navCta: 'Releases',
         heroBadge: 'v{ver} — latest release',
-        heroTitle: 'Centralized MySQL Binlog Backup\nControl Plane',
+        heroTitle: 'Centralized MySQL Binlog Backup Control Plane',
+        filmTitle: 'Before the Delete',
+        filmLabel: 'BinlogServer demo: Before the Delete',
+        filmPlay: 'Play Before the Delete, 27 seconds',
+        filmRetry: 'Video unavailable. Try again',
+        filmPoster: 'videos/BinlogServer-en.jpg',
+        filmFile: 'videos/BinlogServer-en.mp4',
         heroSub: 'Continuous replication with local fsync-backed checkpoints, multi-worker lease failover, and decoupled S3 archiving. Built for MySQL DBAs who need deterministic RPO and real operational control — not fragile shell scripts.',
         heroPrimary: 'Quick Start',
         heroSecondary: 'Inspect Live Console',
@@ -1265,6 +1332,12 @@ into a production control plane</h2>
         navCta: '下载发布包',
         heroBadge: 'v{ver} — 最新发布版本',
         heroTitle: '面向生产环境的集中式\nMySQL Binlog 备份控制平面',
+        filmTitle: '误删之前',
+        filmLabel: 'BinlogServer 产品演示《误删之前》',
+        filmPlay: '播放《误删之前》，时长 27 秒',
+        filmRetry: '视频加载失败，点击重试',
+        filmPoster: 'videos/BinlogServer-zh-CN.jpg',
+        filmFile: 'videos/BinlogServer-zh-CN.mp4',
         heroSub: '基于本地 fsync 强一致检查点、多节点租约故障切换与解耦 S3 归档的持续备份服务。专为关注确定性 RPO、状态可见与可靠故障恢复的 MySQL DBA 设计，告别脆弱的散装脚本。',
         heroPrimary: '快速安装',
         heroSecondary: '查看控制台界面',
@@ -1414,9 +1487,46 @@ into a production control plane</h2>
     // The release version lives once, in <html data-version>; strings use {ver}.
     const version = document.documentElement.dataset.version;
     const root = document.getElementById('i18n-root');
+    const film = document.querySelector('.hero-film video');
+    const filmPlay = document.querySelector('.film-play');
+    film.addEventListener('error', () => {
+      const retry = translations[document.querySelector('.lang-btn.active').dataset.lang].filmRetry;
+      const focused = document.activeElement === film;
+      film.controls = false;
+      film.removeAttribute('src');
+      film.load();
+      filmPlay.querySelector('[data-i18n]').textContent = retry;
+      filmPlay.setAttribute('aria-label', retry);
+      filmPlay.hidden = false;
+      if (focused) filmPlay.focus({ preventScroll: true });
+    });
+
+    filmPlay.addEventListener('click', (event) => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      filmPlay.hidden = true;
+      film.controls = true;
+      film.setAttribute('src', filmPlay.href);
+      film.focus({ preventScroll: true });
+      film.play().catch(() => { /* Native controls remain available. */ });
+    });
+
+    const localizeFilm = (content) => {
+      film.poster = content.filmPoster;
+      filmPlay.href = content.filmFile;
+      if (!film.hasAttribute('src') || film.currentSrc === filmPlay.href) return;
+      const position = film.ended ? 0 : film.currentTime;
+      const playing = !film.paused;
+      film.preload = 'metadata';
+      film.setAttribute('src', filmPlay.href);
+      film.currentTime = position;
+      if (playing) film.play().catch(() => { /* Resume manually if required. */ });
+    };
+
     const applyLanguage = (lang) => {
       const content = translations[lang] || translations.en;
       document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      localizeFilm(content);
       document.title = content.pageTitle;
       const description = document.querySelector('meta[name="description"]');
       if (description) description.setAttribute('content', content.pageDescription);
@@ -1437,7 +1547,9 @@ into a production control plane</h2>
         button.setAttribute('aria-pressed', isActive ? 'true' : 'false');
       });
 
-      localStorage.setItem('binlogserver-lang', lang);
+      try {
+        localStorage.setItem('binlogserver-lang', lang);
+      } catch { /* The player also works without persistent storage. */ }
     };
 
     const switchLanguage = (lang) => {
@@ -1448,7 +1560,10 @@ into a production control plane</h2>
       }, 80);
     };
 
-    const savedLanguage = localStorage.getItem('binlogserver-lang');
+    let savedLanguage;
+    try {
+      savedLanguage = localStorage.getItem('binlogserver-lang');
+    } catch { /* Use the browser language. */ }
     const preferredLanguage = savedLanguage || (navigator.language && navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en');
     applyLanguage(preferredLanguage);
 
