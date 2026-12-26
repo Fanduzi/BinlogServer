@@ -12,6 +12,9 @@ Maintenance rules:
 
 ## [Unreleased]
 
+### Changed
+- 将项目许可证由 Apache 2.0 切换为 `MITNC-1.1`（MIT + No Capture，SPDX `LicenseRef-MITNC-1.1`，源码可用协议），并同步更新 `LICENSE`、`README.md`、`README_ZH.md`、官网落地页、`Dockerfile`/GHCR OCI 镜像标签与 `console/package.json`。
+
 ## [v1.0.1] - 2026-12-13
 
 发布说明：`docs/releases/release-notes-v1.0.1.md` / `docs/releases/v1.0.1.zh-CN.md`。无新迁移（Schema 下限保持 11），无配置变更。

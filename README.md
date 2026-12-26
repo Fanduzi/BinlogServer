@@ -20,7 +20,7 @@
 
 [![Release](https://img.shields.io/github/v/release/Fanduzi/BinlogServer?display_name=tag)](https://github.com/Fanduzi/BinlogServer/releases)
 ![Platform](https://img.shields.io/badge/platform-darwin%20amd64%20%7C%20darwin%20arm64%20%7C%20linux%20amd64%20%7C%20linux%20arm64-blue)
-[![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](LICENSE)
 
 [![English](https://img.shields.io/badge/docs-English-blue.svg)](README.md)
 [![中文](https://img.shields.io/badge/docs-中文-inactive.svg)](README_ZH.md)
@@ -122,7 +122,7 @@ binlog-server_1.0.1_linux_amd64/
   README.md                      # English documentation
   README_ZH.md                   # Chinese documentation
   CHANGELOG.md                   # Release history
-  LICENSE                        # Apache 2.0 license
+  LICENSE                        # MITNC-1.1 source-available license
   config.example.yaml            # Annotated configuration reference
   config.production.example.yaml # Hardened production baseline
   docs/guide/                    # Operator guide, including on-disk replay
