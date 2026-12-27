@@ -19,7 +19,7 @@
 
 [![Release](https://img.shields.io/github/v/release/Fanduzi/BinlogServer?display_name=tag)](https://github.com/Fanduzi/BinlogServer/releases)
 ![Platform](https://img.shields.io/badge/platform-darwin%20amd64%20%7C%20darwin%20arm64%20%7C%20linux%20amd64%20%7C%20linux%20arm64-blue)
-[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](LICENSE)
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
 [![English](https://img.shields.io/badge/docs-English-inactive.svg)](README.md)
 [![中文](https://img.shields.io/badge/docs-中文-blue.svg)](README_ZH.md)
@@ -121,7 +121,7 @@ binlog-server_1.0.1_linux_amd64/
   README.md                      # 英文文档
   README_ZH.md                   # 中文文档
   CHANGELOG.md                   # 版本更新记录
-  LICENSE                        # MITNC-1.1 源码可用协议
+  LICENSE                        # Apache 2.0 开源协议
   config.example.yaml            # 完整参数参考配置
   config.production.example.yaml # 生产安全推荐模板
   docs/guide/                    # 运维指南，含本地分段回放

@@ -31,8 +31,6 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 
 FROM alpine:3.21
 
-LABEL org.opencontainers.image.licenses="LicenseRef-MITNC-1.1"
-
 RUN apk add --no-cache ca-certificates tzdata && \
     addgroup -g 1000 -S binlog && \
     adduser -u 1000 -S -G binlog binlog && \
@@ -42,7 +40,6 @@ RUN apk add --no-cache ca-certificates tzdata && \
 COPY --from=builder /out/binlog-server /usr/local/bin/binlog-server
 COPY --from=builder /out/migrate /usr/local/bin/migrate
 COPY --from=builder --chown=binlog:binlog /src/migrations /app/migrations
-COPY --chown=binlog:binlog LICENSE /app/LICENSE
 
 WORKDIR /app
 USER binlog
