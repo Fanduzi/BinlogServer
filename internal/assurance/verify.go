@@ -264,6 +264,8 @@ type Report struct {
 	ChainChecked bool
 	// CatalogComplete is Options.CatalogComplete: rows was the whole catalog.
 	CatalogComplete bool
+	// LocalSkipped is Options.SkipLocal: local disk was not inspected this pass.
+	LocalSkipped bool
 	// Bytes is what this pass paid for: LocalBytes plus ObjectBytes. With a
 	// budget it equals what this pass charged to it.
 	Bytes       int64
@@ -314,6 +316,8 @@ type Options struct {
 	LastVerified       map[string]time.Time
 	LastRead           map[string]ReadMark
 	CatalogComplete    bool
+	// SkipLocal runs an object-only verification pass without reading dir.
+	SkipLocal bool
 	// DeepAuditEvery performs a full-GET deep audit on 1 in N routine segments
 	// even when S3 returns native x-amz-checksum-sha256 (0 defaults to 100;
 	// <0 disables sampled GETs). Forced rechecks and parse-needed rows always GET.
@@ -549,7 +553,7 @@ func Verify(ctx context.Context, dir string, rows []VerifyRow, objects ObjectSto
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	rep = Report{Coverage: map[string]Coverage{}, VerifiedAt: map[string]time.Time{}, Read: map[string]ReadMark{}, CatalogComplete: opt.CatalogComplete, catalog: map[string]bool{}}
+	rep = Report{Coverage: map[string]Coverage{}, VerifiedAt: map[string]time.Time{}, Read: map[string]ReadMark{}, CatalogComplete: opt.CatalogComplete, LocalSkipped: opt.SkipLocal, catalog: map[string]bool{}}
 	for _, row := range rows {
 		rep.catalog[row.Name] = true
 	}
@@ -607,19 +611,9 @@ func (p *pass) outOfTime(err error) bool {
 // a body and marks what may be read.
 func (p *pass) free(dir string, rows []VerifyRow) ([]*seg, bool, error) {
 	rep := p.rep
-	present := map[string]bool{}
-	entries, listErr := binlog.ReadDir(dir)
+	present, listErr := p.readLocalDir(dir)
 	listed := listErr == nil
-	if listed {
-		for _, e := range entries {
-			if !e.IsDir() {
-				present[e.Name()] = true
-			}
-		}
-	} else {
-		rep.LocalErr = listErr
-	}
-	localClean := listed
+	localClean := listed && !p.opt.SkipLocal
 	timeUp := false
 	var fails []statFail
 	stats := 0
@@ -628,6 +622,8 @@ func (p *pass) free(dir string, rows []VerifyRow) ([]*seg, bool, error) {
 		s := &seg{row: row, path: filepath.Join(dir, row.Name), last: p.opt.LastVerified[row.Name]}
 		noDigest := strings.TrimSpace(row.SHA256) == ""
 		switch {
+		case p.opt.SkipLocal:
+			s.cov.Local = p.skippedLocalCheck(row)
 		case !listed:
 			s.cov.Local = Check{Method: MethodSkipped, Reason: "task directory not listed: " + listErr.Error()}
 		case !present[row.Name]:
@@ -1210,6 +1206,9 @@ func (p *pass) hashObject(w work) error {
 	// An open VERIFY_FAILED with no local file left can only close on the
 	// object: parse it while hashing, from the same bytes (design §6.2).
 	parse := source == "catalog" && s.cov.Local.Method == MethodAbsent && p.openKind(row.Name, KindVerifyFailed)
+	if p.opt.SkipLocal {
+		parse = false
+	}
 	if p.tryVerifyObjectChecksum(w, digest, source, parse) {
 		return nil
 	}
@@ -1360,6 +1359,9 @@ func Closures(previous []Finding, rep Report) []Closure {
 func closes(f Finding, rep Report) string {
 	if rep.CatalogComplete && f.Subject != "" && !rep.catalog[f.Subject] && rowScoped(f.Kind) {
 		return ReasonRowRemoved
+	}
+	if rep.LocalSkipped && localOnlyFinding(f.Kind) {
+		return ""
 	}
 	cov, ok := rep.Coverage[f.Subject]
 	switch f.Kind {

@@ -257,7 +257,8 @@ func (v *Verifier) Pass(ctx context.Context, now time.Time) {
 		ctx, cancel = context.WithTimeout(ctx, deadline)
 		defer cancel()
 	}
-	tasks := v.sched.ListTasks()
+	v.sched.prepareClusterVerifyPass(ctx)
+	tasks := v.sched.verifyTasks(ctx)
 	sort.Slice(tasks, func(i, j int) bool { return tasks[i].ID < tasks[j].ID })
 	live := map[string]bool{}
 	for _, task := range tasks {
@@ -363,6 +364,7 @@ func (v *Verifier) passTask(ctx context.Context, taskID string, now time.Time) (
 			return
 		}
 	}
+	skipLocal := v.skipLocalFor(ctx, taskID)
 	files, err := v.sched.ListFiles(taskID, segmentInventoryLimit)
 	if err != nil {
 		zap.L().Warn(fmt.Sprintf("verifier: list catalog task=%s: %v", taskID, err))
@@ -376,7 +378,8 @@ func (v *Verifier) passTask(ctx context.Context, taskID string, now time.Time) (
 	}
 	dir, _ := taskBinlogDir(v.cfg.DataDir, taskID)
 	rows := verifyRowsFromCatalog(files, markers)
-	opt := v.options(taskID, now)
+	open := v.sched.openVerifyFindings(ctx, taskID)
+	opt := v.options(taskID, now, open, skipLocal)
 	rep, err := assurance.Verify(ctx, dir, rows, v.cfg.Objects, nil, opt)
 	checked = true
 	bytes = rep.LocalBytes + rep.ObjectBytes
@@ -388,8 +391,8 @@ func (v *Verifier) passTask(ctx context.Context, taskID string, now time.Time) (
 		zap.L().Warn(fmt.Sprintf("verifier: task=%s: %v", taskID, err))
 		return
 	}
-	opened = v.newlyOpened(taskID, rep)
-	v.apply(taskID, rep)
+	opened = v.newlyOpened(open, rep)
+	v.apply(taskID, open, rep)
 	v.remember(taskID, rep)
 	if !errors.Is(err, context.Canceled) {
 		v.note(taskID, now, rep)
@@ -397,11 +400,11 @@ func (v *Verifier) passTask(ctx context.Context, taskID string, now time.Time) (
 	return
 }
 
-// newlyOpened counts findings this report adds. A finding already in the
-// book is not opened again, even when Verify names it on every later pass.
-func (v *Verifier) newlyOpened(taskID string, rep assurance.Report) int {
+// newlyOpened counts findings this report adds. A finding already open
+// is not opened again, even when Verify names it on every later pass.
+func (v *Verifier) newlyOpened(open []Finding, rep assurance.Report) int {
 	before := map[string]struct{}{}
-	for _, f := range v.sched.openBookFindings(taskID) {
+	for _, f := range open {
 		before[string(f.Kind)+"\x00"+f.Subject] = struct{}{}
 	}
 	n := 0
@@ -457,14 +460,14 @@ func objectPassCause(taskID, bucket string, rows []assurance.VerifyRow, rep assu
 	return msg + ": " + reason
 }
 
-func (v *Verifier) options(taskID string, now time.Time) assurance.Options {
+func (v *Verifier) options(taskID string, now time.Time, open []Finding, skipLocal bool) assurance.Options {
 	v.mu.Lock()
 	st := v.state.Tasks[taskID]
 	v.mu.Unlock()
 	opt := assurance.Options{
 		Now: now, RotationPeriods: v.cfg.RotationPeriods, RecentSharePercent: v.cfg.RecentSharePercent,
 		Period: v.cfg.Every, Recent: v.cfg.ObjectRecent, PassBytes: v.cfg.PassMaxBytes,
-		Budget: v.budget, CatalogComplete: true,
+		Budget: v.budget, CatalogComplete: true, SkipLocal: skipLocal,
 		LastVerified: map[string]time.Time{}, LastRead: map[string]assurance.ReadMark{},
 	}
 	for name, at := range st.LastVerified {
@@ -473,7 +476,7 @@ func (v *Verifier) options(taskID string, now time.Time) assurance.Options {
 	for name, mark := range st.LastRead {
 		opt.LastRead[name] = mark
 	}
-	for _, f := range v.sched.openBookFindings(taskID) {
+	for _, f := range open {
 		kind := string(f.Kind)
 		opt.OpenFindings = append(opt.OpenFindings, assurance.Finding{
 			Kind: kind, Subject: verifierOpenSubject(kind, f.Subject),
@@ -483,7 +486,7 @@ func (v *Verifier) options(taskID string, now time.Time) assurance.Options {
 	return opt
 }
 
-func (v *Verifier) apply(taskID string, rep assurance.Report) {
+func (v *Verifier) apply(taskID string, open []Finding, rep assurance.Report) {
 	for _, f := range rep.Findings {
 		v.sched.Report(Finding{
 			TaskID: taskID, Kind: FindingKind(f.Kind), Subject: verifierStoreSubject(f.Kind, f.Subject),
@@ -491,7 +494,8 @@ func (v *Verifier) apply(taskID string, rep assurance.Report) {
 		})
 	}
 	for _, c := range rep.Closed {
-		v.sched.ResolveWithReason(taskID, FindingKind(c.Finding.Kind), verifierStoreSubject(c.Finding.Kind, c.Finding.Subject), c.Reason)
+		subject := verifierStoreSubject(c.Finding.Kind, c.Finding.Subject)
+		v.sched.resolveVerifyFinding(taskID, FindingKind(c.Finding.Kind), subject, c.Reason, open)
 	}
 }
 
@@ -814,18 +818,4 @@ func sweepVerifyTemps(dir string) error {
 		}
 	}
 	return failed
-}
-
-// VerifyAllows is the cluster gate the periodic verifier asks (ADR 0009
-// phase 3 §10): only the lease holder runs a pass, because the local
-// bytes live on the holder's disk (ADR 0011 per_node). A task this node
-// does not hold is skipped — a skip opens and closes nothing.
-func (s *Scheduler) VerifyAllows(_ context.Context, taskID string) (bool, error) {
-	if s.clusterWorkerID == "" {
-		return false, nil
-	}
-	s.mu.Lock()
-	t, ok := s.tasks[taskID]
-	s.mu.Unlock()
-	return ok && t.OwnerWorkerID == s.clusterWorkerID && t.Epoch > 0, nil
 }

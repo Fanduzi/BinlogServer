@@ -20,6 +20,8 @@ func (e *Evaluator) healthLeaseTTL() time.Duration { return 3 * e.cfg.Sweep }
 // acquire it, and records whether this node is the holder. Standalone and a
 // scheduler without a lease manager never hold it.
 func (e *Evaluator) refreshHealthLease(ctx context.Context) bool {
+	e.healthLeaseMu.Lock()
+	defer e.healthLeaseMu.Unlock()
 	lm := e.leaseManager()
 	if !e.cfg.Cluster || lm == nil || e.cfg.NodeID == "" {
 		e.healthHeld.Store(false)
@@ -265,4 +267,19 @@ func unownedFacts(task Task, facts *health.Facts, expiredAt time.Time) {
 	facts.Signals = map[health.SignalKey]health.SignalState{}
 	facts.Complete[health.ScopeTaskState] = true
 	facts.Produced = map[health.Scope]bool{health.ScopeTaskState: true}
+}
+
+func (e *Evaluator) holdsHealthLease() bool {
+	return e != nil && e.cfg.Cluster && e.healthHeld.Load()
+}
+
+func (e *Evaluator) ensureHealthLease(ctx context.Context) {
+	if e == nil || !e.cfg.Cluster {
+		return
+	}
+	e.refreshHealthLease(ctx)
+}
+
+func (e *Evaluator) isControlPlaneOnly() bool {
+	return e != nil && e.cfg.ControlPlaneOnly
 }
