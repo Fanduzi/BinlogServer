@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,7 +9,7 @@ import (
 	"time"
 )
 
-func TestCoverage_GTIDStopAndClusterRefusal(t *testing.T) {
+func TestCoverage_GTIDStopAndClusterShared(t *testing.T) {
 	dir := t.TempDir()
 	s := NewScheduler(WithDataDir(dir))
 	task, err := s.CreateTaskFromSpec("mysql", "mysql-key", &SourceConfig{Host: "127.0.0.1", Port: 3306, User: "repl", Password: "secret", Flavor: "mysql"}, nil, nil)
@@ -49,15 +50,22 @@ func TestCoverage_GTIDStopAndClusterRefusal(t *testing.T) {
 		t.Fatalf("plan %+v", plan)
 	}
 
-	cluster := NewScheduler(WithDataDir(dir), WithClusterMode())
-	if _, err := cluster.Coverage(task.ID, CoverageQuery{At: &when}); err == nil || err.Error() != ErrCoverageUnsupported.Error() {
-		t.Fatalf("cluster coverage %v", err)
+	st := newFakeStore()
+	if err := st.UpsertTask(context.Background(), task); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := cluster.CoverageBySource("127.0.0.1", 3306, CoverageQuery{At: &when}); err == nil {
-		t.Fatal("cluster source answered")
+	cluster := NewScheduler(WithDataDir(dir), WithStore(st), WithClusterMode(), WithStorageMode("shared"))
+	clusterCov, err := cluster.Coverage(task.ID, CoverageQuery{At: &when})
+	if err != nil || !clusterCov.Covered {
+		t.Fatalf("cluster shared coverage %+v err %v", clusterCov, err)
 	}
-	if _, err := cluster.RestorePlan(task.ID, CoverageQuery{Latest: true}, ""); err == nil {
-		t.Fatal("cluster plan answered")
+	clusterSrc, err := cluster.CoverageBySource("127.0.0.1", 3306, CoverageQuery{At: &when})
+	if err != nil || len(clusterSrc.Tasks) != 1 || !clusterSrc.Tasks[0].Coverage.Covered {
+		t.Fatalf("cluster shared source %+v err %v", clusterSrc, err)
+	}
+	clusterPlan, err := cluster.RestorePlan(task.ID, CoverageQuery{Latest: true}, "")
+	if err != nil || !clusterPlan.Coverage.Covered {
+		t.Fatalf("cluster shared plan %+v err %v", clusterPlan, err)
 	}
 }
 

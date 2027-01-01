@@ -837,7 +837,7 @@ curl http://localhost:8080/api/tasks/1/window
 
 ### 5.11 查询备份覆盖（单任务与按源库）
 
-> **集群模式限制（当前行为）：** `GET /api/tasks/{id}/coverage` 与 `GET /api/coverage` 目前仅在 `mode: standalone` 下可用；在 **`mode: cluster`** 下统一返回 **`HTTP 501 Not Implemented`**（正文 `coverage is not supported in cluster mode yet`），不会按单节点局部目录返回片面结果。
+> **集群模式支持：** `GET /api/tasks/{id}/coverage` 与 `GET /api/coverage` 同时支持 `mode: standalone` 与 `mode: cluster`（`shared` 与 `per_node` 存储拓扑）。在 `shared` 模式下可直接读取共享目录与对象存储；在 `per_node` 模式下，控制面或非持有者节点会从元数据目录与已上传对象存储计算覆盖，对于仅存在于某 worker 本地磁盘且未上传的尾段，会在 `window.breaks`（以及无法覆盖时的 `reason`）中明确标注所在 worker 及其在线/不可达状态，不会伪造覆盖。
 
 **单任务覆盖查询：** `GET /api/tasks/{id}/coverage`
 
@@ -867,13 +867,13 @@ curl -G -sS "http://localhost:8080/api/coverage" \
 | `at` | string | 二选一 | UTC 时间点（`YYYY-MM-DD HH:MM:SS` 或 RFC3339），与 `gtid` 互斥 |
 | `gtid` | string | 二选一 | 单条 MySQL GTID（`<server_uuid>:<seq>`），与 `at` 互斥，仅支持 `mysql` flavor |
 
-HTTP 200 返回 `CoverResult`（`/api/tasks/{id}/coverage`）或 `{"source":"host:port","tasks":[{"task_id":"...","coverage":{...}}]}`（`/api/coverage`），包含 `covered`、`reason`、`segments`（含每段 `name`、`local_path`、`object_key`、`sha256`、`size`、`last_verified_at` 等）、`start_from`、`stop_at` 与 `window`。常见错误：参数非法或互斥返回 `400`；任务不存在返回 `404`；非 GET 返回 `405`；集群模式返回 `501`。
+HTTP 200 返回 `CoverResult`（`/api/tasks/{id}/coverage`）或 `{"source":"host:port","tasks":[{"task_id":"...","coverage":{...}}]}`（`/api/coverage`），包含 `covered`、`reason`、`segments`（含每段 `name`、`local_path`、`object_key`、`sha256`、`size`、`last_verified_at` 等）、`start_from`、`stop_at` 与 `window`。常见错误：参数非法或互斥返回 `400`；任务不存在返回 `404`；非 GET 返回 `405`。
 
 ### 5.12 生成还原计划与预检
 
-> **集群模式限制（当前行为）：** `POST /api/tasks/{id}/restore-plan` 目前仅在 `mode: standalone` 下可用；在 **`mode: cluster`** 下返回 **`HTTP 501 Not Implemented`**（正文 `coverage is not supported in cluster mode yet`）。
+> **集群模式支持：** `POST /api/tasks/{id}/restore-plan` 同时支持 `mode: standalone` 与 `mode: cluster`（`shared` 与 `per_node`）。在 `per_node` 模式下若最新可读持久段之后仍存在未上传的本地尾段，计划会以最新可读持久段为停点，并在 `coverage.window.breaks` 与 `prechecks`（`id: "local_tail"`, `result: "yellow"`）中显式告警，绝不伪造尾段覆盖。
 
-`POST /api/tasks/{id}/restore-plan` 为无副作用只读计算接口，为指定目标点生成预检项（`window`、`checksum`、`full_backup_gtid` 及人工核对项）、SHA-256 文件清单（`manifest`）、分步命令（`steps`：`download` / `verify` / `apply`）、可直接保存执行的 `restore_sh`、`readme` 以及归档下载地址 `bundle.url`。
+`POST /api/tasks/{id}/restore-plan` 为无副作用只读计算接口，为指定目标点生成预检项（`window`、`checksum`、`full_backup_gtid`、集群未上传尾段时的 `local_tail` 及人工核对项）、SHA-256 文件清单（`manifest`）、分步命令（`steps`：`download` / `verify` / `apply`）、可直接保存执行的 `restore_sh`、`readme` 以及归档下载地址 `bundle.url`。
 
 ```bash
 curl -X POST http://localhost:8080/api/tasks/1/restore-plan \
@@ -893,7 +893,7 @@ curl -X POST http://localhost:8080/api/tasks/1/restore-plan \
 | `latest` | bool | 三选一 | 为 `true` 时以当前保留链最新已捕获事件为还原目标 |
 | `full_backup_gtid` | string | 否 | 已有全量备份的 `@@gtid_executed`，用于生成 `full_backup_gtid` 预检结论（`green` / `red`） |
 
-`at`、`gtid`、`latest` 必须且只能指定其中一项，否则返回 `400`（`set exactly one of at, gtid, or latest`）。任务不存在返回 `404`；非 POST 返回 `405`；集群模式返回 `501`。
+`at`、`gtid`、`latest` 必须且只能指定其中一项，否则返回 `400`（`set exactly one of at, gtid, or latest`）。任务不存在返回 `404`；非 POST 返回 `405`。
 
 ## 6. 事件查询 API
 

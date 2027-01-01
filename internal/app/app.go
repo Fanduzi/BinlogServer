@@ -192,8 +192,6 @@ func (a *App) Run(ctx context.Context) error {
 	// opts 供 scheduler 使用；runnerOpts 供数据面 runner 使用。
 	opts := []tasks.Option{}
 	if isClusterMode(a.cfg) {
-		// Coverage and restore-plan need a single owner for the chain. Until
-		// ADR 0011 PR-4, a cluster process answers 501 instead of a partial directory.
 		opts = append(opts, tasks.WithClusterMode())
 	}
 	var runnerOpts []replication.RunnerOption

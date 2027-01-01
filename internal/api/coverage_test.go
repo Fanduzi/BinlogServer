@@ -205,21 +205,23 @@ func TestTaskAPI_CoverageBySource(t *testing.T) {
 	}
 }
 
-func TestTaskAPI_CoverageClusterRefused(t *testing.T) {
+func TestTaskAPI_CoverageClusterShared(t *testing.T) {
 	fx := newCoverageFixture(t)
-	cluster := NewServer(tasks.NewScheduler(tasks.WithDataDir(fx.dir), tasks.WithClusterMode()))
+	s := tasks.NewScheduler(tasks.WithDataDir(fx.dir), tasks.WithClusterMode(), tasks.WithStorageMode("shared"))
+	cluster := NewServer(s)
+	create(`{"name":"mysql","cluster_key":"mysql-key","source":{"host":"127.0.0.1","port":3306,"user":"repl","password":"secret","flavor":"mysql"},"start":{"mode":"GTID","gtid_set":"`+coverageUUID+`:1-5"}}`, t, cluster)
 
-	refused := coverageStatus(t, cluster, http.MethodGet, "/api/tasks/1/coverage?at=2024-01-01%2000:00:00", nil)
-	if refused.Code != http.StatusNotImplemented || strings.TrimSpace(refused.Body.String()) != "coverage is not supported in cluster mode yet" {
-		t.Fatalf("cluster task %d %s", refused.Code, refused.Body.String())
+	cov := coverageJSON(t, cluster, http.MethodGet, "/api/tasks/1/coverage?at=2024-01-01%2000:10:00", nil)
+	if cov["covered"] != true {
+		t.Fatalf("cluster task coverage %#v", cov)
 	}
-	refusedSrc := coverageStatus(t, cluster, http.MethodGet, "/api/coverage?source=127.0.0.1:3306&at=2024-01-01%2000:00:00", nil)
-	if refusedSrc.Code != http.StatusNotImplemented {
-		t.Fatalf("cluster source %d %s", refusedSrc.Code, refusedSrc.Body.String())
+	src := coverageJSON(t, cluster, http.MethodGet, "/api/coverage?source=127.0.0.1:3306&at=2024-01-01%2000:10:00", nil)
+	if len(src["tasks"].([]any)) != 1 {
+		t.Fatalf("cluster source coverage %#v", src)
 	}
-	refusedPlan := coverageStatus(t, cluster, http.MethodPost, "/api/tasks/1/restore-plan", strings.NewReader(`{"latest":true}`))
-	if refusedPlan.Code != http.StatusNotImplemented || strings.TrimSpace(refusedPlan.Body.String()) != "coverage is not supported in cluster mode yet" {
-		t.Fatalf("cluster plan %d %s", refusedPlan.Code, refusedPlan.Body.String())
+	plan := coverageJSON(t, cluster, http.MethodPost, "/api/tasks/1/restore-plan", strings.NewReader(`{"latest":true}`))
+	if plan["coverage"].(map[string]any)["covered"] != true || resultOf(t, plan, "window") != "green" {
+		t.Fatalf("cluster restore plan %#v", plan)
 	}
 }
 

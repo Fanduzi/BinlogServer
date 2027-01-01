@@ -1065,7 +1065,7 @@ paths:
     get:
       description: Evaluates whether retained binlog chains for every task matching
         source (host:port) cover a UTC timestamp (at) or a single MySQL GTID (gtid).
-        Returns 501 Not Implemented in cluster mode.
+        Works in standalone and cluster modes.
       parameters:
       - description: Source host:port (use [addr]:port for IPv6)
         in: query
@@ -1100,10 +1100,6 @@ paths:
             type: string
         "500":
           description: Internal Server Error
-          schema:
-            type: string
-        "501":
-          description: coverage is not supported in cluster mode yet
           schema:
             type: string
       summary: Check backup coverage across tasks for a source
@@ -1503,8 +1499,10 @@ paths:
   /api/tasks/{id}/coverage:
     get:
       description: Evaluates whether a task's retained binlog chain covers a UTC timestamp
-        (at) or a single MySQL GTID (gtid). Returns 501 Not Implemented in cluster
-        mode.
+        (at) or a single MySQL GTID (gtid). Works in standalone and cluster modes
+        across shared and per_node storage, reading local/shared segments and uploaded
+        objects and reporting explicit breaks for unreadable or unuploaded local-only
+        tails.
       parameters:
       - description: Task ID
         in: path
@@ -1542,10 +1540,6 @@ paths:
             type: string
         "500":
           description: Internal Server Error
-          schema:
-            type: string
-        "501":
-          description: coverage is not supported in cluster mode yet
           schema:
             type: string
       summary: Check backup coverage for one task
@@ -1946,8 +1940,8 @@ paths:
       consumes:
       - application/json
       description: Builds a restore plan with prechecks, SHA-256 manifest, download/verify/apply
-        steps, and restore.sh script. Set exactly one of at, gtid, or latest. Returns
-        501 Not Implemented in cluster mode.
+        steps, and restore.sh script. Set exactly one of at, gtid, or latest. Works
+        in standalone and cluster modes across shared and per_node storage.
       parameters:
       - description: Task ID
         in: path
@@ -1983,10 +1977,6 @@ paths:
             type: string
         "500":
           description: Internal Server Error
-          schema:
-            type: string
-        "501":
-          description: coverage is not supported in cluster mode yet
           schema:
             type: string
       summary: Build a no-side-effect restore plan for one task

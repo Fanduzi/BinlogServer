@@ -723,8 +723,8 @@ func (s *Scheduler) noteRowGenerationLocked(id string, gen int64) {
 	s.tasks[id] = task
 }
 
-// WithClusterMode marks this process as mode cluster. Coverage and restore
-// plan then refuse instead of answering from a partial per-node directory.
+// WithClusterMode marks this process as mode cluster so coverage, restore-plan,
+// and periodic verification apply cluster storage and ownership semantics.
 // Standalone workers also hold a lease manager, so the lease is not the signal.
 func WithClusterMode() Option {
 	return func(s *Scheduler) {

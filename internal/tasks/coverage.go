@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -17,8 +18,6 @@ import (
 )
 
 var (
-	// ErrCoverageUnsupported is the cluster answer while ADR 0011 PR-4 is unfinished.
-	ErrCoverageUnsupported = errors.New("coverage is not supported in cluster mode yet")
 	// ErrCoverageQuery means neither at nor gtid was set.
 	ErrCoverageQuery = errors.New("at or gtid is required")
 	// ErrCoverageExclusive means at and gtid were both set.
@@ -98,9 +97,6 @@ type RestorePlan struct {
 
 // Coverage reports which retained segments cover q.
 func (s *Scheduler) Coverage(taskID string, q CoverageQuery) (assurance.CoverResult, error) {
-	if err := s.coverageRefused(); err != nil {
-		return assurance.CoverResult{}, err
-	}
 	if q.Latest || (q.At != nil && strings.TrimSpace(q.GTID) != "") {
 		return assurance.CoverResult{}, ErrCoverageExclusive
 	}
@@ -117,20 +113,30 @@ func (s *Scheduler) Coverage(taskID string, q CoverageQuery) (assurance.CoverRes
 
 // CoverageBySource reports coverage for every task on host:port.
 func (s *Scheduler) CoverageBySource(host string, port int, q CoverageQuery) (SourceCoverage, error) {
-	if err := s.coverageRefused(); err != nil {
-		return SourceCoverage{}, err
-	}
 	host = strings.TrimSpace(host)
 	if host == "" || port < 1 || port > 65535 {
 		return SourceCoverage{}, ErrInvalidCoverageSource
 	}
+	if q.Latest || (q.At != nil && strings.TrimSpace(q.GTID) != "") {
+		return SourceCoverage{}, ErrCoverageExclusive
+	}
+	if q.At == nil && strings.TrimSpace(q.GTID) == "" {
+		return SourceCoverage{}, ErrCoverageQuery
+	}
+	all, err := s.coverageTasks()
+	if err != nil {
+		return SourceCoverage{}, err
+	}
 	out := SourceCoverage{Source: host + ":" + strconv.Itoa(port), Tasks: []TaskCoverage{}}
-	for _, task := range s.ListTasks() {
+	for _, task := range all {
 		if int(task.Source.Port) != port || !SameSourceHost(task.Source.Host, host) {
 			continue
 		}
 		cov, err := s.Coverage(task.ID, q)
 		if err != nil {
+			if errors.Is(err, ErrTaskNotFound) {
+				continue
+			}
 			return SourceCoverage{}, err
 		}
 		out.Tasks = append(out.Tasks, TaskCoverage{TaskID: task.ID, Coverage: cov})
@@ -141,9 +147,6 @@ func (s *Scheduler) CoverageBySource(host string, port int, q CoverageQuery) (So
 // RestorePlan builds the plan for exactly one of at, gtid, or latest.
 // fullBackup is the operator's full-backup @@gtid_executed, or empty.
 func (s *Scheduler) RestorePlan(taskID string, q CoverageQuery, fullBackup string) (RestorePlan, error) {
-	if err := s.coverageRefused(); err != nil {
-		return RestorePlan{}, err
-	}
 	n := 0
 	if q.At != nil {
 		n++
@@ -166,13 +169,6 @@ func (s *Scheduler) RestorePlan(taskID string, q CoverageQuery, fullBackup strin
 		return RestorePlan{}, err
 	}
 	return s.planFrom(task, q, segs, cov, fullBackup), nil
-}
-
-func (s *Scheduler) coverageRefused() error {
-	if s != nil && s.clusterMode {
-		return ErrCoverageUnsupported
-	}
-	return nil
 }
 
 func (s *Scheduler) coverChain(taskID string, q CoverageQuery) (Task, assurance.CoverQuery, []assurance.CoverSegment, []assurance.Break, error) {
@@ -218,15 +214,17 @@ func (s *Scheduler) readCoverChain(task Task) ([]assurance.CoverSegment, []assur
 		return nil, nil, err
 	}
 	chosen, _ := s.SelectReplayFilesFor(task, files)
-	s.mu.Lock()
-	objectStorage := s.fileUploader != nil
-	s.mu.Unlock()
+	objectStorage := s.hasFileUploader()
 	segs := make([]assurance.CoverSegment, 0, len(chosen))
 	windows := make([]assurance.WindowSegment, 0, len(chosen))
+	unreadable := map[string]BinlogFile{}
 	for _, file := range chosen {
-		seg, win, err := s.scanCoverFile(task.ID, file)
+		seg, win, absent, err := s.scanCoverFile(task.ID, files, file)
 		if err != nil {
 			return nil, nil, err
+		}
+		if absent && seg.Name != "" {
+			unreadable[seg.Name] = file
 		}
 		segs = append(segs, seg)
 		windows = append(windows, win)
@@ -235,10 +233,13 @@ func (s *Scheduler) readCoverChain(task Task) ([]assurance.CoverSegment, []assur
 	if err != nil {
 		return nil, nil, err
 	}
+	if s.clusterMode && len(unreadable) > 0 {
+		s.annotateClusterCoverBreaks(task, unreadable, objectStorage, derived.Breaks)
+	}
 	return segs, derived.Breaks, nil
 }
 
-func (s *Scheduler) scanCoverFile(taskID string, file BinlogFile) (assurance.CoverSegment, assurance.WindowSegment, error) {
+func (s *Scheduler) scanCoverFile(taskID string, inventory []BinlogFile, file BinlogFile) (assurance.CoverSegment, assurance.WindowSegment, bool, error) {
 	name := segmentInventoryBasename(file)
 	seg := assurance.CoverSegment{
 		Name: name, Source: strings.TrimSpace(file.FileName), SourceIdentity: file.SourceIdentity,
@@ -246,27 +247,27 @@ func (s *Scheduler) scanCoverFile(taskID string, file BinlogFile) (assurance.Cov
 		Checksum: file.Checksum, SHA256: strings.TrimSpace(file.SHA256), Size: file.SizeBytes,
 		LastVerified: s.segmentLastVerified(taskID, name),
 	}
-	if file.Location != "bucket" {
-		seg.LocalPath = file.FilePath
-	}
 	win := windowSegmentOf(file)
 	if name == "" {
-		return seg, win, nil
+		return seg, win, false, nil
 	}
-	body, _, err := s.OpenTaskSegment(taskID, name)
+	body, _, isLocal, localPath, err := s.openCoverSegment(taskID, inventory, name)
 	if err != nil {
 		if errors.Is(err, ErrSegmentNotOnProcess) {
-			return seg, win, nil
+			return seg, win, true, nil
 		}
-		return assurance.CoverSegment{}, assurance.WindowSegment{}, err
+		return assurance.CoverSegment{}, assurance.WindowSegment{}, false, err
+	}
+	if isLocal {
+		seg.LocalPath = coverLocalPath(file.FilePath, localPath)
 	}
 	raw, readErr := io.ReadAll(body)
 	closeErr := body.Close()
 	if readErr != nil {
-		return assurance.CoverSegment{}, assurance.WindowSegment{}, readErr
+		return assurance.CoverSegment{}, assurance.WindowSegment{}, false, readErr
 	}
 	if closeErr != nil {
-		return assurance.CoverSegment{}, assurance.WindowSegment{}, closeErr
+		return assurance.CoverSegment{}, assurance.WindowSegment{}, false, closeErr
 	}
 	sum := sha256.Sum256(raw)
 	if seg.SHA256 == "" {
@@ -277,10 +278,10 @@ func (s *Scheduler) scanCoverFile(taskID string, file BinlogFile) (assurance.Cov
 	}
 	scan, scanErr := binlog.ScanCover(bytes.NewReader(raw), !segmentIsOpen(file))
 	if errors.Is(scanErr, binlog.ErrCorruptEventSize) {
-		return seg, win, nil
+		return seg, win, false, nil
 	}
 	if scanErr != nil {
-		return assurance.CoverSegment{}, assurance.WindowSegment{}, scanErr
+		return assurance.CoverSegment{}, assurance.WindowSegment{}, false, scanErr
 	}
 	seg.Readable = true
 	seg.Events = scan.Events
@@ -292,7 +293,15 @@ func (s *Scheduler) scanCoverFile(taskID string, file BinlogFile) (assurance.Cov
 	first, last, ok := copiedSpan(scan.Events)
 	win.SpanOK = ok
 	win.First, win.Last = first, last
-	return seg, win, nil
+	return seg, win, false, nil
+}
+
+func coverLocalPath(catalogPath, openedPath string) string {
+	catalogPath = strings.TrimSpace(catalogPath)
+	if catalogPath != "" && filepath.Clean(catalogPath) == filepath.Clean(openedPath) {
+		return catalogPath
+	}
+	return openedPath
 }
 
 func gtidLogOf(scan binlog.CoverScan) binlog.SegmentGTIDLog {
@@ -392,6 +401,9 @@ func (s *Scheduler) planFrom(task Task, q CoverageQuery, segs []assurance.CoverS
 		assurance.WindowPrecheck(cov),
 		assurance.ChecksumPrecheck(cov, fresh, time.Now().UTC()),
 		assurance.FullBackupPrecheck(start, cov.Applied, fullBackup),
+	}
+	if tailCheck, ok := assurance.TrailingGapPrecheck(segs, cov); ok {
+		pre = append(pre, tailCheck)
 	}
 	pre = append(pre, assurance.ManualPrechecks(client)...)
 	return RestorePlan{

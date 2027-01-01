@@ -112,6 +112,9 @@ func Cover(segs []CoverSegment, q CoverQuery, breaks []Break) (CoverResult, erro
 	var at time.Time
 	if q.Latest {
 		if window.Latest == nil {
+			if len(segs) > 0 && len(breaks) > 0 {
+				return uncovered(coverBreakPrefix+breaks[0].Reason, window), nil
+			}
 			return uncovered(coverEmpty, window), nil
 		}
 		at = *window.Latest
@@ -151,12 +154,21 @@ func copiedEvent(ev binlog.CoverEvent) bool {
 
 func coverTime(segs []CoverSegment, at time.Time, breaks []Break, window CoverageWindow) CoverResult {
 	if window.Earliest == nil || window.Latest == nil {
+		if len(segs) > 0 && len(breaks) > 0 {
+			return uncovered(coverBreakPrefix+breaks[0].Reason, window)
+		}
 		return uncovered(coverEmpty, window)
 	}
 	if at.Before(*window.Earliest) {
+		if reason := leadingUnreadableBreak(segs, breaks); reason != "" {
+			return uncovered(coverBreakPrefix+reason, window)
+		}
 		return uncovered(coverBefore, window)
 	}
 	if at.After(*window.Latest) {
+		if reason := trailingUnreadableBreak(segs, breaks); reason != "" {
+			return uncovered(coverBreakPrefix+reason, window)
+		}
 		return uncovered(coverAfter, window)
 	}
 	stopSeg := -1
@@ -192,6 +204,12 @@ func coverGTID(segs []CoverSegment, raw string, breaks []Break, window CoverageW
 		}
 	}
 	if foundSeg < 0 {
+		if len(segs) > 0 && !anyReadable(segs) && len(breaks) > 0 {
+			return uncovered(coverBreakPrefix+breaks[0].Reason, window), nil
+		}
+		if reason := unreadableBreakReason(segs, breaks); reason != "" {
+			return uncovered(coverGTIDMissing+"; "+reason, window), nil
+		}
 		return uncovered(coverGTIDMissing, window), nil
 	}
 	stopPos := segs[foundSeg].End
@@ -323,6 +341,114 @@ func namedIndexes(segs []CoverSegment, files []string) []int {
 		}
 	}
 	return out
+}
+
+func anyReadable(segs []CoverSegment) bool {
+	for _, s := range segs {
+		if s.Readable {
+			return true
+		}
+	}
+	return false
+}
+
+func leadingUnreadableBreak(segs []CoverSegment, breaks []Break) string {
+	for _, s := range segs {
+		if s.Readable {
+			return ""
+		}
+		if reason := lastBreakForSegment(s, breaks); reason != "" {
+			return reason
+		}
+	}
+	return ""
+}
+
+func trailingUnreadableBreak(segs []CoverSegment, breaks []Break) string {
+	lastReadable := -1
+	for i, s := range segs {
+		if s.Readable {
+			lastReadable = i
+		}
+	}
+	if lastReadable < 0 || lastReadable == len(segs)-1 {
+		return ""
+	}
+	for _, s := range segs[lastReadable+1:] {
+		if !s.Readable {
+			if reason := lastBreakForSegment(s, breaks); reason != "" {
+				return reason
+			}
+		}
+	}
+	return ""
+}
+
+func unreadableBreakReason(segs []CoverSegment, breaks []Break) string {
+	for _, s := range segs {
+		if !s.Readable {
+			if reason := lastBreakForSegment(s, breaks); reason != "" {
+				return reason
+			}
+		}
+	}
+	return ""
+}
+
+func lastBreakForSegment(s CoverSegment, breaks []Break) string {
+	reason := ""
+	for _, b := range breaks {
+		for _, f := range b.Files {
+			if f != "" && (f == s.Name || f == s.Source) {
+				reason = b.Reason
+				break
+			}
+		}
+	}
+	return reason
+}
+
+// TrailingGapPrecheck warns when the covered restore prefix stops before one or
+// more unreadable trailing segments (for example an unuploaded local-only tail
+// living on a cluster worker in per_node storage mode).
+func TrailingGapPrecheck(segs []CoverSegment, cov CoverResult) (Precheck, bool) {
+	if !cov.Covered || cov.StopAt == nil {
+		return Precheck{}, false
+	}
+	stopIdx := -1
+	for i, s := range segs {
+		if s.Name == cov.StopAt.Segment {
+			stopIdx = i
+			break
+		}
+	}
+	if stopIdx < 0 || stopIdx >= len(segs)-1 {
+		return Precheck{}, false
+	}
+	var names []string
+	firstReason := ""
+	for _, s := range segs[stopIdx+1:] {
+		if s.Readable {
+			continue
+		}
+		names = append(names, s.Name)
+		if firstReason == "" {
+			firstReason = lastBreakForSegment(s, cov.Window.Breaks)
+		}
+	}
+	if len(names) == 0 {
+		return Precheck{}, false
+	}
+	desc := fmt.Sprintf("unreadable trailing segment(s) (%s) are not included", strings.Join(names, ", "))
+	if firstReason != "" {
+		desc += ": " + firstReason
+	}
+	return Precheck{
+		ID:          "local_tail",
+		Description: desc,
+		How:         "flush and upload local tail segments on the owner worker, or accept recovery through " + cov.StopAt.Segment,
+		Result:      "yellow",
+	}, true
 }
 
 func parseCoverGTID(raw string) (string, int64, error) {
