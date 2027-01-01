@@ -1,0 +1,112 @@
+{{- if .Values.monitoring.serviceMonitor.enabled -}}
+{{- $fullname := include "binlog-server.fullname" . -}}
+{{- $sm := .Values.monitoring.serviceMonitor -}}
+{{- $secretName := include "binlog-server.secretName" . -}}
+{{- $bearerProtected := and .Values.config.api.auth.enabled .Values.config.api.auth.protectMetrics (eq .Values.config.api.auth.mode "bearer") -}}
+{{- $primaryComponent := ternary "control-plane" "standalone" (eq .Values.mode "cluster") -}}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ $fullname }}
+  {{- if $sm.namespace }}
+  namespace: {{ $sm.namespace }}
+  {{- end }}
+  labels:
+    {{- include "binlog-server.componentLabels" (dict "root" . "component" $primaryComponent) | nindent 4 }}
+    {{- with $sm.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with $sm.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- if $sm.jobLabel }}
+  jobLabel: {{ $sm.jobLabel }}
+  {{- end }}
+  namespaceSelector:
+    matchNames:
+      - {{ .Release.Namespace }}
+  selector:
+    matchLabels:
+      {{- include "binlog-server.componentSelectorLabels" (dict "root" . "component" $primaryComponent) | nindent 6 }}
+      app.kubernetes.io/service-role: http
+  endpoints:
+    - port: http
+      path: /metrics
+      scheme: {{ $sm.scheme }}
+      interval: {{ $sm.interval }}
+      scrapeTimeout: {{ $sm.scrapeTimeout }}
+      {{- if $bearerProtected }}
+      bearerTokenSecret:
+        name: {{ $secretName }}
+        key: {{ .Values.secrets.secretKeys.apiBearerToken }}
+      {{- end }}
+      {{- with $sm.tlsConfig }}
+      tlsConfig:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $sm.relabelings }}
+      relabelings:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $sm.metricRelabelings }}
+      metricRelabelings:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- if eq .Values.mode "cluster" }}
+---
+# ADR 0013: In cluster mode, scrape every worker's /metrics endpoint so per-task
+# health (binlog_server_task_*) and verifier (binlog_server_verify_*,
+# binlog_server_restore_drill_*) series are collected from each owning worker.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ $fullname }}-worker
+  {{- if $sm.namespace }}
+  namespace: {{ $sm.namespace }}
+  {{- end }}
+  labels:
+    {{- include "binlog-server.componentLabels" (dict "root" . "component" "worker") | nindent 4 }}
+    {{- with $sm.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with $sm.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- if $sm.jobLabel }}
+  jobLabel: {{ $sm.jobLabel }}
+  {{- end }}
+  namespaceSelector:
+    matchNames:
+      - {{ .Release.Namespace }}
+  selector:
+    matchLabels:
+      {{- include "binlog-server.componentSelectorLabels" (dict "root" . "component" "worker") | nindent 6 }}
+  endpoints:
+    - port: worker-health
+      path: /metrics
+      scheme: {{ $sm.scheme }}
+      interval: {{ $sm.interval }}
+      scrapeTimeout: {{ $sm.scrapeTimeout }}
+      {{- if $bearerProtected }}
+      bearerTokenSecret:
+        name: {{ $secretName }}
+        key: {{ .Values.secrets.secretKeys.apiBearerToken }}
+      {{- end }}
+      {{- with $sm.tlsConfig }}
+      tlsConfig:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $sm.relabelings }}
+      relabelings:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $sm.metricRelabelings }}
+      metricRelabelings:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}
+{{- end }}

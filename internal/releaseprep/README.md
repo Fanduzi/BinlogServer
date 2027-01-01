@@ -44,6 +44,7 @@
    - `docs/guide/admin/deployment.md`：`VER=` 同上。
    - `docs/guide/admin/upgrade.md`、`upgrade.zh-CN.md`（`NewestNote: GuideNote`）：最新的一条逐版本说明是本版本，说明从新到旧。
    - `config.example.yaml`、`config.production.example.yaml`：有 `BinlogServer vX.Y.Z`，文件里其他版本也只能是这个。
+   - `deploy/helm/binlog-server/Chart.yaml`：有 `appVersion: "X.Y.Z"`。
    - `docs/landing/index.html`：`<html data-version>` 恰好是 `X.Y.Z`（第一个 `<html>` 标签），显示文本里有 `vX.Y.Z — latest release`、`Get Started with vX.Y.Z` 和时间线的 `vX.Y.Z (Current)`，至少一个可见的 `VER=X.Y.Z`。
    - `VERSION`：恰好一行 `X.Y.Z`。
 

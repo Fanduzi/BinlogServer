@@ -200,6 +200,7 @@ Change them together:
 - `VERSION`: `X.Y.Z`
 - `README.md`, `README_ZH.md`, `docs/guide/admin/deployment.md`: `VER=X.Y.Z`
 - `config.example.yaml`, `config.production.example.yaml`: `vX.Y.Z` header
+- `deploy/helm/binlog-server/Chart.yaml`: `appVersion: "X.Y.Z"`
 
 README rules:
 - Change the pins only. No per-version upgrade bullet, no "What's new"
@@ -236,7 +237,7 @@ batch changed what the product does, using facts from the README and docs.
 
 ```bash
 NEXT=X.Y.Z
-SURFACE="README.md README_ZH.md docs/landing/index.html docs/guide/admin/deployment.md config.example.yaml config.production.example.yaml VERSION"
+SURFACE="README.md README_ZH.md docs/landing/index.html docs/guide/admin/deployment.md config.example.yaml config.production.example.yaml deploy/helm/binlog-server/Chart.yaml VERSION"
 rg -n 'v?[0-9]+\.[0-9]+\.[0-9]+' $SURFACE | grep -v "$NEXT" | grep -v 'release-notes-v'
 ```
 

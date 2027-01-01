@@ -69,6 +69,7 @@ var Surfaces = []Surface{
 	{Path: deployPath, VERPins: true},
 	{Path: "config.example.yaml", Visible: []string{"BinlogServer v{v}"}, OnlyThisVersion: true},
 	{Path: "config.production.example.yaml", Visible: []string{"BinlogServer v{v}"}, OnlyThisVersion: true},
+	{Path: "deploy/helm/binlog-server/Chart.yaml", Visible: []string{`appVersion: "{v}"`}},
 	{
 		Path:    landingPath,
 		Attrs:   []Attr{{"html", "data-version"}},

@@ -1,0 +1,137 @@
+{{- include "binlog-server.validateValues" . -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "binlog-server.fullname" . }}
+  labels:
+    {{- include "binlog-server.labels" . | nindent 4 }}
+data:
+  config.yaml: |
+    # Managed by Helm ({{ include "binlog-server.chart" . }}).
+    # Sensitive credentials are injected via BINLOG_SERVER_* environment variables from Secrets.
+    listen_addr: {{ .Values.config.listenAddr | quote }}
+    data_dir: {{ .Values.config.dataDir | quote }}
+    mode: {{ .Values.mode | quote }}
+
+    cluster:
+      storage: {{ .Values.config.cluster.storage | quote }}
+      lease_ttl_sec: {{ .Values.config.cluster.leaseTtlSec }}
+      lease_renew_interval_sec: {{ .Values.config.cluster.leaseRenewIntervalSec }}
+      lease_grace_sec: {{ .Values.config.cluster.leaseGraceSec }}
+      failover_policy: {{ .Values.config.cluster.failoverPolicy | quote }}
+      side_kill: {{ .Values.config.cluster.sideKill | quote }}
+
+    standalone:
+      task_records: {{ .Values.config.standalone.taskRecords | quote }}
+
+    {{- if eq (include "binlog-server.uploadEnabled" .) "true" }}
+    upload:
+      endpoint: {{ .Values.config.upload.endpoint | quote }}
+      bucket: {{ .Values.config.upload.bucket | quote }}
+      region: {{ .Values.config.upload.region | quote }}
+      prefix: {{ .Values.config.upload.prefix | quote }}
+      use_ssl: {{ .Values.config.upload.useSsl }}
+      grace_sec: {{ .Values.config.upload.graceSec }}
+      {{- if and .Values.config.upload.useSsl .Values.config.upload.tls.caFile }}
+      tls:
+        ca_file: {{ printf "/etc/binlog-server/upload-tls/%s" .Values.config.upload.tls.caFile | quote }}
+      {{- end }}
+    {{- else }}
+    upload:
+      use_ssl: {{ .Values.config.upload.useSsl }}
+      grace_sec: {{ .Values.config.upload.graceSec }}
+    {{- end }}
+
+    api:
+      auth:
+        enabled: {{ .Values.config.api.auth.enabled }}
+        mode: {{ .Values.config.api.auth.mode | quote }}
+        api_key_header: {{ .Values.config.api.auth.apiKeyHeader | quote }}
+        protect_api: {{ .Values.config.api.auth.protectApi }}
+        protect_metrics: {{ .Values.config.api.auth.protectMetrics }}
+      rate_limit:
+        enabled: {{ .Values.config.api.rateLimit.enabled }}
+        requests_per_second: {{ .Values.config.api.rateLimit.requestsPerSecond }}
+        burst: {{ .Values.config.api.rateLimit.burst }}
+
+    http:
+      control_plane:
+        read_header_timeout_sec: {{ .Values.config.http.controlPlane.readHeaderTimeoutSec }}
+        read_timeout_sec: {{ .Values.config.http.controlPlane.readTimeoutSec }}
+        write_timeout_sec: {{ .Values.config.http.controlPlane.writeTimeoutSec }}
+        idle_timeout_sec: {{ .Values.config.http.controlPlane.idleTimeoutSec }}
+      worker_health:
+        read_header_timeout_sec: {{ .Values.config.http.workerHealth.readHeaderTimeoutSec }}
+        read_timeout_sec: {{ .Values.config.http.workerHealth.readTimeoutSec }}
+        write_timeout_sec: {{ .Values.config.http.workerHealth.writeTimeoutSec }}
+        idle_timeout_sec: {{ .Values.config.http.workerHealth.idleTimeoutSec }}
+
+    meta:
+      timeout:
+        read_sec: {{ .Values.meta.timeout.readSec }}
+        write_sec: {{ .Values.meta.timeout.writeSec }}
+        lease_sec: {{ .Values.meta.timeout.leaseSec }}
+        upload_sec: {{ .Values.meta.timeout.uploadSec }}
+      {{- if eq (include "binlog-server.metaTLSEnabled" .) "true" }}
+      tls:
+        mode: {{ .Values.meta.tls.mode | quote }}
+        {{- if .Values.meta.tls.caFile }}
+        ca: {{ printf "/etc/binlog-server/meta-tls/%s" .Values.meta.tls.caFile | quote }}
+        {{- end }}
+        {{- if .Values.meta.tls.certFile }}
+        cert: {{ printf "/etc/binlog-server/meta-tls/%s" .Values.meta.tls.certFile | quote }}
+        {{- end }}
+        {{- if .Values.meta.tls.keyFile }}
+        key: {{ printf "/etc/binlog-server/meta-tls/%s" .Values.meta.tls.keyFile | quote }}
+        {{- end }}
+        {{- if .Values.meta.tls.serverName }}
+        server_name: {{ .Values.meta.tls.serverName | quote }}
+        {{- end }}
+      {{- end }}
+
+    health:
+      sweep_interval_sec: {{ .Values.config.health.sweepIntervalSec }}
+      rehash_bytes_per_sec: {{ .Values.config.health.rehashBytesPerSec }}
+      unreachable_after_sec: {{ .Values.config.health.unreachableAfterSec }}
+      no_progress_after_sec: {{ .Values.config.health.noProgressAfterSec }}
+      stale_after_sec: {{ .Values.config.health.staleAfterSec }}
+      node_gone_after_sec: {{ .Values.config.health.nodeGoneAfterSec }}
+      refusal_retry_cap_sec: {{ .Values.config.health.refusalRetryCapSec }}
+      signal_stale_after_sec: {{ .Values.config.health.signalStaleAfterSec }}
+      upload_late_critical_after_sec: {{ .Values.config.health.uploadLateCriticalAfterSec }}
+      object_list_interval_sec: {{ .Values.config.health.objectListIntervalSec }}
+      object_list_limit: {{ .Values.config.health.objectListLimit }}
+
+    notify:
+      webhook_url: {{ .Values.config.notify.webhookUrl | quote }}
+      timeout_sec: {{ .Values.config.notify.timeoutSec }}
+      attempts: {{ .Values.config.notify.attempts }}
+      backoff_ms: {{ .Values.config.notify.backoffMs }}
+
+    verify:
+      every_sec: {{ .Values.config.verify.everySec }}
+      budget_bytes_per_sec: {{ .Values.config.verify.budgetBytesPerSec }}
+      rotation_periods: {{ .Values.config.verify.rotationPeriods }}
+      recent_share_percent: {{ .Values.config.verify.recentSharePercent }}
+      pass_deadline_sec: {{ .Values.config.verify.passDeadlineSec }}
+      pass_max_bytes: {{ .Values.config.verify.passMaxBytes }}
+      object_recent_sec: {{ .Values.config.verify.objectRecentSec }}
+      drill_every_sec: {{ .Values.config.verify.drillEverySec }}
+      drill_check_sql: {{ .Values.config.verify.drillCheckSql | quote }}
+
+    tracing:
+      enabled: {{ .Values.config.tracing.enabled }}
+      exporter: {{ .Values.config.tracing.exporter | quote }}
+      endpoint: {{ .Values.config.tracing.endpoint | quote }}
+      sample_ratio: {{ .Values.config.tracing.sampleRatio }}
+      service_name: {{ .Values.config.tracing.serviceName | quote }}
+
+    log:
+      level: {{ .Values.config.log.level | quote }}
+      encoding: {{ .Values.config.log.encoding | quote }}
+      file: {{ .Values.config.log.file | quote }}
+      max_size_mb: {{ .Values.config.log.maxSizeMb }}
+      max_backups: {{ .Values.config.log.maxBackups }}
+      max_age_days: {{ .Values.config.log.maxAgeDays }}
+      compress: {{ .Values.config.log.compress }}
+      rotate_interval: {{ .Values.config.log.rotateInterval | quote }}

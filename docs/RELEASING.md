@@ -48,6 +48,7 @@ One commit, `docs: prepare Binlog Server vX.Y.Z`:
 | `VERSION` | `X.Y.Z` |
 | `README.md`, `README_ZH.md`, `docs/guide/admin/deployment.md` | `VER=X.Y.Z` pins only. |
 | `config.example.yaml`, `config.production.example.yaml` | `vX.Y.Z` header. |
+| `deploy/helm/binlog-server/Chart.yaml` | `appVersion: "X.Y.Z"`. |
 | `docs/landing/index.html` | Replace the previous version with vX.Y.Z (hero badge `vX.Y.Z — latest release`, `Get Started with vX.Y.Z`, and the other install strings). No release history. |
 
 Then run `make release-check VERSION=vX.Y.Z`. It must print

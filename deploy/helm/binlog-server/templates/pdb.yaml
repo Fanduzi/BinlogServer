@@ -1,0 +1,61 @@
+{{- $fullname := include "binlog-server.fullname" . -}}
+{{- if and (eq .Values.mode "standalone") .Values.standalone.podDisruptionBudget.enabled }}
+{{- $pdb := .Values.standalone.podDisruptionBudget }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "binlog-server.componentLabels" (dict "root" . "component" "standalone") | nindent 4 }}
+spec:
+  {{- if and (not (kindIs "invalid" $pdb.minAvailable)) (ne (toString $pdb.minAvailable) "") }}
+  minAvailable: {{ $pdb.minAvailable }}
+  {{- end }}
+  {{- if and (not (kindIs "invalid" $pdb.maxUnavailable)) (ne (toString $pdb.maxUnavailable) "") }}
+  maxUnavailable: {{ $pdb.maxUnavailable }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "binlog-server.componentSelectorLabels" (dict "root" . "component" "standalone") | nindent 6 }}
+{{- end }}
+{{- if and (eq .Values.mode "cluster") .Values.controlPlane.podDisruptionBudget.enabled }}
+{{- $cpPdb := .Values.controlPlane.podDisruptionBudget }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $fullname }}-control-plane
+  labels:
+    {{- include "binlog-server.componentLabels" (dict "root" . "component" "control-plane") | nindent 4 }}
+spec:
+  {{- if and (not (kindIs "invalid" $cpPdb.minAvailable)) (ne (toString $cpPdb.minAvailable) "") }}
+  minAvailable: {{ $cpPdb.minAvailable }}
+  {{- end }}
+  {{- if and (not (kindIs "invalid" $cpPdb.maxUnavailable)) (ne (toString $cpPdb.maxUnavailable) "") }}
+  maxUnavailable: {{ $cpPdb.maxUnavailable }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "binlog-server.componentSelectorLabels" (dict "root" . "component" "control-plane") | nindent 6 }}
+{{- end }}
+{{- if and (eq .Values.mode "cluster") .Values.worker.podDisruptionBudget.enabled }}
+{{- $wkPdb := .Values.worker.podDisruptionBudget }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $fullname }}-worker
+  labels:
+    {{- include "binlog-server.componentLabels" (dict "root" . "component" "worker") | nindent 4 }}
+spec:
+  {{- if and (not (kindIs "invalid" $wkPdb.minAvailable)) (ne (toString $wkPdb.minAvailable) "") }}
+  minAvailable: {{ $wkPdb.minAvailable }}
+  {{- end }}
+  {{- if and (not (kindIs "invalid" $wkPdb.maxUnavailable)) (ne (toString $wkPdb.maxUnavailable) "") }}
+  maxUnavailable: {{ $wkPdb.maxUnavailable }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "binlog-server.componentSelectorLabels" (dict "root" . "component" "worker") | nindent 6 }}
+{{- end }}

@@ -1,0 +1,125 @@
+{{- if eq .Values.mode "standalone" -}}
+{{- $fullname := include "binlog-server.fullname" . -}}
+{{- $httpPort := include "binlog-server.listenPort" .Values.config.listenAddr | int -}}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "binlog-server.componentLabels" (dict "root" . "component" "standalone") | nindent 4 }}
+spec:
+  serviceName: {{ $fullname }}-headless
+  # Standalone mode locks data_dir per process and must remain at 1 replica.
+  # Switch to mode=cluster for multi-node HA.
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "binlog-server.componentSelectorLabels" (dict "root" . "component" "standalone") | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- with .Values.standalone.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "binlog-server.componentSelectorLabels" (dict "root" . "component" "standalone") | nindent 8 }}
+        {{- with .Values.standalone.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "binlog-server.serviceAccountName" . }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automountServiceAccountToken }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: binlog-server
+          image: {{ include "binlog-server.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --config
+            - /etc/binlog-server/config.yaml
+          ports:
+            - name: http
+              containerPort: {{ $httpPort }}
+              protocol: TCP
+          env:
+            {{- include "binlog-server.commonEnv" . | nindent 12 }}
+            {{- with .Values.standalone.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          # Probes intentionally target unauthenticated /healthz (never /api/health).
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: {{ .Values.probes.liveness.initialDelaySeconds }}
+            periodSeconds: {{ .Values.probes.liveness.periodSeconds }}
+            timeoutSeconds: {{ .Values.probes.liveness.timeoutSeconds }}
+            failureThreshold: {{ .Values.probes.liveness.failureThreshold }}
+            successThreshold: {{ .Values.probes.liveness.successThreshold }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: {{ .Values.probes.readiness.initialDelaySeconds }}
+            periodSeconds: {{ .Values.probes.readiness.periodSeconds }}
+            timeoutSeconds: {{ .Values.probes.readiness.timeoutSeconds }}
+            failureThreshold: {{ .Values.probes.readiness.failureThreshold }}
+            successThreshold: {{ .Values.probes.readiness.successThreshold }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          {{- with .Values.standalone.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            {{- include "binlog-server.commonVolumeMounts" . | nindent 12 }}
+      volumes:
+        {{- include "binlog-server.commonVolumes" . | nindent 8 }}
+        {{- if not .Values.standalone.persistence.enabled }}
+        - name: data
+          emptyDir: {}
+        {{- else if .Values.standalone.persistence.existingClaim }}
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ .Values.standalone.persistence.existingClaim }}
+        {{- end }}
+      {{- with .Values.standalone.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.standalone.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.standalone.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+  {{- if and .Values.standalone.persistence.enabled (not .Values.standalone.persistence.existingClaim) }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          {{- include "binlog-server.componentSelectorLabels" (dict "root" . "component" "standalone") | nindent 10 }}
+        {{- with .Values.standalone.persistence.annotations }}
+        annotations:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+      spec:
+        accessModes:
+          {{- toYaml .Values.standalone.persistence.accessModes | nindent 10 }}
+        {{- if .Values.standalone.persistence.storageClass }}
+        storageClassName: {{ .Values.standalone.persistence.storageClass | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.standalone.persistence.size | quote }}
+  {{- end }}
+{{- end }}

@@ -210,6 +210,9 @@ func TestIncompleteReleaseFails(t *testing.T) {
 		{"config example pins the previous version", replace("config.example.yaml", "listen_addr", "# VER=@P@\nlisten_addr"), "config.example.yaml names @P@ instead"},
 		{"no config example", del("config.example.yaml"), "config.example.yaml missing"},
 		{"no production example", del("config.production.example.yaml"), "config.production.example.yaml missing"},
+		{"helm chart appVersion names the previous version", replace("deploy/helm/binlog-server/Chart.yaml", `appVersion: "@V@"`, `appVersion: "@P@"`), `deploy/helm/binlog-server/Chart.yaml does not show "appVersion: \"@V@\""`},
+		{"helm chart appVersion names a longer version", replace("deploy/helm/binlog-server/Chart.yaml", `appVersion: "@V@"`, `appVersion: "@V@0"`), `deploy/helm/binlog-server/Chart.yaml does not show "appVersion: \"@V@\""`},
+		{"no helm chart", del("deploy/helm/binlog-server/Chart.yaml"), "deploy/helm/binlog-server/Chart.yaml missing"},
 		{"landing unclosed comment hides the CTA", replace(landingPath, "<a href", "<!-- <a href"), `does not show "Get Started with v@V@"`},
 
 		// r2 mutation survivors (QA issuecomment-6442026786 P2-4).

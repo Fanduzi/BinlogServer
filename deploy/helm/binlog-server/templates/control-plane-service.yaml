@@ -1,0 +1,22 @@
+{{- if eq .Values.mode "cluster" -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "binlog-server.fullname" . }}
+  labels:
+    {{- include "binlog-server.componentLabels" (dict "root" . "component" "control-plane") | nindent 4 }}
+    app.kubernetes.io/service-role: http
+  {{- with .Values.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.service.type }}
+  ports:
+    - name: http
+      port: {{ .Values.service.port }}
+      targetPort: http
+      protocol: TCP
+  selector:
+    {{- include "binlog-server.componentSelectorLabels" (dict "root" . "component" "control-plane") | nindent 4 }}
+{{- end }}
