@@ -1,9 +1,10 @@
 # BinlogServer Docker Deployment Guide / 容器化部署指南
 
-Two ready-to-run Docker Compose stacks are provided so you do not have to install or migrate the metadata MySQL manually:
+Three ready-to-run Docker Compose stacks are provided so you do not have to install or migrate the metadata MySQL manually:
 
 1. **Single node + dedicated metadata MySQL** ([`docker-compose.yml`](../../docker-compose.yml)) — runs `meta-mysql` (MySQL 8.4), an automatic `migrate up` init container, and `binlog-server` with embedded Web Console (`/ui/`), Swagger (`/swagger/`), and Bearer auth enabled.
 2. **Multi-node HA cluster** ([`docker-compose.cluster.yml`](docker-compose.cluster.yml)) — runs `meta-mysql`, `migrate`, `control-plane`, `worker-1`, and `worker-2` (`per_node` storage by default; lease-based failover across workers).
+3. **One-command local sandbox demo** ([`docker-compose.demo.yml`](docker-compose.demo.yml)) — zero-prerequisite local playground with a sample GTID MySQL source (`source-mysql`), isolated `meta-mysql`, `migrate`, MinIO (`binlog-demo` bucket), `binlog-server`, Prometheus (with [`binlog-server-alerts.yml`](../prometheus/binlog-server-alerts.yml)), and Grafana (auto-provisioned with [`binlog-server-dashboard.json`](../grafana/binlog-server-dashboard.json)).
 
 > **Metadata Isolation:** Never point a backup task at the bundled `meta-mysql` instance. It stores BinlogServer's own task state, leases, file catalog, and health findings only.
 
@@ -62,3 +63,54 @@ curl -fsS -H "Authorization: Bearer <your-token>" http://127.0.0.1:8080/api/work
 - Named volumes (`meta-mysql-data`, `binlog-data`, `cluster-*`) persist metadata and binlog segments across container recreations.
 - To upgrade, bump `BINLOG_SERVER_IMAGE` in `.env` and run `docker compose up -d`: the `migrate` service runs `./migrate up` automatically before `binlog-server` starts.
 - To tear down completely (including volumes): `docker compose down -v`.
+
+## 6. One-Command Local Sandbox Demo
+
+For quick local evaluation (no `.env` file or external MySQL/S3 needed), start the all-in-one sandbox from the repository root:
+
+```bash
+docker compose -f deploy/docker/docker-compose.demo.yml up -d
+# Or build binlog-server from local source:
+docker compose -f deploy/docker/docker-compose.demo.yml up -d --build
+```
+
+Services exposed on `127.0.0.1` (demo credentials are for local evaluation only):
+
+| Service | URL / Endpoint | Demo Credentials |
+| :--- | :--- | :--- |
+| BinlogServer Web Console | `http://127.0.0.1:8080/ui/` | Bearer token: `demo-binlog-server-token` |
+| Grafana (pre-loaded dashboard) | `http://127.0.0.1:3000/` | Anonymous Viewer enabled; admin login `admin` / `admin` |
+| Prometheus (pre-loaded alerts) | `http://127.0.0.1:9090/` | — |
+| MinIO Console (`binlog-demo` bucket) | `http://127.0.0.1:9001/` | `minioadmin` / `minioadmin` |
+| Sample Source MySQL 8.4 (GTID ON) | `127.0.0.1:13306` | `root` / `demo_source_root_pass`; replication user `repl` / `demo_repl_pass` |
+
+Create and start a sample backup task against `source-mysql` (or do the same in the Console UI):
+
+```bash
+TASK_ID=$(curl -fsS -X POST http://127.0.0.1:8080/api/tasks \
+  -H "Authorization: Bearer demo-binlog-server-token" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "demo-shop",
+    "cluster_key": "demo-shop",
+    "source": {
+      "host": "source-mysql",
+      "port": 3306,
+      "user": "repl",
+      "password": "demo_repl_pass",
+      "flavor": "mysql",
+      "server_id": 201
+    },
+    "start": { "mode": "LATEST" },
+    "storage": { "retention_days": 7 }
+  }' | jq -r '.id')
+
+curl -fsS -X POST -H "Authorization: Bearer demo-binlog-server-token" \
+  "http://127.0.0.1:8080/api/tasks/${TASK_ID}/start"
+```
+
+Tear down and remove all sandbox volumes when finished:
+
+```bash
+docker compose -f deploy/docker/docker-compose.demo.yml down -v
+```
