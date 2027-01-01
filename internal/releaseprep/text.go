@@ -4,15 +4,88 @@ package releaseprep
 import (
 	"encoding/binary"
 	"html"
+	"path"
 	"regexp"
 	"strings"
 	"unicode/utf16"
 )
 
-// decodeText returns the text of a file as stored. No file is skipped for
+// binaryMediaExts lists file extensions for binary and media assets that never
+// carry editable release text and would otherwise bloat or corrupt text scans.
+// Vector/text formats such as .svg are intentionally excluded so they stay scanned.
+var binaryMediaExts = map[string]bool{
+	// Video
+	".mp4": true, ".m4v": true, ".mov": true, ".webm": true, ".avi": true, ".mkv": true, ".ogv": true,
+	// Audio
+	".mp3": true, ".wav": true, ".ogg": true, ".flac": true, ".m4a": true, ".aac": true, ".opus": true,
+	// Raster images and icons
+	".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true, ".ico": true,
+	".bmp": true, ".tif": true, ".tiff": true, ".avif": true, ".heic": true, ".psd": true,
+	// Fonts
+	".woff": true, ".woff2": true, ".ttf": true, ".otf": true, ".eot": true,
+	// Documents and archives
+	".pdf": true, ".zip": true, ".gz": true, ".tgz": true, ".tar": true,
+	".bz2": true, ".xz": true, ".zst": true, ".7z": true, ".rar": true, ".br": true,
+	// Compiled and binary database artifacts
+	".wasm": true, ".exe": true, ".dll": true, ".so": true, ".dylib": true,
+	".a": true, ".o": true, ".class": true, ".jar": true, ".pyc": true, ".sqlite": true, ".db": true,
+}
+
+var binaryMagicPrefixes = []string{
+	"\x89PNG\r\n\x1a\n",       // PNG
+	"\xff\xd8\xff",            // JPEG
+	"GIF87a",                  // GIF87a
+	"GIF89a",                  // GIF89a
+	"%PDF-1.",                 // PDF 1.x
+	"%PDF-2.",                 // PDF 2.x
+	"PK\x03\x04",              // ZIP / Office / JAR
+	"\x1f\x8b\x08",            // GZIP
+	"\xfd7zXZ\x00",            // XZ
+	"\x28\xb5\x2f\xfd",        // Zstandard
+	"\x1a\x45\xdf\xa3",        // WebM / Matroska (EBML)
+	"\x7fELF",                 // ELF binary
+	"\x00asm\x01\x00\x00\x00", // WebAssembly
+	"\xfebin",                 // MySQL binary log
+}
+
+// isBinaryMediaPath reports whether p has a known binary or media extension.
+func isBinaryMediaPath(p string) bool {
+	return binaryMediaExts[strings.ToLower(path.Ext(p))]
+}
+
+// hasBinarySignature reports whether raw starts with the magic bytes of a known
+// binary or media container. UTF-8, UTF-16 (with or without BOM), Latin-1, and
+// text files containing stray NUL bytes do not match and remain scanned.
+func hasBinarySignature(raw string) bool {
+	for _, prefix := range binaryMagicPrefixes {
+		if strings.HasPrefix(raw, prefix) {
+			return true
+		}
+	}
+	if len(raw) >= 12 && raw[0] == 0 && raw[1] == 0 && raw[4:8] == "ftyp" {
+		return true // ISO BMFF media container (MP4/MOV/M4V/AVIF/HEIC)
+	}
+	if len(raw) >= 12 && raw[:4] == "RIFF" {
+		kind := raw[8:12]
+		return kind == "WEBP" || kind == "WAVE" || kind == "AVI "
+	}
+	if len(raw) >= 8 && (raw[:4] == "wOFF" || raw[:4] == "wOF2") {
+		flavor := raw[4:8]
+		return flavor == "\x00\x01\x00\x00" || flavor == "OTTO" || flavor == "true"
+	}
+	return false
+}
+
+// isBinaryFile reports whether a tracked file should be skipped as a binary or
+// media asset by path extension or leading binary magic signature.
+func isBinaryFile(p, raw string) bool {
+	return isBinaryMediaPath(p) || hasBinarySignature(raw)
+}
+
+// decodeText returns the text of a file as stored. No text file is skipped for
 // its encoding: a UTF-16 file with a BOM is decoded, a UTF-8 BOM dropped,
-// NUL bytes removed (so UTF-16 without a BOM and ASCII strings inside binary
-// files still read as text), and invalid UTF-8 replaced with U+FFFD.
+// NUL bytes removed (so UTF-16 without a BOM still reads as text), and invalid
+// UTF-8 replaced with U+FFFD.
 func decodeText(raw string) string {
 	switch {
 	case strings.HasPrefix(raw, "\xff\xfe"):
