@@ -197,8 +197,9 @@ type Evaluator struct {
 
 	// healthHeld / healthEpoch: this node holds the _health lease and
 	// evaluates unowned tasks (P2-6c, design §24.2).
-	healthHeld  atomic.Bool
-	healthEpoch atomic.Int64
+	healthLeaseMu sync.Mutex
+	healthHeld    atomic.Bool
+	healthEpoch   atomic.Int64
 	// leaseExpired (§24.13): tasks whose row names an owner whose lease
 	// expired, with the time this node first saw it; refreshed by the
 	// _health holder each sweep. leaseWriteErr: the last _health lease write
