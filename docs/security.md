@@ -91,10 +91,18 @@ For enhanced security, you can encrypt sensitive values in your configuration fi
 
 1. **Generate an encryption key** (32 bytes for AES-256):
    ```bash
-   openssl rand -base64 32 | head -c 32
+   export BINLOG_SERVER_ENCRYPTION_KEY="$(openssl rand -hex 16)" # 32 hex chars = 32 bytes
    ```
 
-2. **Encrypt a value** (use the encrypt tool or your preferred method)
+2. **Encrypt a value** using `binlog-server config encrypt` (prefer piping via stdin so plaintext secrets stay out of shell history):
+   ```bash
+   # Recommended: read plaintext from stdin and key from BINLOG_SERVER_ENCRYPTION_KEY
+   printf '%s' 'your-secret-token' | ./binlog-server config encrypt
+
+   # Or pass --value / --encryption-key explicitly in non-interactive scripts
+   ./binlog-server config encrypt --encryption-key "$BINLOG_SERVER_ENCRYPTION_KEY" --value 'your-secret-token'
+   ```
+   Pass `--stdin` when typing a value interactively on a terminal (finish with EOF / Ctrl-D). The command prints `enc:aes256:<base64-encoded-ciphertext>` to stdout.
 
 3. **Use the encrypted value** in your config:
    ```yaml
@@ -103,9 +111,9 @@ For enhanced security, you can encrypt sensitive values in your configuration fi
        bearer_token: "enc:aes256:BASE64_ENCODED_CIPHERTEXT"
    ```
 
-4. **Provide the encryption key** when starting the server:
+4. **Provide the encryption key** when starting the server (via `--encryption-key` or `BINLOG_SERVER_ENCRYPTION_KEY`):
    ```bash
-   ./binlog-server --config config.yaml --encryption-key "your-32-byte-encryption-key"
+   ./binlog-server --config config.yaml --encryption-key "$BINLOG_SERVER_ENCRYPTION_KEY"
    ```
    The same key encrypts task source passwords in `backup_tasks.source_json`. Without a key, those passwords remain plaintext JSON.
 

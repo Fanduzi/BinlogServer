@@ -34,5 +34,6 @@ func NewRootCommand() *cobra.Command {
 	root.Flags().BoolVar(&versionOnly, "version", false, "Print version and exit")
 	root.AddCommand(newVersionCommand())
 	root.AddCommand(newTaskKeyCommand())
+	root.AddCommand(newConfigCommand())
 	return root
 }
