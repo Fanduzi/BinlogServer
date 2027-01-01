@@ -7,6 +7,7 @@ import {
   Clock,
   Download,
   FileText,
+  History,
   Info,
   KeyRound,
   Link2,
@@ -14,9 +15,12 @@ import {
   Play,
   Plus,
   RotateCcw,
+  ShieldCheck,
+  ShieldOff,
   Square,
   Trash2,
   TriangleAlert,
+  Undo2,
   Waves,
 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -56,6 +60,12 @@ import {
 } from '@/components/ui/table'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useObservation } from '@/context/observation'
+import { isUnwaivableFinding, isWaivableFinding } from '@/features/alerts/waive'
+import {
+  UnwaiveFindingDialog,
+  WaiveFindingDialog,
+  type UnwaiveTarget,
+} from '@/features/alerts/waive-dialog'
 import { useTaskForm } from '@/features/task-form/task-form-dialog'
 import {
   deleteTask,
@@ -64,10 +74,12 @@ import {
   getTask,
   listFiles,
   listPITRReplay,
+  listTaskFindings,
   retryUpload,
   startTask,
   stopTask,
   type AnyRecord,
+  type Finding,
 } from '@/lib/api'
 import { inlineErrorText } from '@/lib/errors'
 import { createLatest } from '@/lib/latest'
@@ -107,6 +119,7 @@ import {
   formatBreak,
   formatCheckpoint,
   formatReplayCommand,
+  formatSourceTls,
   formatStart,
   formatUtcForPitr,
   isLeftoverDiskTask,
@@ -126,7 +139,10 @@ import {
   storageAlertLines,
   switchWhere,
 } from './detail-format'
+import { latestVerifiedFromSegments } from './restore-plan'
+import { RestorePlanWizard } from './restore-plan-wizard'
 import { RUN_HISTORY_LIMIT, TASK_DETAIL_INVENTORY_LIMIT, useTaskDetail } from './use-task-detail'
+import { summarizeTaskVerification } from './verification-status'
 
 const WARNING_ALERT_CLASS =
   'border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200 [&>svg]:text-amber-600 dark:[&>svg]:text-amber-400'
@@ -362,6 +378,7 @@ export function TaskDetailSheet({ taskId, onClose }: { taskId: string; onClose: 
         user: task.source?.user || 'repl',
         flavor: task.source?.flavor || 'mysql',
         semi_sync: Boolean(task.source?.semi_sync),
+        tls: task.source?.tls,
       },
       start: { mode: 'GTID', gtid_set: gtidSet },
       storage: {
@@ -382,6 +399,7 @@ export function TaskDetailSheet({ taskId, onClose }: { taskId: string; onClose: 
         user: task.source?.user || 'repl',
         flavor: task.source?.flavor || 'mysql',
         semi_sync: Boolean(task.source?.semi_sync),
+        tls: task.source?.tls,
       },
       start: { mode: 'LATEST' },
       storage: {
@@ -574,6 +592,9 @@ export function TaskDetailSheet({ taskId, onClose }: { taskId: string; onClose: 
             downloadingKey={downloadingKey}
             onRetryUpload={onRetryUpload}
             onEditTask={() => openEdit(task, reload)}
+            onReloadTask={async () => {
+              await Promise.all([reload(), refresh()])
+            }}
             onCreateFollowUp={createFollowUpFromGtid}
             onCreateForNewPrimary={createForNewPrimary}
             onDownloadFile={(name) =>
@@ -753,6 +774,7 @@ function DetailBody({
   downloadingKey,
   onRetryUpload,
   onEditTask,
+  onReloadTask,
   onCreateFollowUp,
   onCreateForNewPrimary,
   onDownloadFile,
@@ -765,6 +787,7 @@ function DetailBody({
   downloadingKey: string | null
   onRetryUpload: () => void
   onEditTask: () => void
+  onReloadTask: () => Promise<void>
   onCreateFollowUp: (gtidSet: string) => void
   onCreateForNewPrimary: () => void
   onDownloadFile: (name: string) => void
@@ -776,6 +799,14 @@ function DetailBody({
   const runs = detail.runs.slice(0, RUN_HISTORY_LIMIT)
   const servers = sourceServers(task)
   const switches = sourceSwitches(task)
+
+  const [showResolvedFindings, setShowResolvedFindings] = useState(false)
+  const [allFindings, setAllFindings] = useState<Finding[] | null>(null)
+  const [loadingAllFindings, setLoadingAllFindings] = useState(false)
+  const [waiveTarget, setWaiveTarget] = useState<Finding | null>(null)
+  const [unwaiveTarget, setUnwaiveTarget] = useState<UnwaiveTarget | null>(null)
+  const [observedVerifiedAt, setObservedVerifiedAt] = useState<string | null>(null)
+  const findingsHistoryGate = useRef(createLatest()).current
 
   const [pitr, setPitr] = useState({ stop: '', gtid: '', start: '', executed: '' })
   const [pitrState, setPitrState] = useState<{
@@ -796,10 +827,48 @@ function DetailBody({
 
   useEffect(() => {
     pitrGate.cancel()
+    findingsHistoryGate.cancel()
     setPitr({ stop: '', gtid: '', start: '', executed: '' })
     setPitrState({ key: '', result: null, error: '' })
     setPitrBuilding(false)
-  }, [task.id, pitrGate])
+    setShowResolvedFindings(false)
+    setAllFindings(null)
+    setLoadingAllFindings(false)
+    setWaiveTarget(null)
+    setUnwaiveTarget(null)
+    setObservedVerifiedAt(null)
+  }, [task.id, pitrGate, findingsHistoryGate])
+
+  async function loadAllFindingsHistory() {
+    const token = findingsHistoryGate.begin()
+    setLoadingAllFindings(true)
+    try {
+      const items = await listTaskFindings(task.id, 200, { all: true })
+      if (!findingsHistoryGate.isLatest(token)) return
+      setAllFindings(items)
+      setShowResolvedFindings(true)
+    } catch (err) {
+      if (!findingsHistoryGate.isLatest(token)) return
+      notifyError(err, t('msg.unknownError'))
+    } finally {
+      if (findingsHistoryGate.isLatest(token)) setLoadingAllFindings(false)
+    }
+  }
+
+  async function handleToggleResolvedFindings() {
+    if (showResolvedFindings) {
+      setShowResolvedFindings(false)
+      return
+    }
+    await loadAllFindingsHistory()
+  }
+
+  async function handleWaiveSuccess() {
+    await onReloadTask()
+    if (showResolvedFindings) {
+      await loadAllFindingsHistory()
+    }
+  }
 
   const pitrMatches = pitrState.key === pitrKey
   const pitrResult = pitrMatches ? pitrState.result : null
@@ -844,6 +913,12 @@ function DetailBody({
     !(failedReason === 'SOURCE_SWITCHOVER' && stopped)
   const failedHint = failedReasonHint(t, failedReason)
   const openFindingCount = Math.max(Number(task.open_findings || 0), findings.length)
+  const displayedFindings = showResolvedFindings && allFindings ? allFindings : findings
+  const showFindingsSection = openFindingCount > 0 || showResolvedFindings
+  const verification = useMemo(
+    () => summarizeTaskVerification(files, findings, events, observedVerifiedAt),
+    [files, findings, events, observedVerifiedAt],
+  )
 
   async function buildPitr() {
     const stop = pitr.stop.trim()
@@ -1023,17 +1098,46 @@ function DetailBody({
         )}
       </section>
 
-      {openFindingCount > 0 && (
+      {showFindingsSection && (
         <SectionPanel
           icon={<TriangleAlert className='size-4 text-amber-600 dark:text-amber-400' />}
           title={t('diagnostics.openFindingsTitle', { count: openFindingCount })}
           data-testid='task-findings'
+          actions={
+            <div className='flex flex-wrap items-center gap-1.5'>
+              <Button
+                type='button'
+                size='xs'
+                variant='outline'
+                disabled={loadingAllFindings}
+                data-testid='task-findings-toggle-resolved'
+                onClick={() => void handleToggleResolvedFindings()}
+              >
+                {loadingAllFindings ? (
+                  <Loader2 className='size-3 animate-spin' />
+                ) : (
+                  <History className='size-3' />
+                )}
+                {showResolvedFindings ? t('waive.hideResolved') : t('waive.showResolved')}
+              </Button>
+              <Button
+                type='button'
+                size='xs'
+                variant='outline'
+                data-testid='task-unwaive-btn'
+                onClick={() => setUnwaiveTarget({ task_id: String(task.id) })}
+              >
+                <Undo2 className='size-3' />
+                {t('waive.btnManageUnwaive')}
+              </Button>
+            </div>
+          }
         >
-          {findings.length > 0 ? (
+          {displayedFindings.length > 0 ? (
             <ul className='space-y-2'>
-              {findings.map((f, idx) => (
+              {displayedFindings.map((f, idx) => (
                 <li
-                  key={`${f.kind}-${f.subject || ''}-${idx}`}
+                  key={`${f.kind}-${f.subject || ''}-${f.resolved_at || 'open'}-${idx}`}
                   data-testid='task-finding-item'
                   className='bg-muted/35 flex flex-wrap items-start justify-between gap-2 rounded-md border px-3 py-2 text-xs'
                 >
@@ -1042,6 +1146,11 @@ function DetailBody({
                       <ToneBadge tone={findingSeverityTone(f.severity)} showDot>
                         {findingSeverityLabel(t, f.severity)}
                       </ToneBadge>
+                      {f.resolved_at && (
+                        <ToneBadge tone='info' data-testid='task-finding-resolved-badge'>
+                          {t('waive.resolvedBadge')}
+                        </ToneBadge>
+                      )}
                       <span className='font-medium' title={f.kind}>
                         {findingKindLabel(t, f.kind)}
                       </span>
@@ -1053,22 +1162,231 @@ function DetailBody({
                     </div>
                     {f.detail && <p className='text-muted-foreground break-words'>{f.detail}</p>}
                   </div>
-                  <div className='text-muted-foreground flex shrink-0 items-center gap-2 tabular-nums'>
-                    {f.count != null && f.count > 1 && (
-                      <span>{t('diagnostics.occurrences', { count: f.count })}</span>
+                  <div className='flex shrink-0 flex-wrap items-center gap-2'>
+                    <div className='text-muted-foreground flex items-center gap-2 tabular-nums'>
+                      {f.count != null && f.count > 1 && (
+                        <span>{t('diagnostics.occurrences', { count: f.count })}</span>
+                      )}
+                      {f.last_seen && <Timestamp value={f.last_seen} relative nowMs={now} />}
+                    </div>
+                    {isWaivableFinding(f) && (
+                      <Button
+                        type='button'
+                        size='xs'
+                        variant='outline'
+                        data-testid='task-finding-waive-btn'
+                        onClick={() => setWaiveTarget(f)}
+                      >
+                        <ShieldOff className='size-3' />
+                        {t('waive.btnWaive')}
+                      </Button>
                     )}
-                    {f.last_seen && <Timestamp value={f.last_seen} relative nowMs={now} />}
+                    {isUnwaivableFinding(f) && f.subject && (
+                      <Button
+                        type='button'
+                        size='xs'
+                        variant='outline'
+                        data-testid='task-finding-unwaive-btn'
+                        onClick={() =>
+                          setUnwaiveTarget({
+                            task_id: f.task_id || String(task.id),
+                            subject: f.subject,
+                            locked: true,
+                          })
+                        }
+                      >
+                        <Undo2 className='size-3' />
+                        {t('waive.btnUnwaive')}
+                      </Button>
+                    )}
                   </div>
                 </li>
               ))}
             </ul>
-          ) : (
+          ) : openFindingCount > 0 ? (
             <p className='text-muted-foreground text-xs'>
               {t('diagnostics.findingsFallback', { count: openFindingCount })}
             </p>
+          ) : (
+            <p className='text-muted-foreground text-xs'>{t('waive.noOpenFindings')}</p>
           )}
         </SectionPanel>
       )}
+
+      <SectionPanel
+        icon={<ShieldCheck className='size-4' />}
+        title={t('verification.panelTitle')}
+        data-testid='task-verification-status'
+        actions={
+          !showFindingsSection ? (
+            <Button
+              type='button'
+              size='xs'
+              variant='outline'
+              disabled={loadingAllFindings}
+              data-testid='task-verification-history-btn'
+              onClick={() => void loadAllFindingsHistory()}
+            >
+              {loadingAllFindings ? (
+                <Loader2 className='size-3 animate-spin' />
+              ) : (
+                <History className='size-3' />
+              )}
+              {t('waive.waiveHistoryBtn')}
+            </Button>
+          ) : undefined
+        }
+      >
+        <p className='text-muted-foreground mb-3 text-xs'>{t('verification.panelHint')}</p>
+        <div className='grid grid-cols-1 gap-3 md:grid-cols-2'>
+          <div
+            className='bg-muted/25 flex flex-col gap-2 rounded-md border p-3'
+            data-testid='task-verification-integrity'
+          >
+            <div className='flex flex-wrap items-center justify-between gap-2'>
+              <span className='text-xs font-semibold'>{t('verification.integrityLabel')}</span>
+              <ToneBadge
+                tone={
+                  verification.integrityStatus === 'healthy'
+                    ? 'success'
+                    : verification.integrityStatus === 'warning'
+                      ? 'warning'
+                      : verification.integrityStatus === 'failed'
+                        ? 'danger'
+                        : 'info'
+                }
+                showDot
+                data-testid='task-verification-integrity-badge'
+              >
+                {verification.integrityStatus === 'healthy'
+                  ? t('verification.integrityHealthy')
+                  : verification.integrityStatus === 'warning'
+                    ? t('verification.integrityWarning')
+                    : verification.integrityStatus === 'failed'
+                      ? t('verification.integrityFailed')
+                      : t('verification.integrityIdle')}
+              </ToneBadge>
+            </div>
+            <div className='grid grid-cols-2 gap-2 text-xs'>
+              <div>
+                <span className='text-muted-foreground block'>
+                  {t('verification.sealedSegments')}
+                </span>
+                <strong className='font-mono tabular-nums'>{verification.sealedCount}</strong>
+              </div>
+              <div>
+                <span className='text-muted-foreground block'>
+                  {t('verification.digestsRecorded')}
+                </span>
+                <strong className='font-mono tabular-nums'>
+                  {verification.sha256Count}/{verification.sealedCount}
+                </strong>
+              </div>
+              <div>
+                <span className='text-muted-foreground block'>
+                  {t('verification.checksumMatched')}
+                </span>
+                <strong className='font-mono tabular-nums'>{verification.checksumMatched}</strong>
+              </div>
+              <div>
+                <span className='text-muted-foreground block'>
+                  {t('verification.verifyFindingsCount')}
+                </span>
+                <strong
+                  className={cn(
+                    'font-mono tabular-nums',
+                    verification.openVerifyFindings.length > 0 && 'text-destructive',
+                  )}
+                >
+                  {verification.openVerifyFindings.length}
+                </strong>
+              </div>
+            </div>
+            {(verification.checksumMismatched > 0 || verification.checksumUnverified > 0) && (
+              <div className='flex flex-wrap gap-1.5 text-xs'>
+                {verification.checksumMismatched > 0 && (
+                  <ToneBadge tone='danger'>
+                    {t('verification.checksumMismatched')}: {verification.checksumMismatched}
+                  </ToneBadge>
+                )}
+                {verification.checksumUnverified > 0 && (
+                  <ToneBadge tone='warning'>
+                    {t('verification.checksumUnverified')}: {verification.checksumUnverified}
+                  </ToneBadge>
+                )}
+              </div>
+            )}
+            {verification.lastVerifiedAt && (
+              <p className='text-muted-foreground text-xs'>
+                {t('verification.lastVerifiedAt')}:{' '}
+                <Timestamp value={verification.lastVerifiedAt} relative nowMs={now} />
+              </p>
+            )}
+          </div>
+
+          <div
+            className='bg-muted/25 flex flex-col gap-2 rounded-md border p-3'
+            data-testid='task-verification-drill'
+          >
+            <div className='flex flex-wrap items-center justify-between gap-2'>
+              <span className='text-xs font-semibold'>{t('verification.drillLabel')}</span>
+              <ToneBadge
+                tone={
+                  verification.drillStatus === 'passed'
+                    ? 'success'
+                    : verification.drillStatus === 'refused'
+                      ? 'warning'
+                      : verification.drillStatus === 'failed'
+                        ? 'danger'
+                        : 'info'
+                }
+                showDot
+                data-testid='task-verification-drill-badge'
+              >
+                {verification.drillStatus === 'passed'
+                  ? t('verification.drillPassed')
+                  : verification.drillStatus === 'refused'
+                    ? t('verification.drillRefused')
+                    : verification.drillStatus === 'failed'
+                      ? t('verification.drillFailed')
+                      : t('verification.drillNone')}
+              </ToneBadge>
+            </div>
+            {verification.latestDrill ? (
+              <div className='space-y-1 text-xs'>
+                <div className='text-muted-foreground flex flex-wrap items-center gap-2'>
+                  <span>{t('verification.drillLastRun')}:</span>
+                  <Timestamp value={verification.latestDrill.time} relative nowMs={now} />
+                </div>
+                {verification.latestDrill.message && (
+                  <p className='font-medium break-words'>{verification.latestDrill.message}</p>
+                )}
+                {verification.latestDrill.detail && (
+                  <p
+                    className='text-muted-foreground font-mono text-[11px] break-all'
+                    data-testid='task-drill-detail'
+                  >
+                    {verification.latestDrill.detail}
+                  </p>
+                )}
+                <p className='text-muted-foreground text-[11px] tabular-nums'>
+                  {t('verification.drillEventsCount', { count: verification.drillEventsCount })}
+                </p>
+              </div>
+            ) : verification.openDrillFindings.length > 0 ? (
+              <div className='space-y-1 text-xs'>
+                {verification.openDrillFindings.map((df, i) => (
+                  <p key={i} className='text-muted-foreground break-words'>
+                    {df.detail || findingKindLabel(t, df.kind)}
+                  </p>
+                ))}
+              </div>
+            ) : (
+              <p className='text-muted-foreground text-xs'>{t('verification.drillNone')}</p>
+            )}
+          </div>
+        </div>
+      </SectionPanel>
 
       {replication && (
         <SectionPanel
@@ -1113,6 +1431,9 @@ function DetailBody({
           </Item>
           <Item label={t('form.semiSync')}>
             {task.source?.semi_sync ? t('detail.on') : t('detail.off')}
+          </Item>
+          <Item label={t('tls.detailLabel')} data-testid='task-drawer-tls'>
+            <span className='font-mono text-xs'>{formatSourceTls(t, task.source?.tls)}</span>
           </Item>
           <Item label={t('form.retentionDays')} data-testid='task-drawer-retention'>
             <span className='tabular-nums'>{task.storage?.retention_days || '--'}</span>
@@ -1595,6 +1916,16 @@ function DetailBody({
         </div>
       </SectionPanel>
 
+      <RestorePlanWizard
+        taskId={task.id}
+        flavor={task.source?.flavor}
+        recovery={recovery}
+        onSegmentsObserved={(segments) => {
+          const latest = latestVerifiedFromSegments(segments)
+          if (latest) setObservedVerifiedAt(latest)
+        }}
+      />
+
       <SectionPanel
         icon={<Clock className='size-4' />}
         title={t('detail.runHistory', { limit: RUN_HISTORY_LIMIT })}
@@ -1649,6 +1980,11 @@ function DetailBody({
                 <Timestamp value={ev.time} className='text-muted-foreground text-xs' />
                 <p className='text-sm font-semibold'>{ev.type}</p>
                 <p className='text-muted-foreground text-sm break-all'>{ev.message}</p>
+                {ev.detail && (
+                  <p className='text-muted-foreground mt-0.5 font-mono text-xs break-all'>
+                    {ev.detail}
+                  </p>
+                )}
               </li>
             ))}
           </ol>
@@ -1656,6 +1992,22 @@ function DetailBody({
           <EmptyState className='py-6'>{t('emptyState.noEvents')}</EmptyState>
         )}
       </SectionPanel>
+
+      <WaiveFindingDialog
+        finding={waiveTarget}
+        onOpenChange={(open) => {
+          if (!open) setWaiveTarget(null)
+        }}
+        onSuccess={handleWaiveSuccess}
+      />
+
+      <UnwaiveFindingDialog
+        target={unwaiveTarget}
+        onOpenChange={(open) => {
+          if (!open) setUnwaiveTarget(null)
+        }}
+        onSuccess={handleWaiveSuccess}
+      />
     </div>
   )
 }

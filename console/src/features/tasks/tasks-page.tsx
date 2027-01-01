@@ -34,6 +34,7 @@ import {
 import { Timestamp } from '@/components/timestamp'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useObservation } from '@/context/observation'
+import { OpenFindingsPanel } from '@/features/alerts/open-findings-panel'
 import { useSourceLookup } from '@/features/sources/lookup-context'
 import { useTaskForm } from '@/features/task-form/task-form-dialog'
 import { useDebounced } from '@/hooks/use-debounced'
@@ -415,6 +416,8 @@ export function TasksPage({ view, children }: { view: 'tasks' | 'alerts'; childr
           </Button>
         </div>
       )}
+
+      {isAlertsView && <OpenFindingsPanel onOpenTask={(id) => openDetail(id)} />}
 
       <div className='grid gap-4 lg:grid-cols-[272px_minmax(0,1fr)]'>
         <Panel
