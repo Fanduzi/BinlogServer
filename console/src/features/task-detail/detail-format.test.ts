@@ -6,6 +6,7 @@ import {
   effectiveRetention,
   formatCheckpoint,
   formatReplayCommand,
+  formatSourceTls,
   formatStart,
   formatUtcForPitr,
   isLeftoverDiskTask,
@@ -124,5 +125,19 @@ describe('detail-format', () => {
     ])
     // Does not mutate caller array.
     expect(input[1].type).toBe('TASK_RUNNING')
+  })
+  it('formatSourceTls summarizes plaintext, mode, server_name, and mTLS cleanly', () => {
+    expect(formatSourceTls(t, undefined)).toBe(t('tls.detailPlaintext'))
+    expect(formatSourceTls(t, { mode: 'disabled' })).toBe(t('tls.detailPlaintext'))
+    expect(formatSourceTls(t, { mode: 'preferred' })).toBe('preferred')
+    expect(
+      formatSourceTls(t, {
+        mode: 'verify-identity',
+        ca: '/ca.pem',
+        server_name: 'db.internal',
+        cert: '/c.pem',
+        key: '/k.pem',
+      }),
+    ).toBe(`verify-identity · db.internal · ${t('tls.detailMtls')}`)
   })
 })

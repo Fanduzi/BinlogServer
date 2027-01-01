@@ -1,7 +1,7 @@
 // Pure helpers for the task detail drawer, ported line for line from
 // frontend/src/components/TaskDetailDrawer.vue and the drawer handlers in
 // App.vue / useTaskDetail.js / useFormatters.js.
-import type { AnyRecord } from '@/lib/api'
+import type { AnyRecord, TaskSourceTLS } from '@/lib/api'
 import { tKnown, type TFunction } from '@/lib/i18n'
 
 // Matches internal/ownership/step.go (Start) and internal/tasks/scheduler_lifecycle.go (Stop).
@@ -194,6 +194,20 @@ export function pendingDumpTitle(t: TFunction, task: AnyRecord) {
     return `${base} ${t('detail.pendingDumpCleanupProcessLocal')}`
   }
   return base
+}
+
+export function formatSourceTls(t: TFunction, tls?: TaskSourceTLS | null): string {
+  const mode = String(tls?.mode || '')
+    .trim()
+    .toLowerCase()
+  if (!mode || mode === 'disabled') return t('tls.detailPlaintext')
+  const parts = [mode]
+  const serverName = String(tls?.server_name || '').trim()
+  if (serverName) parts.push(serverName)
+  if (String(tls?.cert || '').trim() && String(tls?.key || '').trim()) {
+    parts.push(t('tls.detailMtls'))
+  }
+  return parts.join(' · ')
 }
 
 export function formatStart(start: AnyRecord | null | undefined) {

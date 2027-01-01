@@ -125,5 +125,145 @@ describe('smart form helpers', () => {
     expect(errs.cluster_key).toBe(t('validation.clusterKeyEmpty'))
     expect(hasMeaningfulFormChanges('create', base, { ...base })).toBe(false)
     expect(hasMeaningfulFormChanges('create', base, { ...base, name: 'orders' })).toBe(true)
+    expect(
+      hasMeaningfulFormChanges('create', base, {
+        ...base,
+        source: { ...base.source, tls: { ...base.source.tls, mode: 'required' } },
+      }),
+    ).toBe(true)
+  })
+})
+
+describe('source.tls serialization and validation (ADR 0012)', () => {
+  it('omits source.tls on create and adopt when disabled, and sends explicit disabled on edit clear', () => {
+    const createPayload = buildPayload(valid())
+    expect(createPayload.source).not.toHaveProperty('tls')
+
+    const editNoPrior = buildPayload(valid(), { hadInitialTls: false })
+    expect(editNoPrior.source).not.toHaveProperty('tls')
+
+    const editClearPrior = buildPayload(valid(), { hadInitialTls: true })
+    expect(editClearPrior.source.tls).toEqual({ mode: 'disabled' })
+    expect(validateTaskPayload(t, editClearPrior)).toBe('')
+  })
+
+  it('serializes allowed fields per TLS mode and strips fields disallowed by the active mode', () => {
+    const f = valid()
+    f.source.tls = {
+      mode: 'verify-identity',
+      ca: ' /certs/ca.pem ',
+      cert: ' /certs/client.pem ',
+      key: ' /certs/client.key ',
+      server_name: ' mysql.internal ',
+    }
+    const p = buildPayload(f)
+    expect(validateTaskPayload(t, p)).toBe('')
+    expect(p.source.tls).toEqual({
+      mode: 'verify-identity',
+      ca: '/certs/ca.pem',
+      cert: '/certs/client.pem',
+      key: '/certs/client.key',
+      server_name: 'mysql.internal',
+    })
+
+    // Switching down to required must drop ca and server_name while preserving mTLS pair.
+    f.source.tls.mode = 'required'
+    expect(buildPayload(f).source.tls).toEqual({
+      mode: 'required',
+      cert: '/certs/client.pem',
+      key: '/certs/client.key',
+    })
+
+    // Switching to preferred strips all cert paths.
+    f.source.tls.mode = 'preferred'
+    expect(buildPayload(f).source.tls).toEqual({ mode: 'preferred' })
+
+    // Adopt also carries source.tls when enabled.
+    const af = adoptForm({ id: 901 })
+    af.cluster_key = 'adopted-tls'
+    af.source.host = '10.0.0.8'
+    af.source.user = 'repl'
+    af.source.password = 'pw'
+    af.source.tls = { mode: 'verify-ca', ca: '/certs/ca.pem', cert: '', key: '', server_name: '' }
+    const ap = buildAdoptPayload(af)
+    expect(ap.source.tls).toEqual({ mode: 'verify-ca', ca: '/certs/ca.pem' })
+    expect(validateAdoptPayload(t, ap)).toBe('')
+  })
+
+  it('editForm preserves existing TLS configuration cleanly', () => {
+    const f = editForm({
+      id: 7,
+      name: 'tls-task',
+      cluster_key: 'tls-task',
+      source: {
+        host: 'db.internal',
+        port: 3306,
+        user: 'repl',
+        tls: { mode: 'verify-ca', ca: '/etc/certs/ca.pem' },
+      },
+    })
+    expect(f.source.tls).toEqual({
+      mode: 'verify-ca',
+      ca: '/etc/certs/ca.pem',
+      cert: '',
+      key: '',
+      server_name: '',
+    })
+  })
+
+  it('validates all backend mysqltls rules', () => {
+    const base = buildPayload(valid())
+
+    expect(
+      validateTaskPayload(t, {
+        ...base,
+        source: { ...base.source, tls: { mode: 'verify-ca' } },
+      }),
+    ).toBe(t('tls.validationCaRequired'))
+
+    expect(
+      validateTaskPayload(t, {
+        ...base,
+        source: { ...base.source, tls: { mode: 'verify-identity' } },
+      }),
+    ).toBe(t('tls.validationCaRequired'))
+
+    expect(
+      validateTaskPayload(t, {
+        ...base,
+        source: { ...base.source, tls: { mode: 'required', cert: '/a.pem' } },
+      }),
+    ).toBe(t('tls.validationCertKeyPair'))
+
+    expect(
+      validateTaskPayload(t, {
+        ...base,
+        source: { ...base.source, tls: { mode: 'preferred', ca: '/ca.pem' } },
+      }),
+    ).toBe(t('tls.validationExtraFields'))
+
+    expect(
+      validateTaskPayload(t, {
+        ...base,
+        source: { ...base.source, tls: { mode: 'required', ca: '/ca.pem' } },
+      }),
+    ).toBe(t('tls.validationCaDisallowed'))
+
+    expect(
+      validateTaskPayload(t, {
+        ...base,
+        source: {
+          ...base.source,
+          tls: { mode: 'verify-ca', ca: '/ca.pem', server_name: 'db.example' },
+        },
+      }),
+    ).toBe(t('tls.validationServerNameDisallowed'))
+
+    expect(
+      validateTaskPayload(t, {
+        ...base,
+        source: { ...base.source, tls: { mode: 'bogus' } },
+      }),
+    ).toBe(t('tls.validationInvalidMode'))
   })
 })
