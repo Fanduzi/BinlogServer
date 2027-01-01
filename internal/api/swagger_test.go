@@ -80,6 +80,44 @@ func TestSwagger_DefaultsToDevelVersion(t *testing.T) {
 	}
 }
 
+func TestSwagger_DocumentsActiveCoverageFindingsAuthAndWaiveRoutes(t *testing.T) {
+	srv := NewServer(tasks.NewScheduler())
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/swagger/doc.json", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /swagger/doc.json status=%d", rec.Code)
+	}
+	var spec struct {
+		Paths map[string]map[string]json.RawMessage `json:"paths"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &spec); err != nil {
+		t.Fatalf("decode swagger doc.json: %v", err)
+	}
+	required := map[string][]string{
+		"/auth/config":                 {"get"},
+		"/healthz":                     {"get"},
+		"/api/health":                  {"get"},
+		"/api/coverage":                {"get"},
+		"/api/tasks/{id}/coverage":     {"get"},
+		"/api/tasks/{id}/restore-plan": {"post"},
+		"/api/findings":                {"get"},
+		"/api/tasks/{id}/findings":     {"get"},
+		"/api/alerts/waive":            {"post", "delete"},
+	}
+	for path, methods := range required {
+		ops, ok := spec.Paths[path]
+		if !ok {
+			t.Errorf("swagger spec missing path %q", path)
+			continue
+		}
+		for _, m := range methods {
+			if _, ok := ops[m]; !ok {
+				t.Errorf("swagger spec path %q missing method %q", path, m)
+			}
+		}
+	}
+}
+
 // TestProdBinaryDoesNotLinkTestingOrSwag ensures embedding the generated
 // swagger.json does not pull github.com/swaggo/swag,
 // github.com/swaggo/gin-swagger, golang.org/x/tools, or testing into the

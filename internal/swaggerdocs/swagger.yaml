@@ -7,6 +7,17 @@ definitions:
       error:
         type: string
     type: object
+  api.authConfigResponse:
+    properties:
+      enabled:
+        type: boolean
+      header:
+        type: string
+      mode:
+        type: string
+      scheme:
+        type: string
+    type: object
   api.batchCreateRequest:
     properties:
       items:
@@ -97,6 +108,17 @@ definitions:
         $ref: '#/definitions/api.taskReplicationResponse'
       task:
         $ref: '#/definitions/tasks.Task'
+    type: object
+  api.restorePlanRequest:
+    properties:
+      at:
+        type: string
+      full_backup_gtid:
+        type: string
+      gtid:
+        type: string
+      latest:
+        type: boolean
     type: object
   api.sourceLookupResponse:
     properties:
@@ -226,6 +248,15 @@ definitions:
       worker_id:
         type: string
     type: object
+  api.unwaiveRequest:
+    properties:
+      kind:
+        type: string
+      subject:
+        type: string
+      task_id:
+        type: string
+    type: object
   api.updateTaskRequest:
     properties:
       cluster_key:
@@ -286,6 +317,90 @@ definitions:
       version:
         type: string
       worker_id:
+        type: string
+    type: object
+  assurance.Break:
+    properties:
+      files:
+        items:
+          type: string
+        type: array
+      reason:
+        type: string
+    type: object
+  assurance.CoverResult:
+    properties:
+      covered:
+        type: boolean
+      reason:
+        type: string
+      segments:
+        items:
+          $ref: '#/definitions/assurance.CoverageSegment'
+        type: array
+      start_from:
+        $ref: '#/definitions/assurance.CoveragePos'
+      stop_at:
+        $ref: '#/definitions/assurance.CoveragePos'
+      window:
+        $ref: '#/definitions/assurance.CoverageWindow'
+    type: object
+  assurance.CoveragePos:
+    properties:
+      pos:
+        type: integer
+      segment:
+        type: string
+    type: object
+  assurance.CoverageSegment:
+    properties:
+      checksum:
+        type: string
+      epoch:
+        type: integer
+      first_event_time:
+        type: string
+      gtid_set:
+        type: string
+      last_event_time:
+        type: string
+      last_verified_at:
+        type: string
+      local_path:
+        type: string
+      name:
+        type: string
+      object_key:
+        type: string
+      sha256:
+        type: string
+      size:
+        type: integer
+      source_identity:
+        type: string
+      upload_state:
+        type: string
+    type: object
+  assurance.CoverageWindow:
+    properties:
+      breaks:
+        items:
+          $ref: '#/definitions/assurance.Break'
+        type: array
+      earliest:
+        type: string
+      latest:
+        type: string
+    type: object
+  assurance.Precheck:
+    properties:
+      description:
+        type: string
+      how:
+        type: string
+      id:
+        type: string
+      result:
         type: string
     type: object
   binlog.Checkpoint:
@@ -498,6 +613,26 @@ definitions:
     x-enum-varnames:
     - FindingCritical
     - FindingWarning
+  tasks.HealthSummary:
+    properties:
+      detail:
+        items:
+          type: string
+        type: array
+      lock_detail:
+        description: |-
+          LockDetail is "reduced" when the meta account cannot read lock tables.
+          Stall detection still uses server error 1205, so this is not a reason.
+        type: string
+      reasons:
+        items:
+          type: string
+        type: array
+      side_kill:
+        type: string
+      status:
+        type: string
+    type: object
   tasks.PITRSet:
     properties:
       client:
@@ -552,6 +687,73 @@ definitions:
       latest:
         type: string
     type: object
+  tasks.RestoreBundle:
+    properties:
+      url:
+        type: string
+    type: object
+  tasks.RestoreFile:
+    properties:
+      local_path:
+        type: string
+      name:
+        type: string
+      object_key:
+        type: string
+      sha256:
+        type: string
+      size:
+        type: integer
+    type: object
+  tasks.RestorePlan:
+    properties:
+      bundle:
+        $ref: '#/definitions/tasks.RestoreBundle'
+      coverage:
+        $ref: '#/definitions/assurance.CoverResult'
+      manifest:
+        items:
+          $ref: '#/definitions/tasks.RestoreFile'
+        type: array
+      prechecks:
+        items:
+          $ref: '#/definitions/assurance.Precheck'
+        type: array
+      prerequisites:
+        items:
+          type: string
+        type: array
+      readme:
+        type: string
+      restore_sh:
+        type: string
+      steps:
+        items:
+          $ref: '#/definitions/tasks.RestoreStep'
+        type: array
+      target:
+        $ref: '#/definitions/tasks.RestoreTarget'
+    type: object
+  tasks.RestoreStep:
+    properties:
+      command:
+        type: string
+      files:
+        items:
+          type: string
+        type: array
+      kind:
+        type: string
+    type: object
+  tasks.RestoreTarget:
+    properties:
+      at:
+        type: string
+      gtid:
+        type: string
+      latest:
+        type: boolean
+    type: object
   tasks.SourceConfig:
     properties:
       flavor:
@@ -574,6 +776,15 @@ definitions:
         description: TLS is source.tls (ADR 0012). Empty mode is plaintext.
       user:
         type: string
+    type: object
+  tasks.SourceCoverage:
+    properties:
+      source:
+        type: string
+      tasks:
+        items:
+          $ref: '#/definitions/tasks.TaskCoverage'
+        type: array
     type: object
   tasks.StartConfig:
     properties:
@@ -717,6 +928,13 @@ definitions:
       updated_at:
         type: string
     type: object
+  tasks.TaskCoverage:
+    properties:
+      coverage:
+        $ref: '#/definitions/assurance.CoverResult'
+      task_id:
+        type: string
+    type: object
   tasks.TaskEvent:
     properties:
       detail:
@@ -759,11 +977,43 @@ info:
   version: devel
 paths:
   /api/alerts/waive:
+    delete:
+      consumes:
+      - application/json
+      description: Clears a previously recorded finding waiver for (task_id, kind,
+        subject).
+      parameters:
+      - description: waiver target
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.unwaiveRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "400":
+          description: Bad Request
+          schema:
+            type: string
+        "501":
+          description: waivers are not available
+          schema:
+            type: string
+      summary: Remove a GTID_HOLE finding waiver
+      tags:
+      - alerts
     post:
       consumes:
       - application/json
       description: Binds exact canonical GTID evidence to a waiver (ADR 0009 §7.1
-        / §22.3). Only GTID_HOLE.
+        / §22.3). Only GTID_HOLE is waivable.
       parameters:
       - description: waiver
         in: body
@@ -782,6 +1032,10 @@ paths:
             type: object
         "400":
           description: Bad Request
+          schema:
+            type: string
+        "501":
+          description: waivers are not available
           schema:
             type: string
       summary: Waive a GTID_HOLE finding
@@ -807,6 +1061,54 @@ paths:
       summary: Get cluster overview
       tags:
       - Cluster
+  /api/coverage:
+    get:
+      description: Evaluates whether retained binlog chains for every task matching
+        source (host:port) cover a UTC timestamp (at) or a single MySQL GTID (gtid).
+        Returns 501 Not Implemented in cluster mode.
+      parameters:
+      - description: Source host:port (use [addr]:port for IPv6)
+        in: query
+        name: source
+        required: true
+        type: string
+      - description: UTC timestamp (YYYY-MM-DD HH:MM:SS or RFC3339). Exclusive with
+          gtid.
+        in: query
+        name: at
+        type: string
+      - description: Single MySQL GTID (server_uuid:seq). Exclusive with at.
+        in: query
+        name: gtid
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/tasks.SourceCoverage'
+        "400":
+          description: invalid source, invalid at, invalid gtid, at or gtid is required,
+            at and gtid cannot both be set, or gtid coverage is not supported for
+            this flavor
+          schema:
+            type: string
+        "405":
+          description: method not allowed
+          schema:
+            type: string
+        "500":
+          description: Internal Server Error
+          schema:
+            type: string
+        "501":
+          description: coverage is not supported in cluster mode yet
+          schema:
+            type: string
+      summary: Check backup coverage across tasks for a source
+      tags:
+      - Tasks
   /api/dashboard:
     get:
       parameters:
@@ -868,21 +1170,34 @@ paths:
             items:
               $ref: '#/definitions/tasks.Finding'
             type: array
+        "400":
+          description: 'invalid limit: must be an integer in 1..1000'
+          schema:
+            type: string
+        "500":
+          description: Internal Server Error
+          schema:
+            type: string
       summary: List open findings
       tags:
       - tasks
   /api/health:
     get:
+      description: Returns 200 when healthy and 503 degraded while any CRITICAL finding
+        is open. Protected by API auth when enabled; use /healthz for unauthenticated
+        liveness probes.
       produces:
       - application/json
       responses:
         "200":
           description: OK
           schema:
-            additionalProperties:
-              type: string
-            type: object
-      summary: Service health check (JSON)
+            $ref: '#/definitions/tasks.HealthSummary'
+        "503":
+          description: Degraded while any CRITICAL finding is open
+          schema:
+            $ref: '#/definitions/tasks.HealthSummary'
+      summary: Service health summary (JSON)
       tags:
       - System
   /api/sources/lookup:
@@ -1185,6 +1500,57 @@ paths:
       summary: Get task checkpoint
       tags:
       - Tasks
+  /api/tasks/{id}/coverage:
+    get:
+      description: Evaluates whether a task's retained binlog chain covers a UTC timestamp
+        (at) or a single MySQL GTID (gtid). Returns 501 Not Implemented in cluster
+        mode.
+      parameters:
+      - description: Task ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: UTC timestamp (YYYY-MM-DD HH:MM:SS or RFC3339). Exclusive with
+          gtid.
+        in: query
+        name: at
+        type: string
+      - description: Single MySQL GTID (server_uuid:seq). Exclusive with at.
+        in: query
+        name: gtid
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/assurance.CoverResult'
+        "400":
+          description: invalid at, invalid gtid, at or gtid is required, at and gtid
+            cannot both be set, or gtid coverage is not supported for this flavor
+          schema:
+            type: string
+        "404":
+          description: task not found
+          schema:
+            type: string
+        "405":
+          description: method not allowed
+          schema:
+            type: string
+        "500":
+          description: Internal Server Error
+          schema:
+            type: string
+        "501":
+          description: coverage is not supported in cluster mode yet
+          schema:
+            type: string
+      summary: Check backup coverage for one task
+      tags:
+      - Tasks
   /api/tasks/{id}/events:
     get:
       parameters:
@@ -1358,6 +1724,14 @@ paths:
             items:
               $ref: '#/definitions/tasks.Finding'
             type: array
+        "400":
+          description: 'invalid limit: must be an integer in 1..1000'
+          schema:
+            type: string
+        "500":
+          description: Internal Server Error
+          schema:
+            type: string
       summary: List a task's findings
       tags:
       - tasks
@@ -1565,6 +1939,57 @@ paths:
           schema:
             type: string
       summary: Get task replication delay and latest position
+      tags:
+      - Tasks
+  /api/tasks/{id}/restore-plan:
+    post:
+      consumes:
+      - application/json
+      description: Builds a restore plan with prechecks, SHA-256 manifest, download/verify/apply
+        steps, and restore.sh script. Set exactly one of at, gtid, or latest. Returns
+        501 Not Implemented in cluster mode.
+      parameters:
+      - description: Task ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Restore target (exactly one of at, gtid, or latest) and optional
+          full_backup_gtid
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.restorePlanRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/tasks.RestorePlan'
+        "400":
+          description: invalid json, invalid at, invalid gtid, set exactly one of
+            at, gtid, or latest, or gtid coverage is not supported for this flavor
+          schema:
+            type: string
+        "404":
+          description: task not found
+          schema:
+            type: string
+        "405":
+          description: method not allowed
+          schema:
+            type: string
+        "500":
+          description: Internal Server Error
+          schema:
+            type: string
+        "501":
+          description: coverage is not supported in cluster mode yet
+          schema:
+            type: string
+      summary: Build a no-side-effect restore plan for one task
       tags:
       - Tasks
   /api/tasks/{id}/runs:
@@ -1779,6 +2204,21 @@ paths:
       summary: List cluster workers
       tags:
       - Cluster
+  /auth/config:
+    get:
+      description: Anonymous endpoint telling clients whether auth is enabled, which
+        auth mode is active (bearer or api_key), and which request header/scheme to
+        send. Never returns credentials.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.authConfigResponse'
+      summary: Get public authentication header configuration
+      tags:
+      - System
   /healthz:
     get:
       responses:

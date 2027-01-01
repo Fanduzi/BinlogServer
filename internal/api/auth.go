@@ -172,9 +172,13 @@ type authConfigResponse struct {
 	Scheme  string `json:"scheme,omitempty"`
 }
 
-// handleAuthConfig serves GET /auth/config without auth so a Console can
-// learn, before its first API call, whether to send
-// "Authorization: Bearer <token>" or "<api_key_header>: <key>".
+// handleAuthConfig godoc
+// @Summary Get public authentication header configuration
+// @Description Anonymous endpoint telling clients whether auth is enabled, which auth mode is active (bearer or api_key), and which request header/scheme to send. Never returns credentials.
+// @Tags System
+// @Produce json
+// @Success 200 {object} authConfigResponse
+// @Router /auth/config [get]
 func (s *Server) handleAuthConfig(c *gin.Context) {
 	resp := authConfigResponse{Enabled: s.auth.Enabled, Mode: string(AuthModeBearer), Header: "Authorization", Scheme: "Bearer"}
 	if s.auth.Mode == AuthModeAPIKey {

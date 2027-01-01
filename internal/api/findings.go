@@ -34,6 +34,8 @@ func findingLimit(r *http.Request) (int, bool) {
 // @Param all query bool false "include resolved findings"
 // @Param limit query int false "1..1000, default 200"
 // @Success 200 {array} tasks.Finding
+// @Failure 400 {string} string "invalid limit: must be an integer in 1..1000"
+// @Failure 500 {string} string
 // @Router /api/tasks/{id}/findings [get]
 func (s *Server) handleTaskFindings(w http.ResponseWriter, r *http.Request, taskID string) {
 	reader, ok := s.tasks.(findingReader)
@@ -65,6 +67,8 @@ func (s *Server) handleTaskFindings(w http.ResponseWriter, r *http.Request, task
 // @Produce json
 // @Param limit query int false "1..1000, default 200"
 // @Success 200 {array} tasks.Finding
+// @Failure 400 {string} string "invalid limit: must be an integer in 1..1000"
+// @Failure 500 {string} string
 // @Router /api/findings [get]
 func (s *Server) handleOpenFindings(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
