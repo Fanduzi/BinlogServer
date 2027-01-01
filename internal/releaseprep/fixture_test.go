@@ -22,12 +22,13 @@ func Fixture(ver, prev string) map[string]string {
 			"本版本在上传前校验每个封存段，并修复在线迁移之后保留策略标记缺失的问题。升级不需要迁移，也没有新的配置项，可以直接回滚到上一个版本。\n"),
 		changelogPath: r.Replace("# Changelog\n\n## [Unreleased]\n\n## [v@V@] - 2026-01-01\n\n### Fixed\n\n- retention marker\n\n" +
 			"## [v@P@] - 2025-12-01\n\n- older\n"),
-		"README.md":                      r.Replace(readmeTemplate),
-		"README_ZH.md":                   r.Replace(readmeZHTemplate),
-		deployPath:                       r.Replace("# Deployment\n\n```bash\nVER=@V@\n```\n"),
-		"config.example.yaml":            r.Replace("# BinlogServer v@V@ Comprehensive Configuration Reference\nlisten_addr: 127.0.0.1:8080\n"),
-		"config.production.example.yaml": r.Replace("# Production deployment template for BinlogServer v@V@.\nlisten_addr: 0.0.0.0:8080\n"),
-		versionPath:                      ver + "\n",
+		"README.md":                            r.Replace(readmeTemplate),
+		"README_ZH.md":                         r.Replace(readmeZHTemplate),
+		deployPath:                             r.Replace("# Deployment\n\n```bash\nVER=@V@\n```\n"),
+		"config.example.yaml":                  r.Replace("# BinlogServer v@V@ Comprehensive Configuration Reference\nlisten_addr: 127.0.0.1:8080\n"),
+		"config.production.example.yaml":       r.Replace("# Production deployment template for BinlogServer v@V@.\nlisten_addr: 0.0.0.0:8080\n"),
+		"deploy/helm/binlog-server/Chart.yaml": r.Replace("apiVersion: v2\nname: binlog-server\nversion: 0.1.0\nappVersion: \"@V@\"\n"),
+		versionPath:                            ver + "\n",
 		"docs/guide/admin/upgrade.md": r.Replace("# Upgrading\n\nRead every note, newest first. Versioned notes start at v0.0.1.\n\n## Per-version notes\n\n" +
 			"- **v@V@: retention marker, no migration:** in-place upgrade from v@P@ is tested. v@P@ runs on the same schema.\n" +
 			"- **v@P@: health metrics:** optional keys.\n- **Standalone: a note with no version.**\n- **v0.0.1: first.**\n"),

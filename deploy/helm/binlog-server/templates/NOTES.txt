@@ -1,0 +1,43 @@
+BinlogServer has been deployed!
+
+  Release:   {{ .Release.Name }}
+  Namespace: {{ .Release.Namespace }}
+  Mode:      {{ .Values.mode }}
+{{- if eq .Values.mode "cluster" }}
+  Storage:   {{ .Values.config.cluster.storage }}
+  Replicas:  control-plane={{ .Values.controlPlane.replicaCount }}, worker={{ .Values.worker.replicaCount }}
+{{- end }}
+
+1. Access the Web Console (/ui/) and HTTP API:
+{{- if .Values.ingress.enabled }}
+{{- range $host := .Values.ingress.hosts }}
+  http{{ if $.Values.ingress.tls }}s{{ end }}://{{ $host.host }}/ui/
+{{- end }}
+{{- else }}
+  kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "binlog-server.fullname" . }} 8080:{{ .Values.service.port }}
+  Open http://127.0.0.1:8080/ui/
+{{- end }}
+
+2. Verify liveness (/healthz is unauthenticated):
+  curl -fsS http://127.0.0.1:8080/healthz
+{{- if .Values.config.api.auth.enabled }}
+  # Authenticated health summary (returns 503 if a CRITICAL backup finding is open):
+  curl -fsS -H "Authorization: Bearer <token>" http://127.0.0.1:8080/api/health
+{{- end }}
+
+{{- if and (not .Values.secrets.existingSecret) (eq (default "" .Values.secrets.apiBearerToken) "") (eq (default "" .Values.secrets.apiKey) "") .Values.config.api.auth.enabled }}
+
+WARNING: No existingSecret or inline API token was provided.
+BinlogServer runs fail-closed on non-loopback listen_addr (":8080") and requires credentials in Secret "{{ include "binlog-server.secretName" . }}".
+Create a Kubernetes Secret and pass --set secrets.existingSecret=<name>:
+  kubectl create secret generic binlog-server-secrets \
+    --namespace {{ .Release.Namespace }} \
+    --from-literal=encryption-key="$(openssl rand -hex 16)" \
+    --from-literal=api-bearer-token="$(openssl rand -hex 24)" \
+    --from-literal=meta-dsn="<user>:<pass>@tcp(<meta-mysql-host>:3306)/binlog_server_meta?parseTime=true"
+{{- end }}
+
+{{- if eq (include "binlog-server.metaEnabled" .) "true" }}
+
+Reminder: Keep metadata MySQL strictly isolated — NEVER register the metadata MySQL instance as a backup replication source.
+{{- end }}

@@ -1,0 +1,139 @@
+{{- if eq .Values.mode "cluster" -}}
+{{- $fullname := include "binlog-server.fullname" . -}}
+{{- $workerHealthPort := include "binlog-server.listenPort" .Values.config.cluster.workerHealthListenAddr | int -}}
+{{- $isShared := eq .Values.config.cluster.storage "shared" -}}
+{{- $defaultAccessModes := ternary (list "ReadWriteMany") (list "ReadWriteOnce") $isShared -}}
+{{- $accessModes := .Values.worker.persistence.accessModes | default $defaultAccessModes -}}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $fullname }}-worker
+  labels:
+    {{- include "binlog-server.componentLabels" (dict "root" . "component" "worker") | nindent 4 }}
+spec:
+  serviceName: {{ $fullname }}-worker
+  replicas: {{ .Values.worker.replicaCount }}
+  podManagementPolicy: {{ .Values.worker.podManagementPolicy }}
+  selector:
+    matchLabels:
+      {{- include "binlog-server.componentSelectorLabels" (dict "root" . "component" "worker") | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- with .Values.worker.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "binlog-server.componentSelectorLabels" (dict "root" . "component" "worker") | nindent 8 }}
+        {{- with .Values.worker.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "binlog-server.serviceAccountName" . }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automountServiceAccountToken }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: worker
+          image: {{ include "binlog-server.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --config
+            - /etc/binlog-server/config.yaml
+          ports:
+            - name: worker-health
+              containerPort: {{ $workerHealthPort }}
+              protocol: TCP
+          env:
+            {{- include "binlog-server.commonEnv" . | nindent 12 }}
+            - name: BINLOG_SERVER_CLUSTER_ROLE
+              value: "worker"
+            - name: BINLOG_SERVER_CLUSTER_WORKER_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: BINLOG_SERVER_CLUSTER_WORKER_HEALTH_LISTEN_ADDR
+              value: {{ .Values.config.cluster.workerHealthListenAddr | quote }}
+            {{- with .Values.worker.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          # Probes intentionally target unauthenticated /healthz on the worker health listener.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: worker-health
+            initialDelaySeconds: {{ .Values.probes.liveness.initialDelaySeconds }}
+            periodSeconds: {{ .Values.probes.liveness.periodSeconds }}
+            timeoutSeconds: {{ .Values.probes.liveness.timeoutSeconds }}
+            failureThreshold: {{ .Values.probes.liveness.failureThreshold }}
+            successThreshold: {{ .Values.probes.liveness.successThreshold }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: worker-health
+            initialDelaySeconds: {{ .Values.probes.readiness.initialDelaySeconds }}
+            periodSeconds: {{ .Values.probes.readiness.periodSeconds }}
+            timeoutSeconds: {{ .Values.probes.readiness.timeoutSeconds }}
+            failureThreshold: {{ .Values.probes.readiness.failureThreshold }}
+            successThreshold: {{ .Values.probes.readiness.successThreshold }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          {{- with .Values.worker.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            {{- include "binlog-server.commonVolumeMounts" . | nindent 12 }}
+      volumes:
+        {{- include "binlog-server.commonVolumes" . | nindent 8 }}
+        {{- if not .Values.worker.persistence.enabled }}
+        - name: data
+          emptyDir: {}
+        {{- else if $isShared }}
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ .Values.worker.persistence.existingClaim | default (printf "%s-worker-shared" $fullname) }}
+        {{- end }}
+      {{- with .Values.worker.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.worker.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.worker.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.worker.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+  {{- if and .Values.worker.persistence.enabled (not $isShared) }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          {{- include "binlog-server.componentSelectorLabels" (dict "root" . "component" "worker") | nindent 10 }}
+        {{- with .Values.worker.persistence.annotations }}
+        annotations:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+      spec:
+        accessModes:
+          {{- toYaml $accessModes | nindent 10 }}
+        {{- if .Values.worker.persistence.storageClass }}
+        storageClassName: {{ .Values.worker.persistence.storageClass | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.worker.persistence.size | quote }}
+  {{- end }}
+{{- end }}

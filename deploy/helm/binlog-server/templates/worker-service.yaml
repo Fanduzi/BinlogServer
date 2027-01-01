@@ -1,0 +1,21 @@
+{{- if eq .Values.mode "cluster" -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "binlog-server.fullname" . }}-worker
+  labels:
+    {{- include "binlog-server.componentLabels" (dict "root" . "component" "worker") | nindent 4 }}
+  {{- with .Values.workerService.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  clusterIP: None
+  ports:
+    - name: worker-health
+      port: {{ .Values.workerService.port }}
+      targetPort: worker-health
+      protocol: TCP
+  selector:
+    {{- include "binlog-server.componentSelectorLabels" (dict "root" . "component" "worker") | nindent 4 }}
+{{- end }}

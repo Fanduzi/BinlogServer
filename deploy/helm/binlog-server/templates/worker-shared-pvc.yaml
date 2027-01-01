@@ -1,0 +1,22 @@
+{{- if and (eq .Values.mode "cluster") (eq .Values.config.cluster.storage "shared") .Values.worker.persistence.enabled (not .Values.worker.persistence.existingClaim) -}}
+{{- $accessModes := .Values.worker.persistence.accessModes | default (list "ReadWriteMany") -}}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "binlog-server.fullname" . }}-worker-shared
+  labels:
+    {{- include "binlog-server.componentLabels" (dict "root" . "component" "worker") | nindent 4 }}
+  {{- with .Values.worker.persistence.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  accessModes:
+    {{- toYaml $accessModes | nindent 4 }}
+  {{- if .Values.worker.persistence.storageClass }}
+  storageClassName: {{ .Values.worker.persistence.storageClass | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.worker.persistence.size | quote }}
+{{- end }}

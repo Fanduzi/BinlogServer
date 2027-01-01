@@ -1,0 +1,383 @@
+# Default values for binlog-server.
+#
+# Quick start:
+#   Standalone: helm install binlog-server ./deploy/helm/binlog-server --set secrets.existingSecret=binlog-server-secrets
+#   Cluster:    helm install binlog-server ./deploy/helm/binlog-server --set mode=cluster --set secrets.existingSecret=binlog-server-secrets
+#
+# Production rules enforced by BinlogServer:
+#   1. Non-loopback listen_addr (":8080") requires api.auth.enabled=true with protect_api=true and protect_metrics=true.
+#   2. PRODUCTION=true requires a 32-byte BINLOG_SERVER_ENCRYPTION_KEY.
+#   3. Dedicated metadata MySQL (meta_dsn) must NEVER be added as a backup replication source.
+
+nameOverride: ""
+fullnameOverride: ""
+
+# Deployment topology: "standalone" or "cluster"
+# - standalone: single StatefulSet running both control-plane and worker roles.
+# - cluster:    stateless control-plane Deployment + stateful worker StatefulSet (requires meta MySQL).
+mode: standalone
+
+# Set PRODUCTION=true to enforce encryption key and fail-closed API/metrics auth checks at startup.
+production: true
+
+image:
+  repository: ghcr.io/fanduzi/binlogserver
+  pullPolicy: IfNotPresent
+  # Overrides the image tag whose default is the chart appVersion.
+  tag: ""
+
+imagePullSecrets: []
+
+# Graceful shutdown window. BinlogServer's internal shutdown watchdog hard limit is 30s
+# (HTTP 5s + task runners 10s + background loops 5s + findings flush 5s). 40s gives 10s headroom.
+terminationGracePeriodSeconds: 40
+
+serviceAccount:
+  create: true
+  automountServiceAccountToken: false
+  annotations: {}
+  name: ""
+
+# Pod-level security context matching Dockerfile user binlog (uid=1000, gid=1000).
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+# Container-level security context (read-only root filesystem with writable emptyDir for /app/logs and /tmp).
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+# Secret management.
+# For production, create a Kubernetes Secret externally (or via External Secrets / Sealed Secrets)
+# and reference it with secrets.existingSecret. Never commit real credentials into values files.
+secrets:
+  # Name of an existing Secret containing the keys configured under secretKeys.
+  existingSecret: ""
+
+  # Key names inside the Secret (used for both existingSecret and chart-managed Secret).
+  secretKeys:
+    metaDsn: meta-dsn
+    encryptionKey: encryption-key
+    apiBearerToken: api-bearer-token
+    apiKey: api-key
+    uploadAccessKey: upload-access-key
+    uploadSecretKey: upload-secret-key
+    notifyWebhookToken: notify-webhook-token
+    standaloneTaskKey: standalone-task-key
+    verifyDrillDsn: verify-drill-dsn
+
+  # Inline secret values (ONLY used when existingSecret is empty; leave empty in version control).
+  # Pass via --set or an untracked secrets values file for non-production environments.
+  metaDsn: ""
+  encryptionKey: ""
+  apiBearerToken: ""
+  apiKey: ""
+  uploadAccessKey: ""
+  uploadSecretKey: ""
+  notifyWebhookToken: ""
+  standaloneTaskKey: ""
+  verifyDrillDsn: ""
+
+# Metadata MySQL settings.
+# Always enabled in mode=cluster. In mode=standalone, set enabled=true (or supply secrets.metaDsn)
+# to persist tasks, checkpoints, file catalog, and findings in dedicated metadata MySQL.
+meta:
+  enabled: false
+  timeout:
+    readSec: 3
+    writeSec: 5
+    leaseSec: 2
+    uploadSec: 30
+  tls:
+    # disabled | preferred | skip-verify | verify-ca | verify-identity
+    mode: ""
+    # Existing Secret containing CA and/or client certificates (mounted at /etc/binlog-server/meta-tls).
+    existingSecret: ""
+    caFile: ""
+    certFile: ""
+    keyFile: ""
+    serverName: ""
+
+# Pre-install / pre-upgrade schema migration Hook Job (`/usr/local/bin/migrate up --path /app/migrations`).
+# Runs automatically when enabled=true and metadata MySQL is active (mode=cluster or meta.enabled=true).
+migrate:
+  enabled: true
+  backoffLimit: 3
+  activeDeadlineSeconds: 300
+  ttlSecondsAfterFinished: 300
+  hookDeletePolicy: before-hook-creation,hook-succeeded
+  annotations: {}
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 250m
+      memory: 256Mi
+
+# BinlogServer runtime configuration (rendered into ConfigMap at /etc/binlog-server/config.yaml).
+# Sensitive credentials are NEVER placed in the ConfigMap; they are injected via Secret env vars.
+config:
+  listenAddr: ":8080"
+  dataDir: /var/lib/binlog-server
+
+  cluster:
+    # Storage layout for cluster workers: "per_node" (default, one PVC per worker pod) or "shared" (shared RWX PVC).
+    storage: per_node
+    workerHealthListenAddr: ":18081"
+    leaseTtlSec: 15
+    leaseRenewIntervalSec: 5
+    leaseGraceSec: 30
+    failoverPolicy: rebuild_current_file
+    # off | auto (auto requires direct meta MySQL connection)
+    sideKill: "off"
+
+  standalone:
+    # Encrypted local task record file ({data_dir}/.tasks.enc) when meta_dsn is not configured.
+    taskRecords: "on"
+
+  upload:
+    # S3 / MinIO host[:port] without URL scheme (e.g. "s3.us-east-1.amazonaws.com" or "minio:9000").
+    # Leave endpoint and bucket empty to store binlogs locally only.
+    endpoint: ""
+    bucket: ""
+    region: "us-east-1"
+    prefix: "binlog-backup"
+    useSsl: true
+    graceSec: 900
+    tls:
+      # Existing Secret containing a custom PEM CA bundle (mounted at /etc/binlog-server/upload-tls).
+      existingSecret: ""
+      caFile: ""
+
+  api:
+    auth:
+      enabled: true
+      # bearer | api_key
+      mode: bearer
+      apiKeyHeader: X-API-Key
+      protectApi: true
+      protectMetrics: true
+    rateLimit:
+      enabled: true
+      requestsPerSecond: 100
+      burst: 200
+
+  http:
+    controlPlane:
+      readHeaderTimeoutSec: 5
+      readTimeoutSec: 30
+      writeTimeoutSec: 30
+      idleTimeoutSec: 120
+    workerHealth:
+      readHeaderTimeoutSec: 3
+      readTimeoutSec: 10
+      writeTimeoutSec: 10
+      idleTimeoutSec: 30
+
+  health:
+    sweepIntervalSec: 60
+    rehashBytesPerSec: 4194304
+    unreachableAfterSec: 90
+    noProgressAfterSec: 120
+    staleAfterSec: 0
+    nodeGoneAfterSec: 0
+    refusalRetryCapSec: 600
+    signalStaleAfterSec: 86400
+    uploadLateCriticalAfterSec: 86400
+    objectListIntervalSec: 300
+    objectListLimit: 10000
+
+  notify:
+    webhookUrl: ""
+    timeoutSec: 5
+    attempts: 3
+    backoffMs: 200
+
+  verify:
+    everySec: 86400
+    budgetBytesPerSec: 4194304
+    rotationPeriods: 20
+    recentSharePercent: 25
+    passDeadlineSec: 0
+    passMaxBytes: 0
+    objectRecentSec: 86400
+    drillEverySec: 604800
+    drillCheckSql: ""
+
+  tracing:
+    enabled: false
+    # disabled | otlp-http
+    exporter: disabled
+    endpoint: "http://127.0.0.1:4318/v1/traces"
+    sampleRatio: 0.1
+    serviceName: binlog-server
+
+  log:
+    level: info
+    # json | console
+    encoding: json
+    file: /app/logs/binlog-server.log
+    maxSizeMb: 100
+    maxBackups: 7
+    maxAgeDays: 30
+    compress: false
+    rotateInterval: 24h
+
+# Standalone workload settings (used when mode=standalone).
+standalone:
+  podAnnotations: {}
+  podLabels: {}
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  persistence:
+    enabled: true
+    existingClaim: ""
+    storageClass: ""
+    accessModes:
+      - ReadWriteOnce
+    size: 50Gi
+    annotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  extraEnv: []
+  podDisruptionBudget:
+    enabled: false
+    minAvailable: 1
+    maxUnavailable: ""
+
+# Control-plane workload settings (used when mode=cluster).
+controlPlane:
+  replicaCount: 2
+  podAnnotations: {}
+  podLabels: {}
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
+  extraEnv: []
+  podDisruptionBudget:
+    enabled: false
+    minAvailable: 1
+    maxUnavailable: ""
+
+# Worker StatefulSet settings (used when mode=cluster).
+worker:
+  replicaCount: 2
+  podManagementPolicy: Parallel
+  podAnnotations: {}
+  podLabels: {}
+  resources:
+    requests:
+      cpu: 200m
+      memory: 256Mi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+  persistence:
+    enabled: true
+    # Used only when config.cluster.storage=shared. Leave empty to create a chart-managed RWX PVC.
+    existingClaim: ""
+    storageClass: ""
+    # Override accessModes; defaults to ReadWriteOnce for per_node and ReadWriteMany for shared.
+    accessModes: []
+    size: 100Gi
+    annotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
+  extraEnv: []
+  podDisruptionBudget:
+    enabled: false
+    minAvailable: 1
+    maxUnavailable: ""
+
+# HTTP probes (ALWAYS target unauthenticated /healthz, NEVER /api/health).
+probes:
+  liveness:
+    initialDelaySeconds: 10
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+    successThreshold: 1
+  readiness:
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+    successThreshold: 1
+
+# Service settings for the HTTP API / Web Console / metrics endpoint (standalone or cluster control-plane).
+service:
+  type: ClusterIP
+  port: 8080
+  annotations: {}
+
+# Worker headless Service settings (used when mode=cluster for StatefulSet identity and /metrics scraping).
+workerService:
+  port: 18081
+  annotations: {}
+
+# Optional Ingress for Web Console (/ui/) and HTTP API (/api/*).
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: binlog-server.local
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+# Prometheus Operator integration (ServiceMonitor & PrometheusRule).
+monitoring:
+  serviceMonitor:
+    enabled: false
+    namespace: ""
+    # Maps the Service label app.kubernetes.io/name ("binlog-server") to Prometheus's job label
+    # so BinlogProcessDown (`up{job="binlog-server"} == 0`) matches out of the box.
+    jobLabel: app.kubernetes.io/name
+    interval: 30s
+    scrapeTimeout: 10s
+    labels: {}
+    annotations: {}
+    scheme: http
+    tlsConfig: {}
+    relabelings: []
+    metricRelabelings: []
+
+  prometheusRule:
+    enabled: false
+    namespace: ""
+    # Job name matched by BinlogProcessDown (`up{job="<jobName>"} == 0`).
+    jobName: binlog-server
+    # Include cluster worker rules (NoActiveWorkers, WorkerOffline).
+    # Defaults to true in mode=cluster and false in mode=standalone (where no worker heartbeats exist).
+    includeWorkerAlerts: null
+    labels: {}
+    annotations: {}
+    extraRules: []
