@@ -3,7 +3,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { hasCatalogKey, makeT } from '@/lib/i18n'
+import { hasCatalogKey, listCatalogKeys, makeT } from '@/lib/i18n'
 
 function files(dir: string, ext: RegExp, out: string[] = []) {
   for (const name of readdirSync(dir)) {
@@ -77,5 +77,14 @@ describe.each(['en', 'zh-CN'] as const)('%s catalog', (locale) => {
     expect(backendSeverities.filter((k) => !hasCatalogKey(locale, `findingSeverity.${k}`))).toEqual(
       [],
     )
+  })
+})
+
+describe('locale catalog parity', () => {
+  it('keeps 100% key parity between en and zh-CN catalogs', () => {
+    const enKeys = listCatalogKeys('en')
+    const zhKeys = listCatalogKeys('zh-CN')
+    expect(enKeys.filter((k) => !zhKeys.includes(k))).toEqual([])
+    expect(zhKeys.filter((k) => !enKeys.includes(k))).toEqual([])
   })
 })

@@ -79,6 +79,17 @@ http.interceptors.response.use(
   },
 )
 
+export type SourceTLSMode =
+  '' | 'disabled' | 'preferred' | 'required' | 'verify-ca' | 'verify-identity'
+
+export interface TaskSourceTLS {
+  mode?: SourceTLSMode
+  ca?: string
+  cert?: string
+  key?: string
+  server_name?: string
+}
+
 export interface TaskSource {
   host?: string
   port?: number
@@ -86,6 +97,7 @@ export interface TaskSource {
   flavor?: string
   server_id?: number
   semi_sync?: boolean
+  tls?: TaskSourceTLS
 }
 
 export interface StorageAlertInfo {
@@ -121,6 +133,137 @@ export interface Finding {
   last_seen?: string
   count?: number
   resolved_at?: string | null
+}
+
+export interface CoverageBreak {
+  files: string[]
+  reason: string
+}
+
+export interface CoverageWindow {
+  earliest?: string
+  latest?: string
+  breaks: CoverageBreak[]
+}
+
+export interface CoveragePos {
+  segment: string
+  pos: number
+}
+
+export interface CoverageSegment {
+  name: string
+  source_identity?: string
+  epoch?: number
+  first_event_time?: string
+  last_event_time?: string
+  gtid_set?: string
+  local_path?: string
+  object_key?: string
+  upload_state?: string
+  checksum?: string
+  sha256?: string
+  size?: number
+  last_verified_at?: string
+}
+
+export interface CoverResult {
+  covered: boolean
+  reason?: string
+  segments: CoverageSegment[]
+  start_from?: CoveragePos
+  stop_at?: CoveragePos
+  window: CoverageWindow
+}
+
+export interface TaskCoverageItem {
+  task_id: string
+  coverage: CoverResult
+}
+
+export interface SourceCoverageQueryResult {
+  source: string
+  tasks: TaskCoverageItem[]
+}
+
+export interface CoverageQueryParams {
+  at?: string
+  gtid?: string
+}
+
+export interface SourceCoverageQueryParams extends CoverageQueryParams {
+  source: string
+}
+
+export interface RestorePlanRequest {
+  at?: string
+  gtid?: string
+  latest?: boolean
+  full_backup_gtid?: string
+}
+
+export interface RestoreTarget {
+  at?: string
+  gtid?: string
+  latest?: boolean
+}
+
+export type PrecheckResult = 'green' | 'yellow' | 'red' | 'manual' | string
+
+export interface RestorePrecheck {
+  id: string
+  description: string
+  how: string
+  result: PrecheckResult
+}
+
+export interface RestoreStep {
+  kind: 'download' | 'verify' | 'apply' | string
+  files?: string[]
+  command?: string
+}
+
+export interface RestoreFile {
+  name: string
+  sha256?: string
+  size?: number
+  local_path?: string
+  object_key?: string
+}
+
+export interface RestoreBundle {
+  url: string
+}
+
+export interface RestorePlan {
+  target: RestoreTarget
+  coverage: CoverResult
+  prerequisites: string[]
+  prechecks: RestorePrecheck[]
+  steps: RestoreStep[]
+  manifest: RestoreFile[]
+  restore_sh: string
+  readme: string
+  bundle: RestoreBundle
+}
+
+export interface WaiveAlertRequest {
+  task_id: string
+  kind: string
+  subject: string
+  evidence: string
+  reason: string
+  actor?: string
+}
+
+export interface UnwaiveAlertRequest {
+  task_id: string
+  kind: string
+  subject: string
+}
+
+export interface WaiveAlertResponse {
+  status: string
 }
 
 export interface Replication {
@@ -264,9 +407,118 @@ export async function listTaskRuns(id: string | number, limit = 10) {
   return data
 }
 
-export async function listTaskFindings(id: string | number, limit = 200): Promise<Finding[]> {
-  const { data } = await http.get(`/api/tasks/${enc(id)}/findings`, { params: { limit } })
+export async function listOpenFindings(limit = 200): Promise<Finding[]> {
+  const { data } = await http.get('/api/findings', { params: { limit } })
   return Array.isArray(data) ? data : []
+}
+
+export async function listTaskFindings(
+  id: string | number,
+  limit = 200,
+  options?: { all?: boolean },
+): Promise<Finding[]> {
+  const params: Record<string, string | number> = { limit }
+  if (options?.all) params.all = 1
+  const { data } = await http.get(`/api/tasks/${enc(id)}/findings`, { params })
+  return Array.isArray(data) ? data : []
+}
+
+export function buildWaiveAlertPayload(req: WaiveAlertRequest): WaiveAlertRequest {
+  const out: WaiveAlertRequest = {
+    task_id: String(req.task_id || '').trim(),
+    kind: String(req.kind || '').trim(),
+    subject: String(req.subject || '').trim(),
+    evidence: String(req.evidence || '').trim(),
+    reason: String(req.reason || '').trim(),
+  }
+  const actor = String(req.actor || '').trim()
+  if (actor) out.actor = actor
+  return out
+}
+
+export function buildUnwaiveAlertPayload(req: UnwaiveAlertRequest): UnwaiveAlertRequest {
+  return {
+    task_id: String(req.task_id || '').trim(),
+    kind: String(req.kind || '').trim(),
+    subject: String(req.subject || '').trim(),
+  }
+}
+
+export async function waiveAlert(req: WaiveAlertRequest): Promise<WaiveAlertResponse> {
+  const { data } = await http.post('/api/alerts/waive', buildWaiveAlertPayload(req))
+  return data
+}
+
+export async function unwaiveAlert(req: UnwaiveAlertRequest): Promise<WaiveAlertResponse> {
+  const { data } = await http.delete('/api/alerts/waive', {
+    data: buildUnwaiveAlertPayload(req),
+  })
+  return data
+}
+
+export function buildCoverageParams(query: CoverageQueryParams): Record<string, string> {
+  const params: Record<string, string> = {}
+  const at = String(query.at || '').trim()
+  const gtid = String(query.gtid || '').trim()
+  if (at) params.at = at
+  if (gtid) params.gtid = gtid
+  return params
+}
+
+export function buildSourceCoverageParams(
+  query: SourceCoverageQueryParams,
+): Record<string, string> {
+  const params = buildCoverageParams(query)
+  const source = String(query.source || '').trim()
+  if (source) params.source = source
+  return params
+}
+
+export function buildRestorePlanPayload(req: RestorePlanRequest): RestorePlanRequest {
+  const payload: RestorePlanRequest = {}
+  const at = String(req.at || '').trim()
+  const gtid = String(req.gtid || '').trim()
+  const fullBackup = String(req.full_backup_gtid || '').trim()
+  if (at) payload.at = at
+  if (gtid) payload.gtid = gtid
+  if (req.latest) payload.latest = true
+  if (fullBackup) payload.full_backup_gtid = fullBackup
+  return payload
+}
+
+export async function getTaskCoverage(
+  id: string | number,
+  query: CoverageQueryParams,
+): Promise<CoverResult> {
+  const { data } = await http.get(`/api/tasks/${enc(id)}/coverage`, {
+    params: buildCoverageParams(query),
+  })
+  return data
+}
+
+export async function getSourceCoverage(
+  query: SourceCoverageQueryParams,
+): Promise<SourceCoverageQueryResult> {
+  const { data } = await http.get('/api/coverage', {
+    params: buildSourceCoverageParams(query),
+  })
+  return data
+}
+
+export async function buildRestorePlan(
+  id: string | number,
+  req: RestorePlanRequest,
+): Promise<RestorePlan> {
+  const { data } = await http.post(
+    `/api/tasks/${enc(id)}/restore-plan`,
+    buildRestorePlanPayload(req),
+  )
+  return data
+}
+
+export async function downloadRestoreBundle(url: string): Promise<Blob> {
+  const { data } = await http.get(url, { responseType: 'blob', timeout: 0 })
+  return data
 }
 
 export async function listEvents(id: string | number, limit = 120) {

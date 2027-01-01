@@ -30,6 +30,10 @@ export function isUnauthorized(err: unknown) {
   return errorStatus(err) === 401
 }
 
+export function isNotImplemented(err: unknown) {
+  return errorStatus(err) === 501
+}
+
 export function errorText(err: unknown, fallback = ''): string {
   const fromBody = bodyText(response(err)?.data)
   if (fromBody) return fromBody
