@@ -1,12 +1,20 @@
 // Create / edit / adopt form logic ported from frontend/src/composables/useTaskForm.js.
 // Same defaults, same validation order and messages, same payloads:
 // POST /api/tasks, PUT /api/tasks/{id}, POST /api/tasks/{id}/adopt (adopt never starts replication).
-import type { AnyRecord } from '@/lib/api'
+import type { AnyRecord, SourceTLSMode, TaskSourceTLS } from '@/lib/api'
 
 type T = (key: string, params?: Record<string, unknown>) => string
 
 // Form-only value. Omitted from POST /adopt so the server keeps FILE_POS at the highest segment.
 export const ADOPT_START_DEFAULT = 'DISK_END'
+
+export const SOURCE_TLS_MODES = [
+  'disabled',
+  'preferred',
+  'required',
+  'verify-ca',
+  'verify-identity',
+] as const
 
 export type FormMode = 'create' | 'edit' | 'adopt'
 
@@ -19,6 +27,11 @@ export type FormFieldKey =
   | 'password'
   | 'flavor'
   | 'server_id'
+  | 'tls_mode'
+  | 'tls_ca'
+  | 'tls_cert'
+  | 'tls_key'
+  | 'tls_server_name'
   | 'mode'
   | 'file'
   | 'pos'
@@ -28,6 +41,14 @@ export type FormFieldKey =
   | 'bucket_retention_days'
 
 export type FieldErrors = Partial<Record<FormFieldKey, string>>
+
+export interface TaskFormTLS {
+  mode: SourceTLSMode
+  ca: string
+  cert: string
+  key: string
+  server_name: string
+}
 
 export interface TaskForm {
   id: string
@@ -41,6 +62,7 @@ export interface TaskForm {
     flavor: string
     server_id: number
     semi_sync: boolean
+    tls: TaskFormTLS
     [k: string]: unknown
   }
   start: { mode: string; file: string; pos: number; gtid_set: string }
@@ -54,7 +76,16 @@ export interface TaskForm {
 export interface TaskFormPrefill {
   name?: string
   cluster_key?: string
-  source?: Partial<TaskForm['source']>
+  source?: {
+    host?: string
+    port?: number
+    user?: string
+    password?: string
+    flavor?: string
+    server_id?: number
+    semi_sync?: boolean
+    tls?: TaskSourceTLS
+  }
   start?: Partial<TaskForm['start']>
   storage?: Partial<TaskForm['storage']>
 }
@@ -119,6 +150,26 @@ export function suggestServerId(
   return max + 1
 }
 
+export function defaultTlsForm(raw?: TaskSourceTLS | null): TaskFormTLS {
+  const mode = String(raw?.mode || '')
+    .trim()
+    .toLowerCase()
+  return {
+    mode: (mode || 'disabled') as SourceTLSMode,
+    ca: String(raw?.ca || ''),
+    cert: String(raw?.cert || ''),
+    key: String(raw?.key || ''),
+    server_name: String(raw?.server_name || ''),
+  }
+}
+
+export function hasConfiguredTls(raw?: TaskSourceTLS | null): boolean {
+  const mode = String(raw?.mode || '')
+    .trim()
+    .toLowerCase()
+  return Boolean(mode && mode !== 'disabled')
+}
+
 export function defaultForm(): TaskForm {
   return {
     id: '',
@@ -132,6 +183,7 @@ export function defaultForm(): TaskForm {
       flavor: 'mysql',
       server_id: 200001,
       semi_sync: false,
+      tls: defaultTlsForm(),
     },
     start: { mode: 'LATEST', file: '', pos: 0, gtid_set: '' },
     storage: {
@@ -156,6 +208,7 @@ export function prefillCreateForm(prefill?: TaskFormPrefill, suggestedServerId?:
       ...base.source,
       ...(prefill.source || {}),
       password: prefill.source?.password ?? '',
+      tls: defaultTlsForm(prefill.source?.tls),
     },
     start: { ...base.start, ...(prefill.start || {}) },
     storage: { ...base.storage, ...(prefill.storage || {}) },
@@ -168,8 +221,11 @@ export function editForm(task: AnyRecord): TaskForm {
   const copy = JSON.parse(JSON.stringify(task)) as AnyRecord
   const form = { ...base, ...copy } as TaskForm
   form.id = String(copy.id ?? '')
-  form.source = { ...(copy.source ?? base.source) }
-  form.source.password = ''
+  form.source = {
+    ...(copy.source ?? base.source),
+    password: '',
+    tls: defaultTlsForm(copy.source?.tls),
+  }
   form.start = copy.start ?? base.start
   form.storage = copy.storage ?? base.storage
   return form
@@ -208,6 +264,7 @@ export function hasMeaningfulFormChanges(
     current.source.host.trim() !== initial.source.host.trim() ||
     current.source.user.trim() !== initial.source.user.trim() ||
     current.source.password !== initial.source.password ||
+    JSON.stringify(current.source.tls) !== JSON.stringify(initial.source.tls) ||
     current.start.mode !== initial.start.mode ||
     current.start.file.trim() !== initial.start.file.trim() ||
     current.start.gtid_set.trim() !== initial.start.gtid_set.trim()
@@ -266,6 +323,52 @@ function collectStorageErrors(t: T, storage: AnyRecord, out: FieldErrors) {
   }
 }
 
+function collectTlsErrors(t: T, tls: TaskSourceTLS | undefined, out: FieldErrors) {
+  if (!tls) return
+  const mode = String(tls.mode || '')
+    .trim()
+    .toLowerCase()
+  const ca = String(tls.ca || '').trim()
+  const cert = String(tls.cert || '').trim()
+  const key = String(tls.key || '').trim()
+  const serverName = String(tls.server_name || '').trim()
+  const hasCertPairMismatch = Boolean(cert) !== Boolean(key)
+
+  if (mode === '' || mode === 'disabled' || mode === 'preferred') {
+    if (ca || cert || key || serverName) {
+      out.tls_mode = t('tls.validationExtraFields')
+    }
+    return
+  }
+  if (mode === 'required') {
+    if (ca) out.tls_ca = t('tls.validationCaDisallowed')
+    if (serverName) out.tls_server_name = t('tls.validationServerNameDisallowed')
+    if (hasCertPairMismatch) {
+      if (!cert) out.tls_cert = t('tls.validationCertKeyPair')
+      if (!key) out.tls_key = t('tls.validationCertKeyPair')
+    }
+    return
+  }
+  if (mode === 'verify-ca') {
+    if (!ca) out.tls_ca = t('tls.validationCaRequired')
+    if (serverName) out.tls_server_name = t('tls.validationServerNameDisallowed')
+    if (hasCertPairMismatch) {
+      if (!cert) out.tls_cert = t('tls.validationCertKeyPair')
+      if (!key) out.tls_key = t('tls.validationCertKeyPair')
+    }
+    return
+  }
+  if (mode === 'verify-identity') {
+    if (!ca) out.tls_ca = t('tls.validationCaRequired')
+    if (hasCertPairMismatch) {
+      if (!cert) out.tls_cert = t('tls.validationCertKeyPair')
+      if (!key) out.tls_key = t('tls.validationCertKeyPair')
+    }
+    return
+  }
+  out.tls_mode = t('tls.validationInvalidMode')
+}
+
 function collectSourceErrors(t: T, source: AnyRecord, requirePassword: boolean, out: FieldErrors) {
   const host = String(source.host || '').trim()
   const user = String(source.user || '').trim()
@@ -290,6 +393,7 @@ function collectSourceErrors(t: T, source: AnyRecord, requirePassword: boolean, 
   if (!Number.isInteger(serverID) || serverID < 0 || serverID > MAX_SERVER_ID) {
     out.server_id = t('validation.serverIdInvalid')
   }
+  collectTlsErrors(t, source.tls as TaskSourceTLS | undefined, out)
 }
 
 function collectStartErrors(t: T, start: AnyRecord, out: FieldErrors) {
@@ -346,6 +450,11 @@ const VALIDATION_ORDER: FormFieldKey[] = [
   'password',
   'flavor',
   'server_id',
+  'tls_mode',
+  'tls_ca',
+  'tls_cert',
+  'tls_key',
+  'tls_server_name',
   'mode',
   'file',
   'pos',
@@ -362,7 +471,61 @@ function firstFieldError(errors: FieldErrors): string {
   return ''
 }
 
-export function buildPayload(form: TaskForm): AnyRecord {
+/**
+ * Serializes form TLS state to the exact backend `source.tls` contract (ADR 0012):
+ * - Omitted on create/adopt (or edit when previously unset) if disabled.
+ * - Explicit `{ mode: 'disabled' }` on edit when clearing a previously configured TLS block.
+ * - Strips fields forbidden by the active mode (e.g. `ca` on `required`, `server_name` on `verify-ca`).
+ */
+export function buildTlsPayload(
+  tls: TaskSourceTLS | undefined,
+  options?: { hadInitialTls?: boolean },
+): TaskSourceTLS | undefined {
+  const mode = String(tls?.mode || '')
+    .trim()
+    .toLowerCase()
+  const ca = String(tls?.ca || '').trim()
+  const cert = String(tls?.cert || '').trim()
+  const key = String(tls?.key || '').trim()
+  const serverName = String(tls?.server_name || '').trim()
+
+  if (!mode || mode === 'disabled') {
+    return options?.hadInitialTls ? { mode: 'disabled' } : undefined
+  }
+  if (mode === 'preferred') {
+    return { mode: 'preferred' }
+  }
+  if (mode === 'required') {
+    const out: TaskSourceTLS = { mode: 'required' }
+    if (cert) out.cert = cert
+    if (key) out.key = key
+    return out
+  }
+  if (mode === 'verify-ca') {
+    const out: TaskSourceTLS = { mode: 'verify-ca' }
+    if (ca) out.ca = ca
+    if (cert) out.cert = cert
+    if (key) out.key = key
+    return out
+  }
+  if (mode === 'verify-identity') {
+    const out: TaskSourceTLS = { mode: 'verify-identity' }
+    if (ca) out.ca = ca
+    if (cert) out.cert = cert
+    if (key) out.key = key
+    if (serverName) out.server_name = serverName
+    return out
+  }
+  // Preserve invalid mode verbatim so client/server validation rejects it cleanly.
+  const out: TaskSourceTLS = { mode: mode as SourceTLSMode }
+  if (ca) out.ca = ca
+  if (cert) out.cert = cert
+  if (key) out.key = key
+  if (serverName) out.server_name = serverName
+  return out
+}
+
+export function buildPayload(form: TaskForm, options?: { hadInitialTls?: boolean }): AnyRecord {
   const payload: AnyRecord = {
     name: form.name.trim(),
     cluster_key: form.cluster_key?.trim(),
@@ -377,6 +540,9 @@ export function buildPayload(form: TaskForm): AnyRecord {
     storage: storagePayload(form.storage),
   }
   if (!payload.source.password) delete payload.source.password
+  const tls = buildTlsPayload(form.source.tls, options)
+  if (tls) payload.source.tls = tls
+  else delete payload.source.tls
   if (payload.start.mode === 'FILE_POS') {
     payload.start.file = form.start.file?.trim() || ''
     payload.start.pos = Number(form.start.pos || 0)
@@ -402,6 +568,8 @@ export function buildAdoptPayload(form: TaskForm): AnyRecord {
       semi_sync: !!form.source.semi_sync,
     },
   }
+  const tls = buildTlsPayload(form.source.tls)
+  if (tls) payload.source.tls = tls
   const name = form.name.trim()
   if (name) payload.name = name
   const mode = String(form.start.mode || '').trim()

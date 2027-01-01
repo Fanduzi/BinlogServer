@@ -10,7 +10,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { Loader2 } from 'lucide-react'
+import { ChevronDown, Loader2, Shield, ShieldCheck } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   AlertDialog,
@@ -44,7 +44,7 @@ import {
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { useObservation } from '@/context/observation'
-import { adoptTask, createTask, updateTask, type AnyRecord } from '@/lib/api'
+import { adoptTask, createTask, updateTask, type AnyRecord, type SourceTLSMode } from '@/lib/api'
 import { useI18n } from '@/lib/i18n'
 import { shakeElement } from '@/lib/motion'
 import { notifyError } from '@/lib/notify'
@@ -59,6 +59,7 @@ import {
   defaultForm,
   deriveClusterKey,
   editForm,
+  hasConfiguredTls,
   hasMeaningfulFormChanges,
   parseHostPortPaste,
   prefillCreateForm,
@@ -70,6 +71,7 @@ import {
   type FormMode,
   type TaskForm,
   type TaskFormPrefill,
+  type TaskFormTLS,
 } from './task-form'
 
 type Done = () => void | Promise<void>
@@ -97,6 +99,11 @@ const FIELD_TESTID: Partial<Record<FormFieldKey, string>> = {
   password: 'task-form-password',
   flavor: 'task-form-flavor',
   server_id: 'task-form-server-id',
+  tls_mode: 'task-form-tls-mode',
+  tls_ca: 'task-form-tls-ca',
+  tls_cert: 'task-form-tls-cert',
+  tls_key: 'task-form-tls-key',
+  tls_server_name: 'task-form-tls-server-name',
   mode: 'task-form-start-mode',
   file: 'task-form-file',
   pos: 'task-form-pos',
@@ -106,6 +113,14 @@ const FIELD_TESTID: Partial<Record<FormFieldKey, string>> = {
   bucket_retention_days: 'task-form-bucket-retention',
 }
 
+const TLS_ERROR_KEYS: FormFieldKey[] = [
+  'tls_mode',
+  'tls_ca',
+  'tls_cert',
+  'tls_key',
+  'tls_server_name',
+]
+
 export function TaskFormProvider({ children }: { children: ReactNode }) {
   const { t } = useI18n()
   const { dashboard, refresh } = useObservation()
@@ -114,9 +129,11 @@ export function TaskFormProvider({ children }: { children: ReactNode }) {
   const [form, setForm] = useState<TaskForm>(defaultForm)
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
   const [clusterKeyAuto, setClusterKeyAuto] = useState(true)
+  const [tlsExpanded, setTlsExpanded] = useState(false)
   const [saving, setSaving] = useState(false)
   const [confirmDiscard, setConfirmDiscard] = useState(false)
   const initialFormRef = useRef<TaskForm>(defaultForm())
+  const hadInitialTlsRef = useRef(false)
   const doneRef = useRef<Done | undefined>(undefined)
   const tasksRef = useRef(dashboard.tasks)
   tasksRef.current = dashboard.tasks
@@ -125,10 +142,12 @@ export function TaskFormProvider({ children }: { children: ReactNode }) {
     doneRef.current = undefined
     const next = prefillCreateForm(prefill, suggestServerId(tasksRef.current))
     initialFormRef.current = next
+    hadInitialTlsRef.current = false
     setMode('create')
     setForm(next)
     setFieldErrors({})
     setClusterKeyAuto(!prefill?.cluster_key)
+    setTlsExpanded(hasConfiguredTls(next.source.tls))
     setConfirmDiscard(false)
     setOpen(true)
   }, [])
@@ -138,10 +157,12 @@ export function TaskFormProvider({ children }: { children: ReactNode }) {
     const nextMode: FormMode = isLeftoverDiskTask(task) ? 'adopt' : 'edit'
     const next = nextMode === 'adopt' ? adoptForm(task) : editForm(task)
     initialFormRef.current = next
+    hadInitialTlsRef.current = nextMode === 'edit' && hasConfiguredTls(task?.source?.tls)
     setMode(nextMode)
     setForm(next)
     setFieldErrors({})
     setClusterKeyAuto(false)
+    setTlsExpanded(hasConfiguredTls(next.source.tls))
     setConfirmDiscard(false)
     setOpen(true)
   }, [])
@@ -172,19 +193,24 @@ export function TaskFormProvider({ children }: { children: ReactNode }) {
   async function submit() {
     if (saving) return
     const adopting = mode === 'adopt'
-    const payload = adopting ? buildAdoptPayload(form) : buildPayload(form)
+    const payload = adopting
+      ? buildAdoptPayload(form)
+      : buildPayload(form, { hadInitialTls: mode === 'edit' && hadInitialTlsRef.current })
     const errors = adopting ? validateAdoptFields(t, payload) : validateTaskFields(t, payload)
     const keys = Object.keys(errors) as FormFieldKey[]
     if (keys.length > 0) {
+      if (keys.some((k) => TLS_ERROR_KEYS.includes(k))) setTlsExpanded(true)
       setFieldErrors(errors)
       const firstKey = keys[0]
       toast.error(errors[firstKey]!)
       const testid = FIELD_TESTID[firstKey]
       if (testid) {
-        const el = document.querySelector<HTMLElement>(`[data-testid="${testid}"]`)
-        el?.focus()
-        el?.scrollIntoView({ block: 'nearest' })
-        shakeElement(el?.closest<HTMLElement>('[data-field-group]') ?? el)
+        requestAnimationFrame(() => {
+          const el = document.querySelector<HTMLElement>(`[data-testid="${testid}"]`)
+          el?.focus()
+          el?.scrollIntoView({ block: 'nearest' })
+          shakeElement(el?.closest<HTMLElement>('[data-field-group]') ?? el)
+        })
       }
       return
     }
@@ -261,6 +287,8 @@ export function TaskFormProvider({ children }: { children: ReactNode }) {
               clearFieldError={clearFieldError}
               clusterKeyAuto={clusterKeyAuto}
               setClusterKeyAuto={setClusterKeyAuto}
+              tlsExpanded={tlsExpanded}
+              setTlsExpanded={setTlsExpanded}
             />
             <button type='submit' hidden />
           </form>
@@ -354,6 +382,8 @@ function FormFields({
   clearFieldError,
   clusterKeyAuto,
   setClusterKeyAuto,
+  tlsExpanded,
+  setTlsExpanded,
 }: {
   mode: FormMode
   form: TaskForm
@@ -362,11 +392,15 @@ function FormFields({
   clearFieldError: (keys: FormFieldKey[]) => void
   clusterKeyAuto: boolean
   setClusterKeyAuto: (auto: boolean) => void
+  tlsExpanded: boolean
+  setTlsExpanded: React.Dispatch<React.SetStateAction<boolean>>
 }) {
   const { t } = useI18n()
   const top = (patch: Partial<TaskForm>) => setForm((f) => ({ ...f, ...patch }))
   const src = (patch: Partial<TaskForm['source']>) =>
     setForm((f) => ({ ...f, source: { ...f.source, ...patch } }))
+  const tls = (patch: Partial<TaskFormTLS>) =>
+    setForm((f) => ({ ...f, source: { ...f.source, tls: { ...f.source.tls, ...patch } } }))
   const start = (patch: Partial<TaskForm['start']>) =>
     setForm((f) => ({ ...f, start: { ...f.start, ...patch } }))
   const store = (patch: Partial<TaskForm['storage']>) =>
@@ -375,6 +409,23 @@ function FormFields({
   const startMode = form.start.mode
   const showFilePos = startMode === 'FILE_POS'
   const showGtid = startMode === 'GTID'
+
+  const tlsMode = form.source.tls.mode || 'disabled'
+  const tlsEnabled = hasConfiguredTls(form.source.tls)
+  const showTlsCa = tlsMode === 'verify-ca' || tlsMode === 'verify-identity'
+  const showTlsClientCert =
+    tlsMode === 'required' || tlsMode === 'verify-ca' || tlsMode === 'verify-identity'
+  const showTlsServerName = tlsMode === 'verify-identity'
+  const tlsModeHintKey =
+    tlsMode === 'preferred'
+      ? 'tls.modeHintPreferred'
+      : tlsMode === 'required'
+        ? 'tls.modeHintRequired'
+        : tlsMode === 'verify-ca'
+          ? 'tls.modeHintVerifyCA'
+          : tlsMode === 'verify-identity'
+            ? 'tls.modeHintVerifyIdentity'
+            : 'tls.modeHintDisabled'
 
   return (
     <>
@@ -525,6 +576,144 @@ function FormFields({
               </div>
             </Field>
           </div>
+        </div>
+
+        <div className='bg-muted/25 mt-1 rounded-md border' data-testid='task-form-tls-section'>
+          <button
+            type='button'
+            data-testid='task-form-tls-toggle'
+            aria-expanded={tlsExpanded}
+            onClick={() => setTlsExpanded((v) => !v)}
+            className='hover:bg-muted/40 flex w-full items-center justify-between gap-2 rounded-md px-3 py-2 text-left text-xs transition-colors'
+          >
+            <span className='flex items-center gap-2 font-medium'>
+              {tlsEnabled ? (
+                <ShieldCheck className='size-3.5 text-emerald-600 dark:text-emerald-400' />
+              ) : (
+                <Shield className='text-muted-foreground size-3.5' />
+              )}
+              <span>{t('tls.sectionTitle')}</span>
+              <span
+                className={cn(
+                  'rounded px-1.5 py-0.5 font-mono text-[11px]',
+                  tlsEnabled
+                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-muted text-muted-foreground',
+                )}
+              >
+                {tlsEnabled
+                  ? t('tls.summaryConfigured', { mode: tlsMode })
+                  : t('tls.summaryPlaintext')}
+              </span>
+            </span>
+            <span className='text-muted-foreground flex items-center gap-1'>
+              <span>{tlsExpanded ? t('tls.collapse') : t('tls.expand')}</span>
+              <ChevronDown
+                className={cn(
+                  'duration-fast ease-out-apple size-3.5 transition-transform',
+                  tlsExpanded && 'rotate-180',
+                )}
+              />
+            </span>
+          </button>
+
+          {tlsExpanded && (
+            <div className='motion-surface-in flex flex-col gap-3 border-t p-3'>
+              <Field label={t('tls.mode')} hint={t(tlsModeHintKey)} error={errors.tls_mode}>
+                <Select
+                  value={tlsMode}
+                  onValueChange={(v) => {
+                    clearFieldError(TLS_ERROR_KEYS)
+                    tls({ mode: v as SourceTLSMode })
+                  }}
+                >
+                  <SelectTrigger data-testid='task-form-tls-mode' className='w-full'>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value='disabled'>{t('tls.modeDisabled')}</SelectItem>
+                    <SelectItem value='preferred'>{t('tls.modePreferred')}</SelectItem>
+                    <SelectItem value='required'>{t('tls.modeRequired')}</SelectItem>
+                    <SelectItem value='verify-ca'>{t('tls.modeVerifyCA')}</SelectItem>
+                    <SelectItem value='verify-identity'>{t('tls.modeVerifyIdentity')}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </Field>
+
+              {showTlsCa && (
+                <div className='grid grid-cols-1 gap-3 sm:grid-cols-2'>
+                  <Field
+                    label={t('tls.ca')}
+                    hint={t('tls.caHint')}
+                    error={errors.tls_ca}
+                    className={!showTlsServerName ? 'sm:col-span-2' : undefined}
+                  >
+                    <Input
+                      data-testid='task-form-tls-ca'
+                      aria-invalid={Boolean(errors.tls_ca)}
+                      className='font-mono text-xs'
+                      placeholder={t('tls.caPlaceholder')}
+                      value={form.source.tls.ca}
+                      onChange={(e) => {
+                        clearFieldError(['tls_ca'])
+                        tls({ ca: e.target.value })
+                      }}
+                    />
+                  </Field>
+                  {showTlsServerName && (
+                    <Field
+                      label={t('tls.serverName')}
+                      hint={t('tls.serverNameHint')}
+                      error={errors.tls_server_name}
+                    >
+                      <Input
+                        data-testid='task-form-tls-server-name'
+                        aria-invalid={Boolean(errors.tls_server_name)}
+                        className='font-mono text-xs'
+                        placeholder={t('tls.serverNamePlaceholder')}
+                        value={form.source.tls.server_name}
+                        onChange={(e) => {
+                          clearFieldError(['tls_server_name'])
+                          tls({ server_name: e.target.value })
+                        }}
+                      />
+                    </Field>
+                  )}
+                </div>
+              )}
+
+              {showTlsClientCert && (
+                <div className='grid grid-cols-1 gap-3 border-t pt-3 sm:grid-cols-2'>
+                  <Field label={t('tls.cert')} hint={t('tls.mtlsHint')} error={errors.tls_cert}>
+                    <Input
+                      data-testid='task-form-tls-cert'
+                      aria-invalid={Boolean(errors.tls_cert)}
+                      className='font-mono text-xs'
+                      placeholder={t('tls.certPlaceholder')}
+                      value={form.source.tls.cert}
+                      onChange={(e) => {
+                        clearFieldError(['tls_cert', 'tls_key'])
+                        tls({ cert: e.target.value })
+                      }}
+                    />
+                  </Field>
+                  <Field label={t('tls.key')} error={errors.tls_key}>
+                    <Input
+                      data-testid='task-form-tls-key'
+                      aria-invalid={Boolean(errors.tls_key)}
+                      className='font-mono text-xs'
+                      placeholder={t('tls.keyPlaceholder')}
+                      value={form.source.tls.key}
+                      onChange={(e) => {
+                        clearFieldError(['tls_cert', 'tls_key'])
+                        tls({ key: e.target.value })
+                      }}
+                    />
+                  </Field>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </Section>
 
