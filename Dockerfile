@@ -19,14 +19,16 @@ COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 COPY migrations/ ./migrations/
 
+# Preserve Go symbol tables (-w without -s, matching .goreleaser.yml) so
+# binary scanners (govulncheck -mode=binary, Trivy) remain accurate.
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" \
     go build -trimpath \
-      -ldflags "-s -w -X 'binlog_server/cmd/binlog-server/cmd.buildVersion=${VERSION}' -X 'binlog_server/cmd/binlog-server/cmd.buildCommit=${COMMIT}' -X 'binlog_server/cmd/binlog-server/cmd.buildDate=${BUILD_DATE}'" \
+      -ldflags "-w -X 'binlog_server/cmd/binlog-server/cmd.buildVersion=${VERSION}' -X 'binlog_server/cmd/binlog-server/cmd.buildCommit=${COMMIT}' -X 'binlog_server/cmd/binlog-server/cmd.buildDate=${BUILD_DATE}'" \
       -o /out/binlog-server ./cmd/binlog-server && \
     CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" \
-    go build -trimpath -ldflags "-s -w" \
+    go build -trimpath -ldflags "-w" \
       -o /out/migrate ./cmd/migrate
 
 FROM alpine:3.21
