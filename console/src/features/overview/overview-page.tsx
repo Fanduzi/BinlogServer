@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { ClusterFindingsBanner } from '../cluster/cluster-findings-banner'
 import { ClusterPanel } from '../cluster/cluster-panel'
 import { SourceCoveragePanel } from '../cluster/source-coverage'
+import { OverviewAssurancePanel } from './assurance-summary-panel'
 import { useObservation } from '@/context/observation'
 import { useI18n } from '@/lib/i18n'
 
@@ -32,6 +33,7 @@ export function OverviewPage() {
           )}
         </div>
       </ClusterPanel>
+      <OverviewAssurancePanel />
       <SourceCoveragePanel />
     </div>
   )
