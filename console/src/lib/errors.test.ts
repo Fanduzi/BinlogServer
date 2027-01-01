@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { bodyText, errorText, errorTextAsync, inlineErrorText, isUnauthorized } from './errors'
+import {
+  bodyText,
+  errorText,
+  errorTextAsync,
+  inlineErrorText,
+  isNotImplemented,
+  isUnauthorized,
+} from './errors'
 
 const httpErr = (
   status: number,
@@ -57,6 +64,13 @@ it('isUnauthorized', () => {
   expect(isUnauthorized(httpErr(401, ''))).toBe(true)
   expect(isUnauthorized(httpErr(403, ''))).toBe(false)
   expect(isUnauthorized(new Error('x'))).toBe(false)
+})
+
+it('isNotImplemented detects HTTP 501 responses for graceful cluster fallback', () => {
+  expect(isNotImplemented(httpErr(501, 'coverage is not supported in cluster mode yet'))).toBe(true)
+  expect(isNotImplemented(httpErr(500, 'internal error'))).toBe(false)
+  expect(isNotImplemented(httpErr(400, 'bad request'))).toBe(false)
+  expect(isNotImplemented(new Error('Network Error'))).toBe(false)
 })
 
 it('inlineErrorText hides a 401 and keeps other errors', () => {
