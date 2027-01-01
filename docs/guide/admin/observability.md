@@ -333,39 +333,53 @@ ORDER BY created_at DESC;
 
 ### 7.1 HTTP 健康检查
 
-```bash
-# 简单检查
-curl http://localhost:8080/api/health
-# {"status": "ok"}
+Binlog Server 提供两个语义不同的健康端点：
 
-# 详细检查（包含依赖）
-curl http://localhost:8080/api/health?full=true
-# {
-#   "status": "ok",
-#   "checks": {
-#     "database": "ok",
-#     "storage": "ok"
-#   }
-# }
+- **`GET /healthz`（免鉴权，存活探活）：** 始终免认证，进程正常监听即返回 `200 OK` 纯文本 `ok`（`cluster.role: worker` 节点在 `cluster.worker_health_listen_addr` 上同样免鉴权暴露 `/healthz`）。
+- **`GET /api/health`（受 API 鉴权保护，业务健康摘要）：** 当 `api.auth.enabled=true` 且 `protect_api=true` 时需要携带认证凭证（未携带凭证返回 `401`）。所有检查健康时返回 `200 OK`（`{"status":"ok"}`）；只要存在任意未关闭的 `CRITICAL` finding（例如磁盘写满导致 `FINDINGS_PERSIST_FAILED`、`UPLOAD_TLS`、`META_UNREACHABLE`、`SEGMENT_MISSING` 等），立即返回 **`503 Service Unavailable`**（`{"status":"degraded","reasons":[...]}`）。该接口不提供 `?full=true` 参数。
+
+```bash
+# 免鉴权存活探针（供负载均衡 / Kubernetes 探针使用）
+curl -fsS http://localhost:8080/healthz
+# ok
+
+# 受鉴权保护的健康摘要（供监控告警与人工巡检使用）
+curl -i -H "Authorization: Bearer ${TOKEN}" http://localhost:8080/api/health
+# 健康时 HTTP 200:
+# {"status":"ok"}
+# 存在未关闭 CRITICAL finding 时 HTTP 503:
+# {"status":"degraded","reasons":["TASK_RECORDS_FAILED/key_missing (task _cluster)"]}
 ```
 
 ### 7.2 Kubernetes 探针
 
-```yaml
-livenessProbe:
-  httpGet:
-    path: /api/health
-    port: 8080
-  initialDelaySeconds: 10
-  periodSeconds: 10
+Kubernetes `livenessProbe` 与 `readinessProbe` 均应指向**免鉴权的 `/healthz`**，并配置 `terminationGracePeriodSeconds: 40`（进程收到 `SIGTERM` 后的有界优雅停机看门狗上限为 30 秒，超时以退出码 2 退出；40 秒可留出余量让 runner 刷盘、关闭 dump 并刷出 finding，避免提前被 `SIGKILL`）：
 
-readinessProbe:
-  httpGet:
-    path: /api/health
-    port: 8080
-  initialDelaySeconds: 5
-  periodSeconds: 5
+```yaml
+spec:
+  terminationGracePeriodSeconds: 40
+  containers:
+    - name: binlog-server
+      ports:
+        - name: http
+          containerPort: 8080
+      livenessProbe:
+        httpGet:
+          path: /healthz
+          port: 8080
+        initialDelaySeconds: 10
+        periodSeconds: 10
+      readinessProbe:
+        httpGet:
+          path: /healthz
+          port: 8080
+        initialDelaySeconds: 5
+        periodSeconds: 5
 ```
+
+> **为什么不能把 `/api/health` 用作 Kubernetes 探针：**
+> 1. **鉴权失败导致重启风暴：** 生产环境开启 `api.auth.enabled=true`（`protect_api=true`）后，kubelet 的免鉴权 `httpGet` 请求访问 `/api/health` 会持续收到 `401 Unauthorized`，直接触发 Pod `CrashLoopBackOff`。
+> 2. **CRITICAL finding 返回 503：** 任何单个任务或外部依赖触发 `CRITICAL` finding（如源库不可达、对象存储 TLS 失败、数据盘写满）都会让 `/api/health` 返回 `503`。若将其接入 `livenessProbe`，kubelet 会反复杀掉并重启健康的备份进程，不仅无法修复上游故障，还会中断同节点上其他正常任务的 binlog 拉取；若接入 `readinessProbe`，则会把控制面从 Service 摘除，导致运维人员和控制台无法查询 `/api/findings` 排障。请使用 `/healthz` 做 K8s 探针，并用带认证的 `/api/health` 与 `/metrics` 对接监控告警。
 
 ## 8. 监控最佳实践
 

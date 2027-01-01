@@ -1,3 +1,5 @@
+> **历史归档快照（Pre-GA `v0.1.0-beta.0`）：** 本文档保留为 GA 之前的早期里程碑（M1/M2）开发记录，不再反映当前 GA 状态。当前生产就绪验收状态与发布历史请参见 [`docs/production-readiness.md`](../production-readiness.md) 与 [`CHANGELOG.md`](../../CHANGELOG.md)。
+
 # TODO 与里程碑（Milestones）
 
 本文用于回答两个问题：

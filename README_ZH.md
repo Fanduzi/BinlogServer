@@ -300,7 +300,7 @@ BinlogServer 以控制面为核心组织服务，HTTP/API 处理、任务编排�
 | `internal/ui` | 内嵌 UI 静态资源服务 | [internal/ui/README.md](internal/ui/README.md) |
 | `internal/upload` | S3-compatible Upload 集成 | [internal/upload/README.md](internal/upload/README.md) |
 | `scripts` | 本地构建辅助、Release 产物打包与 E2E 入口 | [scripts/README.md](scripts/README.md) |
-| `frontend` | 内嵌 UI 的前端源码与构建流水线 | [frontend/README.md](frontend/README.md) |
+| `console` | 内嵌 UI 的前端源码与构建流水线 | [console/README.md](console/README.md) |
 
 ---
 
@@ -320,7 +320,7 @@ BinlogServer 以控制面为核心组织服务，HTTP/API 处理、任务编排�
 
 ## 开发与源码构建
 
-从源码构建要求 Go `1.26.10+`。Docker 仅在运行自动化 E2E 场景测试时需要。
+从源码构建要求 Go `1.26.12+`。Docker 仅在运行自动化 E2E 场景测试时需要。
 
 ```bash
 # 编译当前平台二进制
