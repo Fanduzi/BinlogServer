@@ -137,7 +137,7 @@
         },
         "/api/coverage": {
             "get": {
-                "description": "Evaluates whether retained binlog chains for every task matching source (host:port) cover a UTC timestamp (at) or a single MySQL GTID (gtid). Returns 501 Not Implemented in cluster mode.",
+                "description": "Evaluates whether retained binlog chains for every task matching source (host:port) cover a UTC timestamp (at) or a single MySQL GTID (gtid). Works in standalone and cluster modes.",
                 "produces": [
                     "application/json"
                 ],
@@ -187,12 +187,6 @@
                     },
                     "500": {
                         "description": "Internal Server Error",
-                        "schema": {
-                            "type": "string"
-                        }
-                    },
-                    "501": {
-                        "description": "coverage is not supported in cluster mode yet",
                         "schema": {
                             "type": "string"
                         }
@@ -806,7 +800,7 @@
         },
         "/api/tasks/{id}/coverage": {
             "get": {
-                "description": "Evaluates whether a task's retained binlog chain covers a UTC timestamp (at) or a single MySQL GTID (gtid). Returns 501 Not Implemented in cluster mode.",
+                "description": "Evaluates whether a task's retained binlog chain covers a UTC timestamp (at) or a single MySQL GTID (gtid). Works in standalone and cluster modes across shared and per_node storage, reading local/shared segments and uploaded objects and reporting explicit breaks for unreadable or unuploaded local-only tails.",
                 "produces": [
                     "application/json"
                 ],
@@ -862,12 +856,6 @@
                     },
                     "500": {
                         "description": "Internal Server Error",
-                        "schema": {
-                            "type": "string"
-                        }
-                    },
-                    "501": {
-                        "description": "coverage is not supported in cluster mode yet",
                         "schema": {
                             "type": "string"
                         }
@@ -1374,7 +1362,7 @@
         },
         "/api/tasks/{id}/restore-plan": {
             "post": {
-                "description": "Builds a restore plan with prechecks, SHA-256 manifest, download/verify/apply steps, and restore.sh script. Set exactly one of at, gtid, or latest. Returns 501 Not Implemented in cluster mode.",
+                "description": "Builds a restore plan with prechecks, SHA-256 manifest, download/verify/apply steps, and restore.sh script. Set exactly one of at, gtid, or latest. Works in standalone and cluster modes across shared and per_node storage.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1430,12 +1418,6 @@
                     },
                     "500": {
                         "description": "Internal Server Error",
-                        "schema": {
-                            "type": "string"
-                        }
-                    },
-                    "501": {
-                        "description": "coverage is not supported in cluster mode yet",
                         "schema": {
                             "type": "string"
                         }

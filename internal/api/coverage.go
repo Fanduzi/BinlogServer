@@ -32,7 +32,7 @@ func (s *Server) handleCoverageAction(w http.ResponseWriter, r *http.Request, ta
 
 // handleTaskCoverage godoc
 // @Summary Check backup coverage for one task
-// @Description Evaluates whether a task's retained binlog chain covers a UTC timestamp (at) or a single MySQL GTID (gtid). Returns 501 Not Implemented in cluster mode.
+// @Description Evaluates whether a task's retained binlog chain covers a UTC timestamp (at) or a single MySQL GTID (gtid). Works in standalone and cluster modes across shared and per_node storage, reading local/shared segments and uploaded objects and reporting explicit breaks for unreadable or unuploaded local-only tails.
 // @Tags Tasks
 // @Produce json
 // @Param id path string true "Task ID"
@@ -42,7 +42,6 @@ func (s *Server) handleCoverageAction(w http.ResponseWriter, r *http.Request, ta
 // @Failure 400 {string} string "invalid at, invalid gtid, at or gtid is required, at and gtid cannot both be set, or gtid coverage is not supported for this flavor"
 // @Failure 404 {string} string "task not found"
 // @Failure 405 {string} string "method not allowed"
-// @Failure 501 {string} string "coverage is not supported in cluster mode yet"
 // @Failure 500 {string} string
 // @Router /api/tasks/{id}/coverage [get]
 func (s *Server) handleTaskCoverage(w http.ResponseWriter, r *http.Request, taskID string) {
@@ -61,7 +60,7 @@ func (s *Server) handleTaskCoverage(w http.ResponseWriter, r *http.Request, task
 
 // handleSourceCoverage godoc
 // @Summary Check backup coverage across tasks for a source
-// @Description Evaluates whether retained binlog chains for every task matching source (host:port) cover a UTC timestamp (at) or a single MySQL GTID (gtid). Returns 501 Not Implemented in cluster mode.
+// @Description Evaluates whether retained binlog chains for every task matching source (host:port) cover a UTC timestamp (at) or a single MySQL GTID (gtid). Works in standalone and cluster modes.
 // @Tags Tasks
 // @Produce json
 // @Param source query string true "Source host:port (use [addr]:port for IPv6)"
@@ -70,7 +69,6 @@ func (s *Server) handleTaskCoverage(w http.ResponseWriter, r *http.Request, task
 // @Success 200 {object} tasks.SourceCoverage
 // @Failure 400 {string} string "invalid source, invalid at, invalid gtid, at or gtid is required, at and gtid cannot both be set, or gtid coverage is not supported for this flavor"
 // @Failure 405 {string} string "method not allowed"
-// @Failure 501 {string} string "coverage is not supported in cluster mode yet"
 // @Failure 500 {string} string
 // @Router /api/coverage [get]
 func (s *Server) handleSourceCoverage(w http.ResponseWriter, r *http.Request) {
@@ -105,7 +103,7 @@ type restorePlanRequest struct {
 
 // handleRestorePlan godoc
 // @Summary Build a no-side-effect restore plan for one task
-// @Description Builds a restore plan with prechecks, SHA-256 manifest, download/verify/apply steps, and restore.sh script. Set exactly one of at, gtid, or latest. Returns 501 Not Implemented in cluster mode.
+// @Description Builds a restore plan with prechecks, SHA-256 manifest, download/verify/apply steps, and restore.sh script. Set exactly one of at, gtid, or latest. Works in standalone and cluster modes across shared and per_node storage.
 // @Tags Tasks
 // @Accept json
 // @Produce json
@@ -115,7 +113,6 @@ type restorePlanRequest struct {
 // @Failure 400 {string} string "invalid json, invalid at, invalid gtid, set exactly one of at, gtid, or latest, or gtid coverage is not supported for this flavor"
 // @Failure 404 {string} string "task not found"
 // @Failure 405 {string} string "method not allowed"
-// @Failure 501 {string} string "coverage is not supported in cluster mode yet"
 // @Failure 500 {string} string
 // @Router /api/tasks/{id}/restore-plan [post]
 func (s *Server) handleRestorePlan(w http.ResponseWriter, r *http.Request, taskID string) {
@@ -175,8 +172,6 @@ func writeCoverageError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, tasks.ErrTaskNotFound):
 		http.Error(w, err.Error(), http.StatusNotFound)
-	case errors.Is(err, tasks.ErrCoverageUnsupported):
-		http.Error(w, err.Error(), http.StatusNotImplemented)
 	case errors.Is(err, tasks.ErrCoverageQuery),
 		errors.Is(err, tasks.ErrCoverageExclusive),
 		errors.Is(err, tasks.ErrRestoreTarget),
