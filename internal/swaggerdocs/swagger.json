@@ -10,7 +10,7 @@
     "paths": {
         "/api/alerts/waive": {
             "post": {
-                "description": "Binds exact canonical GTID evidence to a waiver (ADR 0009 §7.1 / §22.3). Only GTID_HOLE.",
+                "description": "Binds exact canonical GTID evidence to a waiver (ADR 0009 §7.1 / §22.3). Only GTID_HOLE is waivable.",
                 "consumes": [
                     "application/json"
                 ],
@@ -47,6 +47,59 @@
                         "schema": {
                             "type": "string"
                         }
+                    },
+                    "501": {
+                        "description": "waivers are not available",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "description": "Clears a previously recorded finding waiver for (task_id, kind, subject).",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "alerts"
+                ],
+                "summary": "Remove a GTID_HOLE finding waiver",
+                "parameters": [
+                    {
+                        "description": "waiver target",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/api.unwaiveRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "501": {
+                        "description": "waivers are not available",
+                        "schema": {
+                            "type": "string"
+                        }
                     }
                 }
             }
@@ -75,6 +128,71 @@
                     },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/coverage": {
+            "get": {
+                "description": "Evaluates whether retained binlog chains for every task matching source (host:port) cover a UTC timestamp (at) or a single MySQL GTID (gtid). Returns 501 Not Implemented in cluster mode.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Tasks"
+                ],
+                "summary": "Check backup coverage across tasks for a source",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Source host:port (use [addr]:port for IPv6)",
+                        "name": "source",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "UTC timestamp (YYYY-MM-DD HH:MM:SS or RFC3339). Exclusive with gtid.",
+                        "name": "at",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Single MySQL GTID (server_uuid:seq). Exclusive with at.",
+                        "name": "gtid",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/tasks.SourceCoverage"
+                        }
+                    },
+                    "400": {
+                        "description": "invalid source, invalid at, invalid gtid, at or gtid is required, at and gtid cannot both be set, or gtid coverage is not supported for this flavor",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "405": {
+                        "description": "method not allowed",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "501": {
+                        "description": "coverage is not supported in cluster mode yet",
                         "schema": {
                             "type": "string"
                         }
@@ -172,27 +290,43 @@
                                 "$ref": "#/definitions/tasks.Finding"
                             }
                         }
+                    },
+                    "400": {
+                        "description": "invalid limit: must be an integer in 1..1000",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "type": "string"
+                        }
                     }
                 }
             }
         },
         "/api/health": {
             "get": {
+                "description": "Returns 200 when healthy and 503 degraded while any CRITICAL finding is open. Protected by API auth when enabled; use /healthz for unauthenticated liveness probes.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "System"
                 ],
-                "summary": "Service health check (JSON)",
+                "summary": "Service health summary (JSON)",
                 "responses": {
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            }
+                            "$ref": "#/definitions/tasks.HealthSummary"
+                        }
+                    },
+                    "503": {
+                        "description": "Degraded while any CRITICAL finding is open",
+                        "schema": {
+                            "$ref": "#/definitions/tasks.HealthSummary"
                         }
                     }
                 }
@@ -670,6 +804,77 @@
                 }
             }
         },
+        "/api/tasks/{id}/coverage": {
+            "get": {
+                "description": "Evaluates whether a task's retained binlog chain covers a UTC timestamp (at) or a single MySQL GTID (gtid). Returns 501 Not Implemented in cluster mode.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Tasks"
+                ],
+                "summary": "Check backup coverage for one task",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Task ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "UTC timestamp (YYYY-MM-DD HH:MM:SS or RFC3339). Exclusive with gtid.",
+                        "name": "at",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Single MySQL GTID (server_uuid:seq). Exclusive with at.",
+                        "name": "gtid",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/assurance.CoverResult"
+                        }
+                    },
+                    "400": {
+                        "description": "invalid at, invalid gtid, at or gtid is required, at and gtid cannot both be set, or gtid coverage is not supported for this flavor",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "task not found",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "405": {
+                        "description": "method not allowed",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "501": {
+                        "description": "coverage is not supported in cluster mode yet",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "/api/tasks/{id}/events": {
             "get": {
                 "produces": [
@@ -917,6 +1122,18 @@
                                 "$ref": "#/definitions/tasks.Finding"
                             }
                         }
+                    },
+                    "400": {
+                        "description": "invalid limit: must be an integer in 1..1000",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "type": "string"
+                        }
                     }
                 }
             }
@@ -1148,6 +1365,77 @@
                     },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/tasks/{id}/restore-plan": {
+            "post": {
+                "description": "Builds a restore plan with prechecks, SHA-256 manifest, download/verify/apply steps, and restore.sh script. Set exactly one of at, gtid, or latest. Returns 501 Not Implemented in cluster mode.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Tasks"
+                ],
+                "summary": "Build a no-side-effect restore plan for one task",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Task ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Restore target (exactly one of at, gtid, or latest) and optional full_backup_gtid",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/api.restorePlanRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/tasks.RestorePlan"
+                        }
+                    },
+                    "400": {
+                        "description": "invalid json, invalid at, invalid gtid, set exactly one of at, gtid, or latest, or gtid coverage is not supported for this flavor",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "task not found",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "405": {
+                        "description": "method not allowed",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "501": {
+                        "description": "coverage is not supported in cluster mode yet",
                         "schema": {
                             "type": "string"
                         }
@@ -1419,6 +1707,26 @@
                 }
             }
         },
+        "/auth/config": {
+            "get": {
+                "description": "Anonymous endpoint telling clients whether auth is enabled, which auth mode is active (bearer or api_key), and which request header/scheme to send. Never returns credentials.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "System"
+                ],
+                "summary": "Get public authentication header configuration",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/api.authConfigResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/healthz": {
             "get": {
                 "tags": [
@@ -1444,6 +1752,23 @@
                     "type": "string"
                 },
                 "error": {
+                    "type": "string"
+                }
+            }
+        },
+        "api.authConfigResponse": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "header": {
+                    "type": "string"
+                },
+                "mode": {
+                    "type": "string"
+                },
+                "scheme": {
                     "type": "string"
                 }
             }
@@ -1586,6 +1911,23 @@
                 },
                 "task": {
                     "$ref": "#/definitions/tasks.Task"
+                }
+            }
+        },
+        "api.restorePlanRequest": {
+            "type": "object",
+            "properties": {
+                "at": {
+                    "type": "string"
+                },
+                "full_backup_gtid": {
+                    "type": "string"
+                },
+                "gtid": {
+                    "type": "string"
+                },
+                "latest": {
+                    "type": "boolean"
                 }
             }
         },
@@ -1781,6 +2123,20 @@
                 }
             }
         },
+        "api.unwaiveRequest": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string"
+                },
+                "subject": {
+                    "type": "string"
+                },
+                "task_id": {
+                    "type": "string"
+                }
+            }
+        },
         "api.updateTaskRequest": {
             "type": "object",
             "properties": {
@@ -1875,6 +2231,135 @@
                     "type": "string"
                 },
                 "worker_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "assurance.Break": {
+            "type": "object",
+            "properties": {
+                "files": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "reason": {
+                    "type": "string"
+                }
+            }
+        },
+        "assurance.CoverResult": {
+            "type": "object",
+            "properties": {
+                "covered": {
+                    "type": "boolean"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "segments": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/assurance.CoverageSegment"
+                    }
+                },
+                "start_from": {
+                    "$ref": "#/definitions/assurance.CoveragePos"
+                },
+                "stop_at": {
+                    "$ref": "#/definitions/assurance.CoveragePos"
+                },
+                "window": {
+                    "$ref": "#/definitions/assurance.CoverageWindow"
+                }
+            }
+        },
+        "assurance.CoveragePos": {
+            "type": "object",
+            "properties": {
+                "pos": {
+                    "type": "integer"
+                },
+                "segment": {
+                    "type": "string"
+                }
+            }
+        },
+        "assurance.CoverageSegment": {
+            "type": "object",
+            "properties": {
+                "checksum": {
+                    "type": "string"
+                },
+                "epoch": {
+                    "type": "integer"
+                },
+                "first_event_time": {
+                    "type": "string"
+                },
+                "gtid_set": {
+                    "type": "string"
+                },
+                "last_event_time": {
+                    "type": "string"
+                },
+                "last_verified_at": {
+                    "type": "string"
+                },
+                "local_path": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "object_key": {
+                    "type": "string"
+                },
+                "sha256": {
+                    "type": "string"
+                },
+                "size": {
+                    "type": "integer"
+                },
+                "source_identity": {
+                    "type": "string"
+                },
+                "upload_state": {
+                    "type": "string"
+                }
+            }
+        },
+        "assurance.CoverageWindow": {
+            "type": "object",
+            "properties": {
+                "breaks": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/assurance.Break"
+                    }
+                },
+                "earliest": {
+                    "type": "string"
+                },
+                "latest": {
+                    "type": "string"
+                }
+            }
+        },
+        "assurance.Precheck": {
+            "type": "object",
+            "properties": {
+                "description": {
+                    "type": "string"
+                },
+                "how": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "result": {
                     "type": "string"
                 }
             }
@@ -2124,6 +2609,33 @@
                 "FindingWarning"
             ]
         },
+        "tasks.HealthSummary": {
+            "type": "object",
+            "properties": {
+                "detail": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "lock_detail": {
+                    "description": "LockDetail is \"reduced\" when the meta account cannot read lock tables.\nStall detection still uses server error 1205, so this is not a reason.",
+                    "type": "string"
+                },
+                "reasons": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "side_kill": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                }
+            }
+        },
         "tasks.PITRSet": {
             "type": "object",
             "properties": {
@@ -2199,6 +2711,109 @@
                 }
             }
         },
+        "tasks.RestoreBundle": {
+            "type": "object",
+            "properties": {
+                "url": {
+                    "type": "string"
+                }
+            }
+        },
+        "tasks.RestoreFile": {
+            "type": "object",
+            "properties": {
+                "local_path": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "object_key": {
+                    "type": "string"
+                },
+                "sha256": {
+                    "type": "string"
+                },
+                "size": {
+                    "type": "integer"
+                }
+            }
+        },
+        "tasks.RestorePlan": {
+            "type": "object",
+            "properties": {
+                "bundle": {
+                    "$ref": "#/definitions/tasks.RestoreBundle"
+                },
+                "coverage": {
+                    "$ref": "#/definitions/assurance.CoverResult"
+                },
+                "manifest": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/tasks.RestoreFile"
+                    }
+                },
+                "prechecks": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/assurance.Precheck"
+                    }
+                },
+                "prerequisites": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "readme": {
+                    "type": "string"
+                },
+                "restore_sh": {
+                    "type": "string"
+                },
+                "steps": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/tasks.RestoreStep"
+                    }
+                },
+                "target": {
+                    "$ref": "#/definitions/tasks.RestoreTarget"
+                }
+            }
+        },
+        "tasks.RestoreStep": {
+            "type": "object",
+            "properties": {
+                "command": {
+                    "type": "string"
+                },
+                "files": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "kind": {
+                    "type": "string"
+                }
+            }
+        },
+        "tasks.RestoreTarget": {
+            "type": "object",
+            "properties": {
+                "at": {
+                    "type": "string"
+                },
+                "gtid": {
+                    "type": "string"
+                },
+                "latest": {
+                    "type": "boolean"
+                }
+            }
+        },
         "tasks.SourceConfig": {
             "type": "object",
             "properties": {
@@ -2232,6 +2847,20 @@
                 },
                 "user": {
                     "type": "string"
+                }
+            }
+        },
+        "tasks.SourceCoverage": {
+            "type": "object",
+            "properties": {
+                "source": {
+                    "type": "string"
+                },
+                "tasks": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/tasks.TaskCoverage"
+                    }
                 }
             }
         },
@@ -2406,6 +3035,17 @@
                     ]
                 },
                 "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "tasks.TaskCoverage": {
+            "type": "object",
+            "properties": {
+                "coverage": {
+                    "$ref": "#/definitions/assurance.CoverResult"
+                },
+                "task_id": {
                     "type": "string"
                 }
             }

@@ -205,10 +205,12 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 }
 
 // handleAPIHealth godoc
-// @Summary Service health check (JSON)
+// @Summary Service health summary (JSON)
+// @Description Returns 200 when healthy and 503 degraded while any CRITICAL finding is open. Protected by API auth when enabled; use /healthz for unauthenticated liveness probes.
 // @Tags System
 // @Produce json
-// @Success 200 {object} map[string]string
+// @Success 200 {object} tasks.HealthSummary
+// @Failure 503 {object} tasks.HealthSummary "Degraded while any CRITICAL finding is open"
 // @Router /api/health [get]
 func (s *Server) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {

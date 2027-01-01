@@ -30,10 +30,11 @@ http://127.0.0.1:8080/swagger/index.html
 
 | 分组 | 说明 |
 |------|------|
-| System | 健康检查 |
+| System | 健康检查（`/healthz`、`/api/health`）、公开认证头配置（`/auth/config`） |
 | Dashboard | 汇总、大盘、源库反查 |
-| Tasks | 任务 CRUD、磁盘目录认领、启停、文件、回放 |
-| Cluster | Worker 列表、集群概览 |
+| Tasks / tasks | 任务 CRUD、磁盘目录认领、启停、文件、回放、可恢复窗口、覆盖查询、还原计划、Findings |
+| Cluster | Worker 列表、集群概览、任务 Lease 与运行会话历史 |
+| alerts | `GTID_HOLE` 告警豁免与取消豁免 |
 
 ### 2.4 更新 Swagger 文档
 
@@ -120,10 +121,18 @@ curl -X POST http://localhost:8080/api/tasks \
 |------|------|------|------|
 | name | string | 是 | 任务名称 |
 | cluster_key | string | 是 | 集群标识（全局唯一，`[a-zA-Z0-9._-]`） |
-| source.host | string | 是 | MySQL 主机 |
-| source.port | int | 是 | MySQL 端口 |
+| source.host | string | 是 | MySQL/MariaDB 主机 |
+| source.port | int | 是 | MySQL/MariaDB 端口 |
 | source.user | string | 是 | 复制用户 |
 | source.password | string | 是 | 复制密码 |
+| source.flavor | string | 否 | `mysql`（默认）或 `mariadb`；MariaDB 源库必须显式指定 `mariadb` |
+| source.server_id | uint32 | 否 | 复制从库 server_id（默认自动分配） |
+| source.semi_sync | bool | 否 | 为 `true` 时尝试以 semi-sync 协议拉流，主库不支持时自动降级为异步 |
+| source.tls.mode | string | 否 | 到源库的 TLS 模式：`disabled`（默认，明文）、`preferred`、`required`、`verify-ca`、`verify-identity`（详见 ADR 0012） |
+| source.tls.ca | string | 条件 | 服务端 CA PEM 文件路径；`verify-ca` 与 `verify-identity` 必填，其他模式拒绝 |
+| source.tls.cert | string | 否 | 客户端证书 PEM 文件路径；必须与 `source.tls.key` 成对设置，`disabled`/`preferred` 模式拒绝 |
+| source.tls.key | string | 否 | 客户端私钥 PEM 文件路径；必须与 `source.tls.cert` 成对设置；API 响应不返回私钥内容 |
+| source.tls.server_name | string | 否 | 仅用于 `verify-identity` 校验服务端证书主机名；留空时默认使用 `source.host` |
 | start.mode | string | 是 | LATEST / FILE_POS / GTID |
 | start.file | string | 条件 | 文件名（FILE_POS 模式必填） |
 | start.pos | int | 条件 | 位置（FILE_POS 模式必填） |
@@ -131,6 +140,8 @@ curl -X POST http://localhost:8080/api/tasks \
 | storage.retention_days | int | 否 | 保留天数（默认 7，范围 1-3650）。省略下面两键时，本地和桶都用这个数 |
 | storage.local_retention_days | int | 否 | 本地磁盘保留天数。0 或省略等于 retention_days，范围 1-3650 |
 | storage.bucket_retention_days | int | 否 | 桶和目录行保留天数。0 或省略等于 retention_days。短于本地保留时 HTTP 400 |
+
+`source.tls` 在创建与更新时仅校验字段形状，证书文件在 worker 拨号源库时读取；`PUT /api/tasks/{id}` 省略 `source.tls` 时保留原已保存的 TLS 配置，显式传入 `"tls": {"mode": "disabled"}` 才会清除。
 
 校验失败返回 HTTP 400 JSON `{"error","code"}`，**不会落库**。`source.host/port/user/password` 必填；`FILE_POS` 必须带 file/pos；`GTID` 必须带 `gtid_set`（或别名 `gtid`）。不要假设 400 之后任务不存在——实现上 400 就是没写入。
 
@@ -814,6 +825,76 @@ curl -G -sS "http://localhost:8080/api/tasks/1/replay" \
 
 Console 任务详情的定点恢复可以填已执行 GTID。停止时间或停止 GTID 仍至少填一个才能生成命令。已执行 GTID 和开始时间都填时，页面显示 `start_gtid_set and start_datetime cannot both be set`。`note` 有文字而 `command` 为空时，页面显示这句说明。
 
+### 5.10 查询可恢复窗口
+
+`GET /api/tasks/{id}/window` 只读扫描任务的完整保留链，返回当前可恢复的 UTC 时间跨度（`earliest`、`latest`）、已保存的 MySQL `gtid_set`、`continuous` 布尔值以及 `breaks` 断点列表（缺失源序号、损坏分段、校验和 `mismatch`、开启对象存储但未上传的封存段、或 MySQL GTID 空洞）。
+
+```bash
+curl http://localhost:8080/api/tasks/1/window
+```
+
+任务不存在返回 HTTP 404 纯文本 `task not found`。
+
+### 5.11 查询备份覆盖（单任务与按源库）
+
+> **集群模式限制（当前行为）：** `GET /api/tasks/{id}/coverage` 与 `GET /api/coverage` 目前仅在 `mode: standalone` 下可用；在 **`mode: cluster`** 下统一返回 **`HTTP 501 Not Implemented`**（正文 `coverage is not supported in cluster mode yet`），不会按单节点局部目录返回片面结果。
+
+**单任务覆盖查询：** `GET /api/tasks/{id}/coverage`
+
+```bash
+# 按 UTC 时间点查询是否覆盖
+curl -G -sS "http://localhost:8080/api/tasks/1/coverage" \
+  --data-urlencode "at=2024-01-01T01:30:00Z"
+
+# 按单条 MySQL GTID 查询是否覆盖
+curl -G -sS "http://localhost:8080/api/tasks/1/coverage" \
+  --data-urlencode "gtid=3e11fa47-71ca-11e1-9e33-c80aa9429562:8"
+```
+
+**按源库跨任务覆盖查询：** `GET /api/coverage`
+
+```bash
+curl -G -sS "http://localhost:8080/api/coverage" \
+  --data-urlencode "source=10.0.0.1:3306" \
+  --data-urlencode "at=2024-01-01 01:30:00"
+```
+
+**查询参数：**
+
+| 参数 | 类型 | 适用接口 | 说明 |
+|------|------|---------|------|
+| `source` | string | `/api/coverage` 必填 | 源库 `host:port`（IPv6 用 `[addr]:port`） |
+| `at` | string | 二选一 | UTC 时间点（`YYYY-MM-DD HH:MM:SS` 或 RFC3339），与 `gtid` 互斥 |
+| `gtid` | string | 二选一 | 单条 MySQL GTID（`<server_uuid>:<seq>`），与 `at` 互斥，仅支持 `mysql` flavor |
+
+HTTP 200 返回 `CoverResult`（`/api/tasks/{id}/coverage`）或 `{"source":"host:port","tasks":[{"task_id":"...","coverage":{...}}]}`（`/api/coverage`），包含 `covered`、`reason`、`segments`（含每段 `name`、`local_path`、`object_key`、`sha256`、`size`、`last_verified_at` 等）、`start_from`、`stop_at` 与 `window`。常见错误：参数非法或互斥返回 `400`；任务不存在返回 `404`；非 GET 返回 `405`；集群模式返回 `501`。
+
+### 5.12 生成还原计划与预检
+
+> **集群模式限制（当前行为）：** `POST /api/tasks/{id}/restore-plan` 目前仅在 `mode: standalone` 下可用；在 **`mode: cluster`** 下返回 **`HTTP 501 Not Implemented`**（正文 `coverage is not supported in cluster mode yet`）。
+
+`POST /api/tasks/{id}/restore-plan` 为无副作用只读计算接口，为指定目标点生成预检项（`window`、`checksum`、`full_backup_gtid` 及人工核对项）、SHA-256 文件清单（`manifest`）、分步命令（`steps`：`download` / `verify` / `apply`）、可直接保存执行的 `restore_sh`、`readme` 以及归档下载地址 `bundle.url`。
+
+```bash
+curl -X POST http://localhost:8080/api/tasks/1/restore-plan \
+  -H "Content-Type: application/json" \
+  -d '{
+    "at": "2024-01-01T01:30:00Z",
+    "full_backup_gtid": "3e11fa47-71ca-11e1-9e33-c80aa9429562:1-10"
+  }'
+```
+
+**请求体字段（JSON）：**
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `at` | string | 三选一 | UTC 时间点（`YYYY-MM-DD HH:MM:SS` 或 RFC3339） |
+| `gtid` | string | 三选一 | 单条 MySQL GTID（`<server_uuid>:<seq>`），仅支持 `mysql` flavor |
+| `latest` | bool | 三选一 | 为 `true` 时以当前保留链最新已捕获事件为还原目标 |
+| `full_backup_gtid` | string | 否 | 已有全量备份的 `@@gtid_executed`，用于生成 `full_backup_gtid` 预检结论（`green` / `red`） |
+
+`at`、`gtid`、`latest` 必须且只能指定其中一项，否则返回 `400`（`set exactly one of at, gtid, or latest`）。任务不存在返回 `404`；非 POST 返回 `405`；集群模式返回 `501`。
+
 ## 6. 事件查询 API
 
 ### 6.1 列出任务事件
@@ -940,15 +1021,31 @@ curl http://localhost:8080/api/tasks/{task_id}/lease
 }
 ```
 
+### 7.4 查看任务运行历史
+
+```bash
+curl "http://localhost:8080/api/tasks/{task_id}/runs?limit=10"
+```
+
+`limit` 省略时默认 `10`，上限 `200`。返回该任务的运行会话列表（含 `run_id`、`worker_id`、`epoch`、起止时间与退出状态）。
+
 ## 8. 监控端点
 
 ### 8.1 健康检查
 
+- **`GET /healthz`（免鉴权）：** 始终免认证，进程监听正常即返回 `200 OK` 纯文本 `ok`；用于负载均衡和 Kubernetes `livenessProbe` / `readinessProbe`（详见 [可观测性 §7](../admin/observability.md#7-健康检查)）。
+- **`GET /api/health`（受 API 鉴权保护）：** 开启 `api.auth.enabled=true` 且 `protect_api=true` 时需要认证。健康时返回 `200 OK`（`{"status":"ok"}`），存在任意未关闭 `CRITICAL` finding 时返回 `503 Service Unavailable`（`{"status":"degraded","reasons":[...]}`）；可选返回 `detail`、`side_kill`、`lock_detail`。
+
 ```bash
-curl http://localhost:8080/api/health
+# 免鉴权探活（K8s 探针 / LB）
+curl -fsS http://localhost:8080/healthz
+# ok
+
+# 受鉴权保护的健康摘要
+curl -H "Authorization: Bearer ${TOKEN}" http://localhost:8080/api/health
 ```
 
-**响应：**
+**`/api/health` 响应示例：**
 
 ```json
 {"status": "ok"}
@@ -1012,6 +1109,75 @@ curl http://localhost:8080/metrics
 ```
 
 返回 Prometheus 格式的指标。`binlog_server_source_switchovers{task_id,outcome}` 是 gauge。`outcome` 是 `continued` 或 `stopped`。值是该任务的切换次数，与 [可观测性](../admin/observability.md) 的说明一致：同一次切换被重复检查（停下的任务每次 Start 都会再记一条同样的事件）只算一次；`continued` 是继续复制的切换，回切 A→B→A 计 2；`stopped` 只算任务现在仍停在上面的那一次，任务之后跑起来过（停止事件之后有 `TASK_RUNNING`）就回到 0，之后普通 Stop 或进程重启也不会再变回 1。每次采集按已保存的事件重算。读到的任务两个序列都有，包含 0。没有任务时 `task_id=""` 的两个序列为 0。某一条任务的链读失败时，这一条不发出 0，避免把已经发生的切换盖成没有。告警示例见 [可观测性](../admin/observability.md)。
+
+### 8.6 获取认证配置（免鉴权）
+
+`GET /auth/config` 始终无需认证（响应头含 `Cache-Control: no-store`），供 Web 控制台或客户端在首次调用 `/api/*` 前获知服务端是否开启认证以及应使用的请求头与 scheme，**绝不返回任何凭证内容**。
+
+```bash
+curl http://localhost:8080/auth/config
+```
+
+**响应示例（bearer 模式）：**
+
+```json
+{
+  "enabled": true,
+  "mode": "bearer",
+  "header": "Authorization",
+  "scheme": "Bearer"
+}
+```
+
+### 8.7 查询 Findings（全局与单任务）
+
+```bash
+# 列出全局所有未关闭 finding（含 _cluster 集群级 finding）
+curl -H "Authorization: Bearer ${TOKEN}" "http://localhost:8080/api/findings?limit=200"
+
+# 列出单个任务的 finding（默认仅未关闭；all=1 或 all=true 同时包含已关闭记录）
+curl -H "Authorization: Bearer ${TOKEN}" "http://localhost:8080/api/tasks/1/findings?all=1&limit=200"
+```
+
+**查询参数：**
+
+| 参数 | 类型 | 适用接口 | 说明 |
+|------|------|---------|------|
+| `limit` | int | 两者 | 范围 `1..1000`，默认 `200`；非法值返回 HTTP 400 `invalid limit: must be an integer in 1..1000` |
+| `all` | bool | `/api/tasks/{id}/findings` | `1` 或 `true` 时同时返回已解决的 finding，未关闭的排在前面 |
+
+### 8.8 豁免与取消豁免告警（`GTID_HOLE`）
+
+仅支持对 `GTID_HOLE` finding 绑定精确规范化 GTID evidence 的豁免（ADR 0009）。
+
+```bash
+# 豁免指定 GTID_HOLE finding
+curl -X POST http://localhost:8080/api/alerts/waive \
+  -H "Authorization: Bearer ${TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "task_id": "1",
+    "kind": "GTID_HOLE",
+    "subject": "mysql-bin.000003",
+    "evidence": "3e11fa47-71ca-11e1-9e33-c80aa9429562:5",
+    "reason": "known purged gap before initial backup",
+    "actor": "dba-oncall"
+  }'
+
+# 取消豁免
+curl -X DELETE http://localhost:8080/api/alerts/waive \
+  -H "Authorization: Bearer ${TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "task_id": "1",
+    "kind": "GTID_HOLE",
+    "subject": "mysql-bin.000003"
+  }'
+```
+
+- `POST` 必填：`task_id`、`kind`（必须为 `GTID_HOLE`）、`subject`、`evidence`、`reason`；`actor` 可选（默认 `operator`）。成功返回 `200 {"status":"waived"}`。
+- `DELETE` 必填：`task_id`、`kind`、`subject`。成功返回 `200 {"status":"unwaived"}`。
+- 参数缺失或非 `GTID_HOLE` 返回 `400`；存储不支持豁免时返回 `501`。
 
 ## 9. 错误响应
 

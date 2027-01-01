@@ -30,6 +30,21 @@ func (s *Server) handleCoverageAction(w http.ResponseWriter, r *http.Request, ta
 	}
 }
 
+// handleTaskCoverage godoc
+// @Summary Check backup coverage for one task
+// @Description Evaluates whether a task's retained binlog chain covers a UTC timestamp (at) or a single MySQL GTID (gtid). Returns 501 Not Implemented in cluster mode.
+// @Tags Tasks
+// @Produce json
+// @Param id path string true "Task ID"
+// @Param at query string false "UTC timestamp (YYYY-MM-DD HH:MM:SS or RFC3339). Exclusive with gtid."
+// @Param gtid query string false "Single MySQL GTID (server_uuid:seq). Exclusive with at."
+// @Success 200 {object} assurance.CoverResult
+// @Failure 400 {string} string "invalid at, invalid gtid, at or gtid is required, at and gtid cannot both be set, or gtid coverage is not supported for this flavor"
+// @Failure 404 {string} string "task not found"
+// @Failure 405 {string} string "method not allowed"
+// @Failure 501 {string} string "coverage is not supported in cluster mode yet"
+// @Failure 500 {string} string
+// @Router /api/tasks/{id}/coverage [get]
 func (s *Server) handleTaskCoverage(w http.ResponseWriter, r *http.Request, taskID string) {
 	q, err := coverageQuery(r.URL.Query().Get("at"), r.URL.Query().Get("gtid"), false)
 	if err != nil {
@@ -44,6 +59,20 @@ func (s *Server) handleTaskCoverage(w http.ResponseWriter, r *http.Request, task
 	writeJSON(w, http.StatusOK, cov)
 }
 
+// handleSourceCoverage godoc
+// @Summary Check backup coverage across tasks for a source
+// @Description Evaluates whether retained binlog chains for every task matching source (host:port) cover a UTC timestamp (at) or a single MySQL GTID (gtid). Returns 501 Not Implemented in cluster mode.
+// @Tags Tasks
+// @Produce json
+// @Param source query string true "Source host:port (use [addr]:port for IPv6)"
+// @Param at query string false "UTC timestamp (YYYY-MM-DD HH:MM:SS or RFC3339). Exclusive with gtid."
+// @Param gtid query string false "Single MySQL GTID (server_uuid:seq). Exclusive with at."
+// @Success 200 {object} tasks.SourceCoverage
+// @Failure 400 {string} string "invalid source, invalid at, invalid gtid, at or gtid is required, at and gtid cannot both be set, or gtid coverage is not supported for this flavor"
+// @Failure 405 {string} string "method not allowed"
+// @Failure 501 {string} string "coverage is not supported in cluster mode yet"
+// @Failure 500 {string} string
+// @Router /api/coverage [get]
 func (s *Server) handleSourceCoverage(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -67,13 +96,30 @@ func (s *Server) handleSourceCoverage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, got)
 }
 
+type restorePlanRequest struct {
+	At             string `json:"at,omitempty"`
+	GTID           string `json:"gtid,omitempty"`
+	Latest         bool   `json:"latest,omitempty"`
+	FullBackupGTID string `json:"full_backup_gtid,omitempty"`
+}
+
+// handleRestorePlan godoc
+// @Summary Build a no-side-effect restore plan for one task
+// @Description Builds a restore plan with prechecks, SHA-256 manifest, download/verify/apply steps, and restore.sh script. Set exactly one of at, gtid, or latest. Returns 501 Not Implemented in cluster mode.
+// @Tags Tasks
+// @Accept json
+// @Produce json
+// @Param id path string true "Task ID"
+// @Param body body restorePlanRequest true "Restore target (exactly one of at, gtid, or latest) and optional full_backup_gtid"
+// @Success 200 {object} tasks.RestorePlan
+// @Failure 400 {string} string "invalid json, invalid at, invalid gtid, set exactly one of at, gtid, or latest, or gtid coverage is not supported for this flavor"
+// @Failure 404 {string} string "task not found"
+// @Failure 405 {string} string "method not allowed"
+// @Failure 501 {string} string "coverage is not supported in cluster mode yet"
+// @Failure 500 {string} string
+// @Router /api/tasks/{id}/restore-plan [post]
 func (s *Server) handleRestorePlan(w http.ResponseWriter, r *http.Request, taskID string) {
-	var body struct {
-		At             string `json:"at"`
-		GTID           string `json:"gtid"`
-		Latest         bool   `json:"latest"`
-		FullBackupGTID string `json:"full_backup_gtid"`
-	}
+	var body restorePlanRequest
 	dec := json.NewDecoder(r.Body)
 	if err := dec.Decode(&body); err != nil && !errors.Is(err, io.EOF) {
 		http.Error(w, "invalid json", http.StatusBadRequest)
