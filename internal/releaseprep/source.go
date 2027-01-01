@@ -23,9 +23,10 @@ func (d Dir) Read(path string) (string, bool, error) {
 	return string(b), err == nil, err
 }
 
-// Files reads every tracked file in the working tree as stored. Symlinks are
-// not followed (a link to a directory or outside the repo is not a file of
-// the release); they are returned in links.
+// Files reads every tracked non-binary file in the working tree as stored.
+// Symlinks are not followed (a link to a directory or outside the repo is not
+// a file of the release); they are returned in links. Binary/media assets are
+// skipped before reading their bytes from disk.
 func (d Dir) Files() (files map[string]string, links []string, err error) {
 	out, err := git(string(d), "ls-files", "-z")
 	if err != nil {
@@ -48,8 +49,8 @@ func (d Dir) Files() (files map[string]string, links []string, err error) {
 			links = append(links, p)
 			continue
 		}
-		if !fi.Mode().IsRegular() {
-			continue // a submodule checkout
+		if !fi.Mode().IsRegular() || isBinaryMediaPath(p) {
+			continue // a submodule checkout or binary/media asset
 		}
 		b, err := os.ReadFile(full)
 		if err != nil {
@@ -74,8 +75,9 @@ func (g GitRef) Read(path string) (string, bool, error) {
 	return out, err == nil, err
 }
 
-// Files reads every file in the commit with one git cat-file --batch.
+// Files reads every non-binary file in the commit with one git cat-file --batch.
 // Symlinks (mode 120000) are not followed; they are returned in links.
+// Binary/media assets are skipped before fetching their blobs.
 func (g GitRef) Files() (files map[string]string, links []string, err error) {
 	out, err := git(g.Dir, "ls-tree", "-r", "-z", "--format=%(objectmode) %(objecttype) %(objectname)\t%(path)", g.Ref)
 	if err != nil {
@@ -92,8 +94,15 @@ func (g GitRef) Files() (files map[string]string, links []string, err error) {
 			links = append(links, p)
 			continue
 		}
+		if isBinaryMediaPath(p) {
+			continue
+		}
 		paths = append(paths, p)
 		names = append(names, f[2])
+	}
+	files = map[string]string{}
+	if len(names) == 0 {
+		return files, links, nil
 	}
 	cmd := exec.Command("git", "-C", g.Dir, "cat-file", "--batch")
 	cmd.Stdin = strings.NewReader(strings.Join(names, "\n") + "\n")
@@ -102,7 +111,6 @@ func (g GitRef) Files() (files map[string]string, links []string, err error) {
 	if err := cmd.Run(); err != nil {
 		return nil, nil, fmt.Errorf("git cat-file --batch: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
-	files = map[string]string{}
 	buf := stdout.Bytes()
 	for _, p := range paths {
 		nl := bytes.IndexByte(buf, '\n')

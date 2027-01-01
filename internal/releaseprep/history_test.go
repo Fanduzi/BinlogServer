@@ -452,3 +452,134 @@ func TestSymlinksAreNotFollowed(t *testing.T) {
 		}
 	}
 }
+
+func TestBinaryAndMediaFilesAreSkipped(t *testing.T) {
+	const cur, prev = "0.5.100", "0.5.99"
+
+	// Known binary/media extensions (including uppercase) are skipped even if
+	// their raw bytes embed a stale version string or invalid UTF-8.
+	mediaExts := []string{
+		".mp4", ".MP4", ".mov", ".webm", ".png", ".jpg", ".jpeg", ".gif",
+		".webp", ".ico", ".pdf", ".woff", ".woff2", ".zip", ".gz", ".tar",
+	}
+	files := Fixture(cur, prev)
+	for _, ext := range mediaExts {
+		files["docs/landing/assets/sample"+ext] = "\xff\xfe\x00noise\nv" + prev + "\n" + prev + "\n"
+	}
+	// Multi-megabyte video payload with NULs, invalid UTF-8, and stale version
+	// bytes must skip cleanly without decoding or false positives.
+	files["docs/landing/videos/large.mp4"] = "\x00\x00\x00\x20ftypisom" +
+		strings.Repeat("\xff\x00\n"+prev, 1<<18)
+
+	// Extensionless binary files identified by leading container magic bytes
+	// are also skipped cleanly.
+	magicSamples := map[string]string{
+		"docs/assets/video-blob":   "\x00\x00\x00\x20ftypisom\x00v" + prev,
+		"docs/assets/image-blob":   "\x89PNG\r\n\x1a\n\x00v" + prev,
+		"docs/assets/jpeg-blob":    "\xff\xd8\xff\xe0v" + prev,
+		"docs/assets/gif-blob":     "GIF89a\x00v" + prev,
+		"docs/assets/webp-blob":    "RIFF\x12\x00\x00\x00WEBPv" + prev,
+		"docs/assets/webm-blob":    "\x1a\x45\xdf\xa3\x00v" + prev,
+		"docs/assets/pdf-blob":     "%PDF-1.7\nv" + prev,
+		"docs/assets/zip-blob":     "PK\x03\x04\x00v" + prev,
+		"docs/assets/gzip-blob":    "\x1f\x8b\x08\x00v" + prev,
+		"docs/assets/woff-blob":    "wOFF\x00\x01\x00\x00v" + prev,
+		"docs/assets/woff2-blob":   "wOF2OTTOv" + prev,
+		"docs/assets/mysql-binlog": "\xfebin\x00\x00v" + prev,
+	}
+	for p, body := range magicSamples {
+		files[p] = body
+	}
+	if _, fails := run(t, files, []string{"v" + prev}, "v"+cur); fails != "" {
+		t.Fatalf("binary/media assets must be skipped without false positives, got:\n%s", fails)
+	}
+
+	// Real text, HTML, script, and SVG files remain scanned and still fail on
+	// stale previous-release references.
+	textCases := []struct {
+		path string
+		body string
+		line int
+	}{
+		{"docs/guide/admin/extra.md", "Download v" + prev + " now.\n", 1},
+		{"docs/landing/promo.html", "<p>Release v" + prev + "</p>\n", 1},
+		{"scripts/check-something.sh", "#!/bin/sh\necho v" + prev + "\n", 2},
+		{"docs/landing/app.js", "const latest = 'v" + prev + "';\n", 1},
+		{"docs/landing/badge.svg", "<svg><text>v" + prev + "</text></svg>\n", 1},
+		{"docs/guide/admin/NOTICE", "BinlogServer v" + prev + "\n", 1},
+	}
+	for _, tc := range textCases {
+		t.Run("text_scanned/"+tc.path, func(t *testing.T) {
+			f := Fixture(cur, prev)
+			f[tc.path] = tc.body
+			_, fails := run(t, f, []string{"v" + prev}, "v"+cur)
+			want := tc.path + ":" + strconv.Itoa(tc.line) + " names the previous release " + prev
+			if !strings.Contains(fails, want) {
+				t.Fatalf("text file %s must still be scanned; want %q, got:\n%s", tc.path, want, fails)
+			}
+		})
+	}
+
+	// Dir.Files and GitRef.Files skip binary/media extensions before reading
+	// file bytes or git blobs, while preserving symlink reporting.
+	dir := NewFixtureRepoDir(t, cur, prev)
+	mediaFiles := map[string]string{
+		"docs/landing/videos/demo.mp4": "\x00\x00\x00\x20ftypisom\nv" + prev + "\n",
+		"docs/landing/images/shot.png": "\x89PNG\r\n\x1a\n\nv" + prev + "\n",
+	}
+	for p, body := range mediaFiles {
+		full := filepath.Join(dir, p)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("demo.mp4", filepath.Join(dir, "docs/landing/videos/latest.mp4")); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, dir, "add", "-A")
+	gitIn(t, dir, "commit", "-qm", "add media assets")
+
+	for _, src := range []Source{Dir(dir), GitRef{Dir: dir, Ref: "HEAD"}} {
+		gotFiles, links, err := src.Files()
+		if err != nil {
+			t.Fatalf("%T.Files: %v", src, err)
+		}
+		for p := range mediaFiles {
+			if _, ok := gotFiles[p]; ok {
+				t.Fatalf("%T.Files must skip binary/media file %s", src, p)
+			}
+		}
+		if !slices.Equal(links, []string{"docs/landing/videos/latest.mp4"}) {
+			t.Fatalf("%T.Files links = %v, want [docs/landing/videos/latest.mp4]", src, links)
+		}
+		findings, err := Check(src, ptr(published("v"+prev)), "v"+cur)
+		if err != nil {
+			t.Fatalf("%T Check: %v", src, err)
+		}
+		if f := failures(findings); f != "" {
+			t.Fatalf("%T Check failed with media assets present:\n%s", src, f)
+		}
+	}
+
+	// A commit containing only binary/media assets yields an empty file map
+	// without failing git cat-file --batch.
+	onlyMedia := t.TempDir()
+	gitIn(t, onlyMedia, "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(onlyMedia, "demo.mp4"), []byte("\x00\x00\x00\x20ftypisom"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, onlyMedia, "add", "-A")
+	gitIn(t, onlyMedia, "commit", "-qm", "only media")
+	for _, src := range []Source{Dir(onlyMedia), GitRef{Dir: onlyMedia, Ref: "HEAD"}} {
+		gotFiles, links, err := src.Files()
+		if err != nil {
+			t.Fatalf("%T.Files on media-only repo: %v", src, err)
+		}
+		if len(gotFiles) != 0 || len(links) != 0 {
+			t.Fatalf("%T.Files on media-only repo = (%v, %v), want empty", src, gotFiles, links)
+		}
+	}
+}

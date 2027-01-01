@@ -89,9 +89,9 @@ const guideHistory = `^## (?:Per-version notes|逐版本说明)\s*$`
 // The upgrade-guide Surfaces use it as NewestNote.
 const GuideNote = `^[ \t]*(?:[-*+]|\d+[.)]|#{1,6}|>[ \t]*[-*+])[ \t]+(?:\*\*|__)?[vV]?(\d+)\.(\d+)\.(\d+)`
 
-// checkStale fails every line of every tracked file that names prev (any
-// spelling, see findVersion) unless a History rule allows each copy. Every
-// file is read (decodeText); symlinks are not followed and are listed.
+// checkStale fails every line of every tracked text file that names prev (any
+// spelling, see findVersion) unless a History rule allows each copy. Binary and
+// media assets are skipped; symlinks are not followed and are listed.
 func (c *checker) checkStale(prev, what string) {
 	files, links, err := c.src.Files()
 	if err != nil {
@@ -108,14 +108,26 @@ func (c *checker) checkStale(prev, what string) {
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
+	scanned := 0
 	stale := 0
 	for _, p := range paths {
-		lines := strings.Split(decodeText(files[p]), "\n")
+		raw := files[p]
+		if isBinaryFile(p, raw) {
+			continue
+		}
+		scanned++
+		if rules.allowsFile(p) {
+			continue
+		}
+		lines := strings.Split(decodeText(raw), "\n")
 		inSection := rules.sections(p, lines)
 		for i, line := range lines {
+			if inSection[i] {
+				continue
+			}
 			norm := normalizeLine(line)
 			spans := versionSpans(norm, prev)
-			if len(spans) == 0 || inSection[i] || rules.allows(p, norm, spans) {
+			if len(spans) == 0 || rules.allows(p, norm, spans) {
 				continue
 			}
 			stale++
@@ -123,7 +135,7 @@ func (c *checker) checkStale(prev, what string) {
 		}
 	}
 	if stale == 0 {
-		c.pass("no copy of %s v%s outside release history (%d files)", what, prev, len(paths))
+		c.pass("no copy of %s v%s outside release history (%d files)", what, prev, scanned)
 	}
 	if len(links) > 0 {
 		sort.Strings(links)
@@ -172,6 +184,16 @@ func compileHistory(rules []HistoryRule, ver, prev string) (compiledRules, error
 		out = append(out, cr)
 	}
 	return out, nil
+}
+
+// allowsFile reports whether a whole-file History rule covers p.
+func (rs compiledRules) allowsFile(p string) bool {
+	for _, r := range rs {
+		if r.line == nil && r.section == nil && pathMatches(r.path, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // sections marks the lines of p that a whole-file or Section rule allows.
@@ -318,16 +340,26 @@ var (
 // zero-width characters, Unicode decimal digits (to ASCII), and dot and dash
 // look-alikes (to '.' and '-').
 func normalizeLine(line string) string {
-	for {
-		next := inlineSplitRE.ReplaceAllString(line, "$1$3")
-		if next == line {
-			break
+	if strings.Contains(line, "<") {
+		for {
+			next := inlineSplitRE.ReplaceAllString(line, "$1$3")
+			if next == line {
+				break
+			}
+			line = next
 		}
-		line = next
 	}
-	line = percentRE.ReplaceAllString(line, ".") // %2E, %2D and %5F all separate parts
-	line = html.UnescapeString(line)
+	if strings.Contains(line, "%") {
+		line = percentRE.ReplaceAllString(line, ".") // %2E, %2D and %5F all separate parts
+	}
+	if strings.Contains(line, "&") {
+		line = html.UnescapeString(line)
+	}
+	if isASCII(line) {
+		return line
+	}
 	var b strings.Builder
+	b.Grow(len(line))
 	for _, r := range line {
 		switch {
 		case r == '\u200b' || r == '\u200c' || r == '\u200d' || r == '\u2060' || r == '\ufeff' || r == '\u00ad':
@@ -342,6 +374,15 @@ func normalizeLine(line string) string {
 		}
 	}
 	return b.String()
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
 }
 
 // digitValue is the value of a Unicode decimal digit. Nd digits come in runs
