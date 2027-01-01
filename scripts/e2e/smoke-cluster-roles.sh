@@ -19,6 +19,7 @@ CHECKPOINT_HTTP_CODE=""
 CHECKPOINT_HTTP_BODY=""
 SEALED_PATH=""
 STASHED_PATH=""
+BACKUP_SEALED_PATH=""
 
 source "$ROOT_DIR/scripts/e2e/lib-migration.sh"
 MYSQL57_PORT="$E2E_MYSQL57_PORT"
@@ -35,6 +36,9 @@ e2e_ensure_meta_schema "$ROOT_DIR" "$META_DSN"
 
 cleanup() {
   local rc=$?
+  if [[ -n "$BACKUP_SEALED_PATH" && -f "$BACKUP_SEALED_PATH" && -n "$SEALED_PATH" ]]; then
+    cp "$BACKUP_SEALED_PATH" "$SEALED_PATH" >/dev/null 2>&1 || true
+  fi
   if [[ -n "$STASHED_PATH" && -f "$STASHED_PATH" && -n "$SEALED_PATH" ]]; then
     mv "$STASHED_PATH" "$SEALED_PATH" >/dev/null 2>&1 || true
   fi
@@ -92,6 +96,8 @@ start_control_plane() {
   BINLOG_SERVER_DATA_DIR="$cp_data_dir" \
   BINLOG_SERVER_META_DSN="$META_DSN" \
   BINLOG_SERVER_HEALTH_SWEEP_INTERVAL_SEC="${E2E_HEALTH_SWEEP_SEC:-2}" \
+  BINLOG_SERVER_VERIFY_EVERY_SEC="${E2E_VERIFY_EVERY_SEC:-2}" \
+  BINLOG_SERVER_VERIFY_ROTATION_PERIODS="1" \
   nohup "$ROOT_DIR/scripts/e2e/run-server.sh" >"$CONTROL_LOG" 2>&1 &
   CONTROL_PID=$!
 }
@@ -108,6 +114,8 @@ start_worker() {
   BINLOG_SERVER_META_DSN="$META_DSN" \
   BINLOG_SERVER_HEALTH_SWEEP_INTERVAL_SEC="${E2E_HEALTH_SWEEP_SEC:-2}" \
   BINLOG_SERVER_HEALTH_REFUSAL_RETRY_CAP_SEC="${E2E_REFUSAL_CAP_SEC:-15}" \
+  BINLOG_SERVER_VERIFY_EVERY_SEC="${E2E_VERIFY_EVERY_SEC:-2}" \
+  BINLOG_SERVER_VERIFY_ROTATION_PERIODS="1" \
   nohup "$ROOT_DIR/scripts/e2e/run-server.sh" >"$WORKER_LOG" 2>&1 &
   WORKER_PID=$!
 }
@@ -476,5 +484,50 @@ wait_finding_closed "$TASK_ID" SEGMENT_MISSING 120
 wait_health 200
 echo "[cluster-roles] segment restored: finding closed by EVAL, /api/health=200"
 
+echo "[cluster-roles] stop task and verify cluster per_node coverage/restore-plan + STOPPED periodic verify"
+stop_code="$(curl -sS -o /tmp/e2e-cluster-stop-${RUN_TAG}.resp -w '%{http_code}' -X POST "$API/api/tasks/$TASK_ID/stop")"
+[[ "$stop_code" == "204" ]] || { echo "stop task failed: http=$stop_code body=$(cat /tmp/e2e-cluster-stop-${RUN_TAG}.resp)" >&2; exit 1; }
+for _ in $(seq 1 60); do
+  if [[ "$(task_state "$TASK_ID")" == "STOPPED" ]]; then
+    break
+  fi
+  sleep 0.5
+done
+[[ "$(task_state "$TASK_ID")" == "STOPPED" ]] || { echo "task did not reach STOPPED" >&2; exit 1; }
+
+cov_code="$(curl -sS -o /tmp/e2e-cluster-cov-${RUN_TAG}.json -w '%{http_code}' -G "$API/api/tasks/$TASK_ID/coverage" --data-urlencode "at=2025-01-01T00:00:00Z")"
+[[ "$cov_code" == "200" ]] || { echo "cluster coverage expected 200, got $cov_code: $(cat /tmp/e2e-cluster-cov-${RUN_TAG}.json)" >&2; exit 1; }
+jq -e --arg wid "$WORKER_ID" '.covered == false and (.window.breaks | length >= 1) and ([.window.breaks[].reason] | join(" ") | contains($wid))' /tmp/e2e-cluster-cov-${RUN_TAG}.json >/dev/null \
+  || { echo "cluster per_node coverage did not report truthful worker break: $(cat /tmp/e2e-cluster-cov-${RUN_TAG}.json)" >&2; exit 1; }
+
+src_cov_code="$(curl -sS -o /tmp/e2e-cluster-src-cov-${RUN_TAG}.json -w '%{http_code}' -G "$API/api/coverage" --data-urlencode "source=${E2E_SOURCE_HOST}:${MYSQL57_PORT}" --data-urlencode "at=2025-01-01T00:00:00Z")"
+[[ "$src_cov_code" == "200" ]] || { echo "cluster source coverage expected 200, got $src_cov_code" >&2; exit 1; }
+jq -e --arg id "$TASK_ID" '.tasks[] | select(.task_id == $id)' /tmp/e2e-cluster-src-cov-${RUN_TAG}.json >/dev/null \
+  || { echo "cluster source coverage missing task $TASK_ID: $(cat /tmp/e2e-cluster-src-cov-${RUN_TAG}.json)" >&2; exit 1; }
+
+plan_code="$(curl -sS -o /tmp/e2e-cluster-plan-${RUN_TAG}.json -w '%{http_code}' -X POST "$API/api/tasks/$TASK_ID/restore-plan" -H 'Content-Type: application/json' -d '{"latest":true}')"
+[[ "$plan_code" == "200" ]] || { echo "cluster restore-plan expected 200, got $plan_code: $(cat /tmp/e2e-cluster-plan-${RUN_TAG}.json)" >&2; exit 1; }
+jq -e '.prechecks[] | select(.id == "window" and .result == "red")' /tmp/e2e-cluster-plan-${RUN_TAG}.json >/dev/null \
+  || { echo "cluster per_node restore-plan unexpected prechecks: $(cat /tmp/e2e-cluster-plan-${RUN_TAG}.json)" >&2; exit 1; }
+echo "[cluster-roles] cluster per_node /coverage and /restore-plan verified (HTTP 200, truthful break)"
+
+# Corrupt the sealed segment on the verified chain_owner worker while the task is STOPPED.
+# The periodic verifier must detect VERIFY_FAILED without acquiring a replication lease.
+BACKUP_SEALED_PATH="$DATA_DIR/stash/$(basename "$SEALED_PATH").bak"
+cp "$SEALED_PATH" "$BACKUP_SEALED_PATH"
+printf '\xfe\x62\x69\x6e\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00' >"$SEALED_PATH"
+wait_finding_open "$TASK_ID" VERIFY_FAILED 60
+[[ "$(health_code)" == "503" ]] || { echo "/api/health not 503 while STOPPED task has VERIFY_FAILED" >&2; exit 1; }
+stopped_row="$(curl -fsS "$API/api/tasks/$TASK_ID")"
+jq -e '.state == "STOPPED" and .desired_run == "STOP" and ((.owner_worker_id // "") == "")' <<<"$stopped_row" >/dev/null \
+  || { echo "STOPPED task ownership mutated during periodic verify: $stopped_row" >&2; exit 1; }
+echo "[cluster-roles] STOPPED task periodic verify detected VERIFY_FAILED + /api/health=503 with zero lease mutation"
+
+cp "$BACKUP_SEALED_PATH" "$SEALED_PATH"
+rm -f "$BACKUP_SEALED_PATH"
+BACKUP_SEALED_PATH=""
+wait_finding_closed "$TASK_ID" VERIFY_FAILED 60
+wait_health 200
+echo "[cluster-roles] STOPPED task segment restored: VERIFY_FAILED closed, /api/health=200"
 
 echo "[cluster-roles] success"

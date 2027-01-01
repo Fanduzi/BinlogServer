@@ -4,11 +4,13 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 COMPOSE_FILE="$ROOT_DIR/deploy/e2e/docker-compose.yml"
 source "$ROOT_DIR/scripts/e2e/lib-topology.sh"
+source "$ROOT_DIR/scripts/e2e/lib-migration.sh"
 API="${E2E_API:-http://127.0.0.1:18080}"
 RUN_TAG="$(date +%s)"
 DB="binlog_cov_${RUN_TAG}"
 RESTORE="binlog-e2e-coverage"
 WORKDIR="$(mktemp -d)"
+CLUSTER_CP_PID=""
 
 need_cmd() {
   command -v "$1" >/dev/null 2>&1 || { echo "missing command: $1" >&2; exit 1; }
@@ -34,6 +36,10 @@ restore_compression() {
 }
 
 cleanup() {
+  if [[ -n "$CLUSTER_CP_PID" ]]; then
+    kill "$CLUSTER_CP_PID" >/dev/null 2>&1 || true
+    wait "$CLUSTER_CP_PID" >/dev/null 2>&1 || true
+  fi
   docker rm -f -v "$RESTORE" >/dev/null 2>&1 || true
   restore_compression
   rm -rf "$WORKDIR"
@@ -496,5 +502,79 @@ applied="$(printf '%s\n' "$pre" | sed -n 's/.*must not intersect //p')"
 overlap="$(curl -fsS -X POST "$API/api/tasks/$task_id/restore-plan" -H 'Content-Type: application/json' -d "$(jq -n --arg at "${POINT_AT[4]}" --arg g "$applied" '{at:$at,full_backup_gtid:$g}')")"
 desc="$(jq -r '.prechecks[] | select(.id=="full_backup_gtid") | .result + " " + .description' <<<"$overlap")"
 [[ "$desc" == red*overlap* ]] || fail "overlap precheck: $desc"
+
+start_cluster_cp() {
+  local port="$1" storage="$2" data_dir="$3" log_file="$4"
+  local meta_dsn bin_path
+  meta_dsn="$(e2e_meta_dsn direct)"
+  bin_path="$ROOT_DIR/tmp/e2e/binlog-server-e2e"
+  if [[ -x "$bin_path" ]]; then
+    BINLOG_SERVER_MODE="cluster" \
+    BINLOG_SERVER_CLUSTER_ROLE="control-plane" \
+    BINLOG_SERVER_CLUSTER_STORAGE="$storage" \
+    BINLOG_SERVER_LISTEN_ADDR="127.0.0.1:${port}" \
+    BINLOG_SERVER_DATA_DIR="$data_dir" \
+    BINLOG_SERVER_META_DSN="$meta_dsn" \
+      "$bin_path" --config "$ROOT_DIR/deploy/e2e/config.yaml" >"$log_file" 2>&1 &
+    CLUSTER_CP_PID=$!
+  else
+    BINLOG_SERVER_BIN="$WORKDIR/binlog-server-cluster" \
+    BINLOG_SERVER_MODE="cluster" \
+    BINLOG_SERVER_CLUSTER_ROLE="control-plane" \
+    BINLOG_SERVER_CLUSTER_STORAGE="$storage" \
+    BINLOG_SERVER_LISTEN_ADDR="127.0.0.1:${port}" \
+    BINLOG_SERVER_DATA_DIR="$data_dir" \
+    BINLOG_SERVER_META_DSN="$meta_dsn" \
+      "$ROOT_DIR/scripts/e2e/run-server.sh" >"$log_file" 2>&1 &
+    CLUSTER_CP_PID=$!
+  fi
+  local i
+  for i in $(seq 1 60); do
+    if curl -fsS "http://127.0.0.1:${port}/healthz" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 0.5
+  done
+  cat "$log_file" >&2 || true
+  fail "cluster control-plane (${storage}) on :${port} not ready"
+}
+
+stop_cluster_cp() {
+  if [[ -n "$CLUSTER_CP_PID" ]]; then
+    kill "$CLUSTER_CP_PID" >/dev/null 2>&1 || true
+    wait "$CLUSTER_CP_PID" >/dev/null 2>&1 || true
+    CLUSTER_CP_PID=""
+  fi
+}
+
+echo "[coverage] cluster shared-storage coverage and restore-plan"
+CLUSTER_SHARED_DIR="${E2E_DATA_DIR:-$(dirname "$(dirname "${PATHS[0]}")")}"
+start_cluster_cp 18082 shared "$CLUSTER_SHARED_DIR" "$WORKDIR/cluster-shared.log"
+SHARED_API="http://127.0.0.1:18082"
+shared_cov="$(curl -fsS -G "$SHARED_API/api/tasks/$task_id/coverage" --data-urlencode "at=${POINT_AT[2]}")"
+[[ "$(jq -r '.covered' <<<"$shared_cov")" == "true" ]] || fail "cluster shared time coverage failed: $shared_cov"
+shared_gtid="$(curl -fsS -G "$SHARED_API/api/tasks/$task_id/coverage" --data-urlencode "gtid=${INSIDE_G[0]}")"
+[[ "$(jq -r '.covered' <<<"$shared_gtid")" == "true" ]] || fail "cluster shared gtid coverage failed: $shared_gtid"
+shared_src="$(curl -fsS -G "$SHARED_API/api/coverage" --data-urlencode "source=${E2E_SOURCE_HOST}:${E2E_MYSQL80_PORT}" --data-urlencode "at=${POINT_AT[2]}")"
+jq -e --arg id "$task_id" '.tasks[] | select(.task_id == $id and .coverage.covered == true)' <<<"$shared_src" >/dev/null \
+  || fail "cluster shared source coverage missing task $task_id: $shared_src"
+shared_plan="$(curl -fsS -X POST "$SHARED_API/api/tasks/$task_id/restore-plan" -H 'Content-Type: application/json' -d '{"latest":true}')"
+[[ "$(jq -r '.coverage.covered' <<<"$shared_plan")" == "true" ]] || fail "cluster shared latest restore-plan failed: $shared_plan"
+[[ "$(jq -r '.prechecks[] | select(.id=="window") | .result' <<<"$shared_plan")" == "green" ]] || fail "cluster shared window precheck not green: $shared_plan"
+stop_cluster_cp
+
+echo "[coverage] cluster per_node control-plane truthful local-only gap"
+mkdir -p "$WORKDIR/cp-per-node"
+start_cluster_cp 18083 per_node "$WORKDIR/cp-per-node" "$WORKDIR/cluster-per-node.log"
+PER_NODE_API="http://127.0.0.1:18083"
+pn_code="$(curl -sS -o "$WORKDIR/pn-cov.json" -w '%{http_code}' -G "$PER_NODE_API/api/tasks/$task_id/coverage" --data-urlencode "at=${POINT_AT[2]}")"
+[[ "$pn_code" == "200" ]] || fail "cluster per_node coverage expected HTTP 200, got $pn_code: $(cat "$WORKDIR/pn-cov.json")"
+[[ "$(jq -r '.covered' "$WORKDIR/pn-cov.json")" == "false" ]] || fail "cluster per_node without local files/S3 must not fabricate coverage: $(cat "$WORKDIR/pn-cov.json")"
+[[ "$(jq -r '.reason' "$WORKDIR/pn-cov.json")" != "empty chain" ]] || fail "cluster per_node must not report empty chain: $(cat "$WORKDIR/pn-cov.json")"
+[[ "$(jq '.window.breaks | length' "$WORKDIR/pn-cov.json")" -ge 5 ]] || fail "cluster per_node expected explicit breaks: $(cat "$WORKDIR/pn-cov.json")"
+pn_plan_code="$(curl -sS -o "$WORKDIR/pn-plan.json" -w '%{http_code}' -X POST "$PER_NODE_API/api/tasks/$task_id/restore-plan" -H 'Content-Type: application/json' -d '{"latest":true}')"
+[[ "$pn_plan_code" == "200" ]] || fail "cluster per_node restore-plan expected HTTP 200, got $pn_plan_code: $(cat "$WORKDIR/pn-plan.json")"
+[[ "$(jq -r '.prechecks[] | select(.id=="window") | .result' "$WORKDIR/pn-plan.json")" == "red" ]] || fail "cluster per_node restore-plan window precheck should be red: $(cat "$WORKDIR/pn-plan.json")"
+stop_cluster_cp
 
 echo "[coverage] passed task=$task_id"

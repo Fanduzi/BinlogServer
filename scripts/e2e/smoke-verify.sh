@@ -92,3 +92,17 @@ grep -q -- '--- PASS: TestVerifyAgainstMinIO' "/tmp/binlog-e2e-verify-${RUN_TAG}
   echo "[verify] TestVerifyAgainstMinIO did not pass" >&2
   exit 1
 }
+
+VERIFY_MINIO_ENDPOINT="127.0.0.1:${MINIO_PORT}" \
+  VERIFY_MINIO_ACCESS_KEY="$MINIO_USER" \
+  VERIFY_MINIO_SECRET_KEY="$MINIO_PASS" \
+  VERIFY_MINIO_BUCKET="$MINIO_BUCKET" \
+  go test -count=1 -v -run '^TestClusterStoppedTaskVerifyAgainstMinIO$' ./internal/tasks/ | tee "/tmp/binlog-e2e-verify-cluster-${RUN_TAG}.out"
+if grep -q -- '--- SKIP' "/tmp/binlog-e2e-verify-cluster-${RUN_TAG}.out"; then
+  echo "[verify] TestClusterStoppedTaskVerifyAgainstMinIO was skipped" >&2
+  exit 1
+fi
+grep -q -- '--- PASS: TestClusterStoppedTaskVerifyAgainstMinIO' "/tmp/binlog-e2e-verify-cluster-${RUN_TAG}.out" || {
+  echo "[verify] TestClusterStoppedTaskVerifyAgainstMinIO did not pass" >&2
+  exit 1
+}
