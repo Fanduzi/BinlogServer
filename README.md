@@ -312,7 +312,7 @@ BinlogServer is structured as a modular control plane with clear separation betw
 | `internal/ui` | Embedded UI asset serving | [internal/ui/README.md](internal/ui/README.md) |
 | `internal/upload` | S3-compatible upload, checksum, and retention object delete | [internal/upload/README.md](internal/upload/README.md) |
 | `scripts` | Local build helpers, release asset packaging, and E2E entrypoints | [scripts/README.md](scripts/README.md) |
-| `frontend` | Frontend source and build pipeline for the embedded UI | [frontend/README.md](frontend/README.md) |
+| `console` | Frontend source and build pipeline for the embedded UI | [console/README.md](console/README.md) |
 
 ---
 
@@ -332,7 +332,7 @@ BinlogServer is structured as a modular control plane with clear separation betw
 
 ## Source Build &amp; Verification
 
-Building from source requires Go `1.26.10+`. Docker is required only for automated E2E tests.
+Building from source requires Go `1.26.12+`. Docker is required only for automated E2E tests.
 
 ```bash
 # Compile local binaries

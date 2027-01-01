@@ -1,3 +1,5 @@
+> **历史归档快照（Pre-GA `v0.1.0-beta.0`）：** 本文档保留为 GA 之前的 `v0.1.0-beta.0`（M2）发布验收记录，不再反映当前 GA 状态。当前生产就绪验收清单与发布历史请参见 [`docs/production-readiness.md`](../production-readiness.md) 与 [`CHANGELOG.md`](../../CHANGELOG.md)。
+
 # Beta 发布验收清单（Task #25）
 
 > 版本目标：`v0.1.0-beta.0` → 当前进度按 M2 DoD 逐项核查。
