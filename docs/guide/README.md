@@ -20,6 +20,7 @@ docs/guide/
 ├── admin/                       # 运维指南
 │   ├── deployment.md            # 部署指南
 │   ├── configuration.md         # 配置参数详解（含 CURL 示例）
+│   ├── compatibility-and-cloud-rds.md # 兼容性矩阵与云 RDS 实战指南（AWS/阿里云/腾讯云）
 │   ├── troubleshooting.md       # 故障排查
 │   ├── upgrade.md               # 升级指南（English，逐版本说明）
 │   ├── upgrade.zh-CN.md         # 升级指南（中文）
@@ -36,24 +37,30 @@ docs/guide/
 │
 └── reference/                   # 参考
     ├── api.md                   # API 参考
+    ├── benchmarks.md            # 性能基准与规模测试报告（H1 24h 浸泡 / smoke-scale）
     ├── data-model.md            # 数据模型
     └── glossary.md              # 术语表
 ```
 
 ## 相关入口（guide 目录外）
 
-- `docs/swagger-api-guide.md`：Swagger UI 使用与调试说明
-- `docs/develop/TODO.md`：开发 TODO 与里程碑（工程计划）
+- [`docs/production-readiness.md`](../production-readiness.md)：生产级验收清单（35 项 CI/E2E 门禁状态）
+- [`docs/security.md`](../security.md)：鉴权、配置加密（`config encrypt`）与 standalone 任务密钥
+- [`deploy/docker/README.md`](../../deploy/docker/README.md)：Docker Compose 单节点 / 高可用集群 / 一键本地沙盒演示
+- [`deploy/helm/binlog-server/README.md`](../../deploy/helm/binlog-server/README.md)：Kubernetes 官方 Helm Chart
+- [`deploy/grafana/README.md`](../../deploy/grafana/README.md)：官方代码校验 Grafana Dashboard
+- [`docs/swagger-api-guide.md`](../swagger-api-guide.md)：Swagger UI 使用与调试说明
+- [`docs/develop/TODO.md`](../develop/TODO.md)：开发 TODO 与里程碑（工程计划）
 
 ## 学习路径
 
 ### 运维人员路径
 
 ```
-concepts/01 → admin/deployment → admin/configuration → admin/observability → admin/troubleshooting
+concepts/01 → admin/compatibility-and-cloud-rds → admin/deployment → admin/configuration → admin/observability → admin/troubleshooting
 ```
 
-1. **确定定位与边界：** 理解系统要解决什么问题（`concepts/01`），明确它与常规 CDC 的本质区别。
+1. **确定定位与兼容性：** 理解系统要解决什么问题（[`concepts/01`](concepts/01-what-problem-we-solve.md)），查阅 [`admin/compatibility-and-cloud-rds`](admin/compatibility-and-cloud-rds.md) 核对 MySQL/MariaDB/云 RDS 最小权限、TLS 与参数，并参考 [`reference/benchmarks`](reference/benchmarks.md) 了解吞吐与容量特征。
 2. **选择拓扑并部署：** 深入阅读 `admin/deployment`，根据规模在 Standalone、Control Plane + Worker、All-in-one 中选定部署拓扑并执行安全基线配置。源库不可用、只剩本地分段时，用同一篇的「源库不可用时，用本地分段回放」按文件顺序一次回放，并加 `set -o pipefail` 和 `--verify-binlog-checksum`。MySQL 源用 MySQL 自带的 `mysqlbinlog`，MariaDB 源用 `mariadb-binlog --skip-gtid-strict-mode`。回放后核对行数或 GTID。`mysqlbinlog --version` 印着 MariaDB 时不要拿它回放 MySQL：管道在 `check_constraint_checks` 处失败，返回 1193，一条数据都不进，文件没有坏。
 3. **核对生产参数：** 查阅 `admin/configuration` 确认 `api.auth`、`--encryption-key`、`storage.retention_days`（以及可选的 `local_retention_days` / `bucket_retention_days`）与 S3 解耦上传配置。
 4. **配置监控告警：** 接入 `admin/observability` 暴露的 Prometheus 指标与 `/healthz` 探针。

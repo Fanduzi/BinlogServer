@@ -26,76 +26,117 @@
 [![中文](https://img.shields.io/badge/docs-中文-inactive.svg)](README_ZH.md)
 [![Changelog](https://img.shields.io/badge/docs-Changelog-informational.svg)](CHANGELOG.md)
 [![Security](https://img.shields.io/badge/docs-Security-critical.svg)](SECURITY.md)
+
+[3-Minute Quick Start](#3-minute-quick-start) · [Benchmarks](docs/guide/reference/benchmarks.md) · [Compatibility & Cloud RDS](docs/guide/admin/compatibility-and-cloud-rds.md) · [Helm Chart](deploy/helm/binlog-server/README.md) · [Grafana Dashboard](deploy/grafana/README.md) · [Documentation Index](docs/guide/README.md)
+
 </div>
 
-BinlogServer is a centralized MySQL binlog backup control plane engineered for database reliability teams. It pulls binlog streams from MySQL/MariaDB instances into durable local files, commits checkpoint offsets only after disk `fsync`, coordinates multi-node worker failover via distributed leases, and provides decoupled S3-compatible archiving with an embedded web console and REST API.
-
-If you are evaluating BinlogServer, start with the **Architectural Guarantees** and **Topologies** below. If you are deploying immediately, jump directly to **Quick Start**.
+**BinlogServer** is a centralized MySQL & MariaDB binlog continuous backup and point-in-time recovery (PITR) control plane built for database reliability teams. It streams binary logs into durable local segments (`fsync`/`fdatasync` before checkpoint), coordinates multi-node HA failover via distributed leases, archives asynchronously to S3-compatible storage, verifies chain integrity continuously, and ships an embedded Web Console, REST/Swagger API, Kubernetes Helm chart, and Prometheus/Grafana observability out of the box.
 
 ---
 
-## What Problem Does It Solve?
+## Why BinlogServer?
 
-In most production environments, MySQL binlog backup still relies on brittle `mysqlbinlog` shell scripts wrapped in cron jobs, custom daemon loops with untracked checkpoint drift, and synchronous scripts that halt replication whenever cloud storage hiccups.
+Most production MySQL binlog backups still rely on fragile `mysqlbinlog --raw` cron wrappers, untracked checkpoint drift, and synchronous upload scripts that halt replication whenever object storage hiccups—leaving silent recovery gaps discovered only during an incident.
 
-BinlogServer replaces shell history with an authoritative, observable control plane:
-- **Zero phantom progress:** Checkpoints advance strictly after local disk `fsync`.
-- **Decoupled archiving:** Remote S3/MinIO upload network hiccups or outages never stall the local replication capture loop.
-- **Automated cluster failover:** Multi-worker lease ownership backed by metadata MySQL guarantees exactly one active dumper per task, with automatic timeout takeover upon worker crash.
-- **Operational visibility:** Embedded Web Console, interactive Swagger API, and Prometheus `/metrics` evaluate replication lag directly against `SHOW MASTER STATUS` / `SHOW BINARY LOG STATUS` (MySQL 8.4+) / `SHOW BINLOG STATUS` (MariaDB).
+BinlogServer replaces ad-hoc scripts with an observable, verifiable backup control plane:
+- **Zero phantom progress:** Checkpoints and semi-sync ACKs advance strictly after durable disk flush (`fdatasync(2)` on Linux, `fsync` elsewhere).
+- **Decoupled S3 archiving:** S3/MinIO rate limits or outages never stall local replication capture; expired unuploaded segments are never purged locally when a metadata catalog is active.
+- **Zero-silent-failure assurance:** Seven continuous backup-chain invariants (`I1–I7`), persistent findings, periodic local+object SHA-256 verification (including `STOPPED` tasks in cluster mode), and optional automated restore drills turn silent corruption into immediate alerts.
+- **One-step PITR & operator clarity:** Embedded Web Console (with Restore-Plan Wizard, `GTID_HOLE` alert waive/un-waive, and `source.tls` configuration), Swagger API, Prometheus `/metrics`, and Grafana dashboard.
 
 ### Live Console Preview
 
 ![Console overview](docs/images/console-dashboard.png)
-*Console Dashboard: Real-time replication lag, worker assignment, and task state classification.*
+*Console Dashboard: Real-time replication lag, worker lease ownership, health badges, and task state classification.*
 
 ![Task detail](docs/images/task-detail.png)
-*Task Inspection: Precise GTID / file-pos coordinates, local segment rotation, and one-click manual upload retry.*
+*Task Detail: GTID / file-pos coordinates, source-switchover chain, recovery window, restore-plan wizard, and upload retry.*
 
 ![Swagger API](docs/images/swagger.png)
-*Swagger Explorer: Full OpenAPI specification for CMDB automation and programmatic orchestration.*
+*Swagger Explorer: Complete OpenAPI specification for CMDB automation and programmatic orchestration.*
 
 ---
 
-## Architectural Guarantees (DBA First)
+## Key Capabilities & Guarantees
 
-| Guarantee | Engineering Implementation | Why DBAs Trust It |
-|---|---|---|
-| **Durable Checkpoints** | Checkpoint offset persists only after local `fsync` completes on the sealed binlog segment. | No optimistic in-memory progress. On process restart or crash recovery, replication resumes cleanly from the exact durable byte. |
-| **Decoupled S3 Archiving** | Upload to S3/MinIO operates asynchronously. Upload failures trigger backoff and can be retried via API or Console drawer. | Object storage rate limits or network partitions never stall binlog capture from primary databases. |
-| **Cluster HA &amp; Lease Ownership** | Distributed leases backed by metadata MySQL enforce mutually exclusive task ownership per worker. | Eliminates split-brain dumper conflicts on the same source. When a worker fails heartbeat renewal, healthy workers claim and resume the task. |
-| **Strict Fail-Closed Security** | Non-loopback binds mandate auth. In `PRODUCTION=true`, startup is refused without a 32-byte AES key (`--encryption-key`) and protected credentials. | Protects replication credentials with AES-256-GCM (`enc:aes256:`) in metadata; prevents accidental public exposure of unauthenticated control planes. |
-| **True Master Lag Tracking** | Lag is evaluated against source binlog coordinates (`SHOW MASTER STATUS`, or `SHOW BINARY LOG STATUS` on MySQL 8.4+), not arbitrary sleep timers. | Accurate lag alerting during quiet nighttime periods; no misleading zero-lag reports on stalled streams. |
-
----
-
-## Deployment Topologies
-
-Choose the topology matching your availability and infrastructure requirements:
-
-1. **Standalone Mode (Single Process):**
-   - *Without `meta_dsn`:* Tasks and checkpoints run in-memory; binlog files land under `{data_dir}/{task_id}/`. Ideal for quick local testing and evaluation.
-   - *With `meta_dsn`:* Task metadata, checkpoints, and file catalogs persist in MySQL. On process restart, active tasks resume automatically from their last checkpoint.
-2. **Control Plane + Worker Pool (Cluster HA - Recommended):**
-   - *Control Plane nodes (`cluster.role: control-plane`):* Serve the REST API, embedded Console UI, and manage task lifecycle states without dumping binlogs.
-   - *Worker nodes (`cluster.role: worker`):* Headless processes that register heartbeats, compete for task leases, and execute continuous binlog replication. Automatic failover upon node failure.
-3. **All-in-one Cluster Node (`cluster.role: all-in-one`):**
-   - Single process running both the API server and worker replication loop, backed by a shared metadata MySQL. Suitable for compact 2-node or 3-node HA clusters.
+| Pillar | Implemented Architecture | Why DBAs Trust It |
+| :--- | :--- | :--- |
+| **High-Throughput Durable Data Plane** | Direct `rawDumpSyncer` wire reader, Linux `fdatasync(2)` group commit (`4 MiB` / `5 ms`), batched semi-sync ACK waves, write-time `segmentStreamTap`, `O(1)` `.seal-gtids-v1` journal. | Sustains high TPS with flat memory/fd/goroutines while preserving `checkpoint <= fsync`. Verified in 24h fault-injected soak (**525+ TPS**, **51 faults**, **≤80s** max recovery lag, **100% GTID match**). See [Benchmarks](docs/guide/reference/benchmarks.md). |
+| **Cluster HA & Lease Ownership (ADR 0011)** | Distributed MySQL leases with data-plane epoch write fencing, `per_node` (no shared FS required) and `shared` storage topologies, bounded `META_LOCK_STALLED` detection, automatic VIP switchover & `A→B→A` failback. | Eliminates split-brain dumpers on the same source. Automatic takeover on worker crash or `SIGSTOP`; VIP failover continues seamlessly under GTID without mixing servers. |
+| **Cluster + Standalone PITR Coverage & Restore-Plan** | `/api/tasks/{id}/coverage`, cross-task `/api/coverage`, `/api/tasks/{id}/restore-plan` with prechecks, Console Restore-Plan Wizard, `stop_datetime` / `stop_gtid` / `start_gtid_set` replay & tar archive download. | Works in both standalone and cluster (`shared` + `per_node`, explicitly flagging any unuploaded local worker tail). No silent 200-file truncation. |
+| **Continuous Verification & Zero Silent Failures (ADR 0009)** | Always-on health evaluator, persistent `task_findings`, periodic local+object SHA-256 verifier (active + `STOPPED` cluster tasks), `GTID_HOLE` alert waive/un-waive, optional restore drills (`verify.drill_dsn`). | Missing local files, deleted/corrupted S3 objects, GTID holes, and stalled dumps immediately surface in Console Alerts, `/api/health` (`503`), Prometheus metrics, and webhooks. |
+| **End-to-End TLS & Fail-Closed Security (ADR 0012)** | `source.tls` (API + Console) and `meta.tls` (`disabled`/`preferred`/`required`/`verify-ca`/`verify-identity`), S3 HTTPS by default (`upload.use_ssl: true`, `upload.tls.ca_file`), AES-256-GCM encryption (`binlog-server config encrypt`), fail-closed non-loopback auth & `PRODUCTION=true` enforcement. | Least-privilege source grants (`REPLICATION SLAVE, REPLICATION CLIENT` only—no `SUPER` or `SELECT`). Protects credentials at rest (`enc:aes256:`) and in transit across self-hosted and Cloud RDS sources. |
+| **Cloud-Native Packaging & Observability** | Multi-arch Docker image & Compose stacks (single-node, HA cluster, 1-command sandbox), official Kubernetes Helm Chart (`deploy/helm/binlog-server/`), code-verified Grafana Dashboard, `promtool`-tested Prometheus alert rules, OTel tracing, and webhook notifications. | Fast evaluation in 3 minutes; production-ready K8s `StatefulSet`/`Deployment`, `ServiceMonitor`, `PrometheusRule`, and Grafana panels out of the box. |
 
 ---
 
-## Quick Start (Release Operators)
+## How BinlogServer Compares
 
-Deploy official precompiled binaries without needing Go installed.
+Factual comparison grounded strictly in implemented BinlogServer capabilities vs typical DIY `mysqlbinlog --raw` + cron/script pipelines:
 
-### Prerequisites
+| Capability | BinlogServer | `mysqlbinlog --raw` + Cron / Custom Scripts |
+| :--- | :--- | :--- |
+| **Durable checkpointing** | Persists checkpoints strictly after `fdatasync(2)`/`fsync`; automatic crash & open-tail reconciliation. | File-based or ad-hoc tracking; risk of partial tails or skipped positions after crash. |
+| **Cluster HA & split-brain fence** | MySQL lease ownership + epoch write fence (`per_node` or `shared` storage); automatic takeover. | Single-host daemon or external pacemaker/cron scripts without data-plane fencing. |
+| **Object storage archiving** | Asynchronous S3/MinIO multipart upload, native SHA-256 check, auto retry, split local/bucket retention. | Custom sync scripts; S3 errors often stall capture or silently drop failed uploads. |
+| **VIP failover & `A→B→A` failback** | Automatic GTID-verified continuation with `{server_uuid}` / `{server_uuid}~{n}` stint naming; fails closed if inconsistent. | Manual restart; high risk of filename collisions (`mysql-bin.000001`) overwriting old primary files. |
+| **Continuous integrity verification** | 7 chain invariants, periodic local+S3 SHA-256 verifier (including `STOPPED` tasks), persistent findings, optional restore drills. | Manual spot checks; corrupt or missing archived files often go unnoticed until restore. |
+| **Point-in-time recovery (PITR)** | `/coverage`, `/restore-plan` with prechecks, Console Wizard, `stop_gtid` / `start_gtid_set`, tar bundle download. | Manual file inspection and hand-assembled `mysqlbinlog` commands under incident pressure. |
+| **Security & Cloud RDS readiness** | Fail-closed auth, AES-256-GCM encrypted secrets, `source.tls` (`verify-ca`/`verify-identity`), least-privilege grants. | Often relies on plaintext `.my.cnf` files and ad-hoc TLS flags per host. |
 
-- A release archive for your OS/architecture from [GitHub Releases](https://github.com/Fanduzi/BinlogServer/releases).
-- A reachable MySQL or MariaDB source with `log_bin=ON`, `binlog_format=ROW`, and a replication account (`GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.*`). Supported sources are MySQL 5.7, 8.0, and 8.4 LTS, and MariaDB 10.3+ (11.4 is restored in CI). MariaDB must send `"flavor":"mariadb"`. The `mysql` flavor reads `@@server_uuid`, which MariaDB does not have.
+---
 
-> ⚠️ **Metadata Isolation Rule:** When `meta_dsn` is configured, its MySQL instance must be dedicated and NEVER added to the backup task set. The server strictly rejects identical TCP `host:port` targets and loopback aliases (`localhost`, `127/8`, `::1`).
+## 3-Minute Quick Start
 
-### 1. Download, verify, and unpack v1.0.1
+Pick the fastest path for your environment. All paths support MySQL 5.7 / 8.0 / 8.4 LTS, Percona Server 5.7 / 8.0, MariaDB 10.3+ (11.4 restored in CI; requires `"flavor":"mariadb"`), and managed Cloud RDS (see [Compatibility & Cloud RDS Guide](docs/guide/admin/compatibility-and-cloud-rds.md)).
+
+### Option A: One-Command Local Sandbox (Zero Prerequisites)
+
+Try BinlogServer immediately with a bundled GTID MySQL 8.4 source, dedicated metadata MySQL, MinIO, Prometheus (with alert rules), and pre-provisioned Grafana dashboard—no `.env` or external database required:
+
+```bash
+docker compose -f deploy/docker/docker-compose.demo.yml up -d
+```
+
+- **Web Console:** `http://127.0.0.1:8080/ui/` (Bearer token: `demo-binlog-server-token`)
+- **Grafana Dashboard:** `http://127.0.0.1:3000/` (anonymous Viewer enabled; admin `admin`/`admin`)
+- **MinIO Console:** `http://127.0.0.1:9001/` (`minioadmin`/`minioadmin`)
+- Full walkthrough & teardown commands: [`deploy/docker/README.md`](deploy/docker/README.md).
+
+### Option B: Docker Compose (Single-Node or HA Cluster)
+
+Run BinlogServer with an isolated `meta-mysql` container and automatic `./migrate up`:
+
+```bash
+cp .env.example .env   # set strong passwords, 32-byte encryption key, and bearer token
+docker compose up -d
+```
+
+For a multi-node HA cluster (`control-plane` + 2 workers + `meta-mysql`):
+
+```bash
+docker compose --env-file .env -f deploy/docker/docker-compose.cluster.yml up -d
+```
+
+See [`deploy/docker/README.md`](deploy/docker/README.md) for GHCR image details, host MySQL connectivity (`host.docker.internal`), and S3 setup.
+
+### Option C: Kubernetes Helm Chart
+
+Deploy hardened non-root workloads in `standalone` or `cluster` HA mode (`per_node` or `shared` PVC) with pre-upgrade migration hooks, `ServiceMonitor`, and `PrometheusRule`:
+
+```bash
+helm upgrade --install binlog-server ./deploy/helm/binlog-server \
+  --namespace binlog-server --create-namespace \
+  --set mode=cluster \
+  --set secrets.existingSecret=binlog-server-secrets
+```
+
+Full secret creation, values reference, and monitoring setup: [`deploy/helm/binlog-server/README.md`](deploy/helm/binlog-server/README.md).
+
+### Option D: Download, verify, and unpack v1.0.1
+
+Deploy official static binaries (`CGO_ENABLED=0`) without needing Go or Docker:
 
 ```bash
 VER=1.0.1
@@ -110,33 +151,13 @@ tar -xzf "binlog-server_${VER}_${OS}_${ARCH}.tar.gz"
 cd "binlog-server_${VER}_${OS}_${ARCH}"
 ```
 
-Verify archive integrity against the `checksums.txt` attached to the `v1.0.1` GitHub Release.
+Verify archive integrity against the `checksums.txt` attached to the `v1.0.1` GitHub Release. Each tarball bundles `binlog-server`, `migrate`, `migrations/`, `config.example.yaml`, `config.production.example.yaml`, `docs/guide/`, `docs/security.md`, `docs/releases/`, and `scripts/adopt-leftovers.sh`.
 
-The release tarball contains everything required for operation:
+### Local Loopback Verification & First Task (Binary)
 
-```text
-binlog-server_1.0.1_linux_amd64/
-  binlog-server                  # Main application executable
-  migrate                        # Schema migration utility
-  migrations/                    # SQL migrations
-  README.md                      # English documentation
-  README_ZH.md                   # Chinese documentation
-  CHANGELOG.md                   # Release history
-  LICENSE                        # Apache 2.0 license
-  config.example.yaml            # Annotated configuration reference
-  config.production.example.yaml # Hardened production baseline
-  docs/guide/                    # Operator guide, including on-disk replay
-  docs/security.md               # Auth, encryption, and the standalone task key
-  docs/releases/                 # Upgrade notes for offline operators
-  scripts/adopt-leftovers.sh     # Bulk adopt for leftover task directories
-```
-
-### 2. Start local evaluation (Loopback)
-
-A standalone process with no `meta_dsn` stores tasks in `{data_dir}/.tasks.enc`. Generate a task key first. The command writes a mode `0600` file and prints the path and key id. It does not print the key. Keep that file outside `data_dir`. See [docs/security.md](docs/security.md).
+A standalone process without `meta_dsn` persists encrypted tasks in `{data_dir}/.tasks.enc`. Generate a task key first (keep it outside `data_dir`; see [docs/security.md](docs/security.md)):
 
 ```bash
-# Loopback bind (127.0.0.1) allows unauthenticated local evaluation
 ./binlog-server task-key generate --out ./task.key
 export BINLOG_SERVER_STANDALONE_TASK_KEY_FILE="$PWD/task.key"
 export BINLOG_SERVER_LISTEN_ADDR=127.0.0.1:8080
@@ -144,25 +165,13 @@ export BINLOG_SERVER_DATA_DIR=./data
 ./binlog-server
 ```
 
-*Note:* Default listen address is `:8080`. Any non-loopback bind (`0.0.0.0:8080` or `:8080`) strictly fail-closes at startup unless `api.auth.enabled: true` is configured.
-
-### 3. Verify health endpoint
+Verify health, create a task, and start replication:
 
 ```bash
-curl -fsS http://127.0.0.1:8080/healthz
-# Expected output: ok
-curl -fsS http://127.0.0.1:8080/api/health
-# Expected output includes "status":"ok" after the task key is set.
-# Without the key this is degraded:
-# {"status":"degraded","reasons":["TASK_RECORDS_FAILED/key_missing (task _cluster)"]}
-```
+curl -fsS http://127.0.0.1:8080/healthz      # ok
+curl -fsS http://127.0.0.1:8080/api/health   # {"status":"ok",...}
 
-### 4. Create your first replication task
-
-Submit task parameters via `POST /api/tasks`:
-
-```bash
-curl -fsS -X POST http://127.0.0.1:8080/api/tasks \
+TASK_ID=$(curl -fsS -X POST http://127.0.0.1:8080/api/tasks \
   -H 'Content-Type: application/json' \
   -d '{
     "name": "prod-mysql-01",
@@ -174,106 +183,34 @@ curl -fsS -X POST http://127.0.0.1:8080/api/tasks \
       "password": "your_repl_password",
       "flavor": "mysql"
     },
-    "start": {
-      "mode": "LATEST"
-    },
-    "storage": {
-      "retention_days": 7
-    }
-  }'
+    "start": { "mode": "LATEST" },
+    "storage": { "retention_days": 7 }
+  }' | jq -r '.id')
+
+curl -i -X POST "http://127.0.0.1:8080/api/tasks/${TASK_ID}/start"
 ```
 
-*Parameters:*
-- `cluster_key`: Identifier used for partitioning and object storage path routing (`[A-Za-z0-9._-]`).
-- `source.flavor`: `mysql` or `mariadb`. A MariaDB source must use `"flavor":"mariadb"`. Leaving `mysql` fails at start with `SOURCE_IDENTITY_UNAVAILABLE` because MariaDB has no `@@server_uuid`.
-- `start.mode`: `LATEST` (replicate from source tip), `FILE_POS` (requires `file` and `pos`), or `GTID` (requires `gtid_set`).
-- A task pointed at a VIP, DNS name, or proxy keeps backing up when that address moves to a new MySQL primary, but only when GTID is on and the new primary still has every transaction this task already stored. The open segment from the old server is sealed. Later files are named `{server_uuid}.{binlog file}`, and a failback to a server seen before (A→B→A) names that server's n-th stint `{server_uuid}~{n}.{binlog file}` (`A~2.` for the third stint), so no two stints share a file. `GET /api/tasks/<task-id>/events` records `SOURCE_SWITCHOVER` with both identities and the GTID set at the switch. `GET /api/tasks/<task-id>/window` stays continuous when the GTID chain has no hole; transactions in a GTID task's start set (a mysqldump seed) count as stored. A task directory an earlier build wrote across a failback is renamed to its stints on the first Start when the switch GTID sets prove the order (a first-stint file kept only in object storage is fetched back and checked first), and refused with `STORAGE_INCONSISTENT` when they do not. `/window` is never continuous when the stored GTIDs have a gap inside them, and `/replay` stops before transactions a switch recorded as stored that no segment holds. `LATEST`, `FILE_POS`, a new primary that is missing transactions this backup already has, a new primary that has purged the transactions still needed, and MariaDB stop the task. `last_error` starts with `SOURCE_SWITCHOVER` and tells you to start a new task against the new primary and keep this backup. Starting the same task again does not mix the two servers. The Console task view lists each source server, which one is current, and where the switch happened. A continued switch stays `RUNNING` and is marked as still copying. A stopped switch states the reason and the next step in the task view. `GET /metrics` exposes `binlog_server_source_switchovers{task_id,outcome}` with `outcome` `continued` or `stopped`. No new migration. The first start after upgrade records the server reached at that address as the owner of files already on disk, so confirm the address still reaches that server before you upgrade.
-- `storage.retention_days`: Retention boundary (1..3650 days). When `local_retention_days` and `bucket_retention_days` are omitted, this one number is both the local-disk retention and the bucket retention.
-- `storage.local_retention_days`: Optional. Days a sealed file stays on local disk. `0` or omitted uses `retention_days`.
-- `storage.bucket_retention_days`: Optional. Days an uploaded object and its catalog row stay. `0` or omitted uses `retention_days`. Must be greater than or equal to the local retention. Applied only when upload and `meta_dsn` are both configured.
-
-### 5. Start the replication task
-
-Replace `<task-id>` with the ID returned by step 4:
-
-```bash
-curl -i -X POST http://127.0.0.1:8080/api/tasks/<task-id>/start
-```
-
-A task in `RUNNING`, `STARTING`, `LEASE_DEGRADED`, or `RETRY_BACKOFF` is already dumping with the source, start, storage, and `cluster_key` from when that session started. `PUT /api/tasks/<task-id>` that changes any of those returns HTTP 400 with the text `stop the task before changing source, start, storage, or cluster_key`. Stop the task, update, then start. The next start resumes from the checkpoint. A name-only change is accepted. Process settings such as the listen address are not part of this update.
-
-### 6. Inspect state &amp; open the Web Console
-
-- **Web Console:** Open `http://127.0.0.1:8080/ui/` in your browser.
-- **Interactive Swagger:** Open `http://127.0.0.1:8080/swagger/index.html`.
-- **API Task List:** `curl -fsS http://127.0.0.1:8080/api/tasks`
-
-### 7. Docker Compose (with bundled metadata MySQL)
-
-Prefer containers with an automatic metadata MySQL + `migrate up` setup?
-
-```bash
-cp .env.example .env   # set strong passwords, 32-byte encryption key, and bearer token
-docker compose up -d
-```
-
-For a multi-node HA cluster (`control-plane` + 2 workers + `meta-mysql`), run `docker compose --env-file .env -f deploy/docker/docker-compose.cluster.yml up -d`. Full instructions live in [`deploy/docker/README.md`](deploy/docker/README.md).
+Open the Web Console at `http://127.0.0.1:8080/ui/` or Swagger UI at `http://127.0.0.1:8080/swagger/index.html`. Stop a running task before changing `source`, `start`, `storage`, or `cluster_key` via `PUT /api/tasks/{id}`.
 
 ---
 
-## Production Deployment Checklist
+## Deployment Topologies & Production Baseline
 
-Do not use permissive development defaults in production. Follow these mandatory rules:
+| Topology | When to Choose | Storage & Metadata |
+| :--- | :--- | :--- |
+| **Standalone (no `meta_dsn`)** | Local evaluation or single-host backup with encrypted `.tasks.enc` | Local `data_dir` + `standalone.task_key_file` |
+| **Standalone + `meta_dsn`** | Single-host production with durable catalog & split retention | Local `data_dir` + dedicated metadata MySQL |
+| **Control Plane + Worker Pool (Recommended)** | Production multi-node HA across dozens/hundreds of sources | Stateless `control-plane` + `worker` pool (`cluster.storage: per_node` default or `shared`) + dedicated metadata MySQL |
+| **All-in-One Cluster (`cluster.role: all-in-one`)** | Compact 2–3 node HA clusters | Combined API + worker per node + dedicated metadata MySQL |
 
-### 1. Fail-Closed Security &amp; Encryption Key
-- **Non-loopback listen:** Any non-loopback bind requires `api.auth.enabled: true`, `protect_api: true`, and `protect_metrics: true`.
-- **`PRODUCTION=true` enforcement:** In production mode, BinlogServer refuses to start if `--encryption-key` is empty.
-- **AES-256 Key generation:** Supply a 32-byte key via the `--encryption-key` flag:
-  ```bash
-  export BINLOG_SERVER_ENCRYPTION_KEY="$(openssl rand -hex 16)" # 32 hex chars = 32 bytes
-  ./binlog-server --config config.production.example.yaml --encryption-key "$BINLOG_SERVER_ENCRYPTION_KEY"
-  ```
-- **Password encryption:** When `--encryption-key` is provided, source database passwords in `backup_tasks.source_json` are automatically encrypted at rest using AES-256-GCM (`enc:aes256:`).
-- **Console:** Open `/ui/` in a browser. The page and its assets load without an `Authorization` header. A 401 from `/api/*` opens Settings; paste the same bearer token configured in `api.auth.bearer_token`. Later Console calls send `Authorization: Bearer`. `/api/*`, `/metrics`, and `/swagger/*` still reject missing credentials. `/healthz` stays unauthenticated for load balancers. Swagger has no token field; use curl or a reverse proxy that injects the header. The Settings field is a bearer token. `api_key` mode is for clients that send the configured header.
+### Production Checklist
 
-### 2. Metadata Database Setup
-- Prepare an isolated MySQL database and execute schema migrations before starting the service:
-  ```bash
-  export META_DSN='binlog_meta:secure_pass@tcp(10.0.0.15:3306)/binlog_server_meta?parseTime=true'
-  ./migrate up --dsn "$META_DSN" --path ./migrations
-  export BINLOG_SERVER_META_DSN="$META_DSN"
-  ```
-
-### 3. Local Retention &amp; Object Storage Upload
-- Local binlogs are stored at `{data_dir}/{task_id}/`.
-- Expired sealed segments older than `storage.retention_days` are purged when the replication loop opens a file. The active `OPEN` segment is not deleted. Retention does not delete an open segment or its object. A sealed segment that was uploaded is deleted from the bucket in that same purge, and its catalog row is removed. A segment still inside retention stays in the bucket. With object storage and a catalog (`meta_dsn`), an expired sealed file in `UPLOAD_FAILED` or `LOCAL_ONLY` stays on disk with its catalog row. Replication keeps running, and one `RETENTION_SKIPPED_NOT_UPLOADED` event names the file and its `upload_state`. After that row is `UPLOADED` with checksum `match`, the next pass deletes the object, the catalog row, and the local file. Checksum `mismatch`, or a checksum that did not finish, is `UPLOAD_FAILED` and that local file stays. `binlog_server_retention_blocked_files{task_id}` counts the expired files that pass is still keeping, and drops when they are purged. Standalone without `meta_dsn` still deletes the local sealed file by age, including one that never reached the bucket. If the object delete fails, the local file stays, the task retries with `last_error` beginning `OBJECT_PURGE_FAILED`, and the next file open tries the delete again. When that delete succeeds, replication continues on the next binlog file. It does not stay in retry with `sealed file already exists` for the file just sealed. That failure does not change `checksum`: `match`, `mismatch`, and an empty checksum stay as they were. Empty is not `match` and not `mismatch`. A task that sets only `storage.retention_days` keeps that single cutoff. `storage.local_retention_days` and `storage.bucket_retention_days` are optional and default to `retention_days`. Create and update reject a bucket retention shorter than the local retention. With upload and a catalog, a sealed `UPLOADED` file whose checksum is `match`, older than the local retention and younger than the bucket retention, is removed from local disk only. The object and the catalog row stay. `GET /api/tasks/{id}/files` sets `location` to `bucket` (`local` or `both` when the file is still on disk). `file_path` stays the catalog path and is not on this process. `GET /api/tasks/{id}/files/{name}`, `GET /api/tasks/{id}/replay` (limit and `stop_datetime`), and `GET /api/tasks/{id}/replay/archive` still read the object. Replay `locations` is `bucket` for that path: do not pass it to `mysqlbinlog` until you download the file. While the file is on disk, both cutoffs use its modification time. After the local file is gone, bucket age is `sealed_at`, or `uploaded_at` when `sealed_at` is empty. A row with neither timestamp is kept. Once past the bucket retention, the object, the catalog row, and any remaining local file are purged together. `UPLOAD_FAILED` and `LOCAL_ONLY` are still never deleted locally. The same `RETENTION_SKIPPED_NOT_UPLOADED` event and `binlog_server_retention_blocked_files` gauge use the local retention as the age cutoff. Standalone without upload still deletes the local sealed file by that local age. With a catalog, that pass also deletes the `binlog_files` row for a sealed file in this task directory that has no remote copy once the local file is gone: a file that pass removed, or a row left by an earlier pass that is past the local retention by its own `sealed_at` (`created_at` when empty). One `RETENTION_REMOVED` event names the file. A row whose file is gone while it is still inside the local retention, or that has neither timestamp, is kept: retention did not remove that file, and the row is what `SEGMENT_MISSING` is judged from, so a Start, restart or takeover does not clear the finding. The files list, the Console file table, replay, and replay/archive no longer offer it. An `UPLOADED` row whose object is still inside bucket retention stays listed with `location` `bucket`, and download still reads the object. Without a catalog, a longer bucket retention is not applied: upload still deletes the object with the local file at the local retention. No schema migration.
-- S3 upload is configured via environment variables or YAML:
-  ```bash
-  export BINLOG_SERVER_UPLOAD_ENDPOINT="s3.us-east-1.amazonaws.com"
-  export BINLOG_SERVER_UPLOAD_BUCKET="my-mysql-binlogs"
-  export BINLOG_SERVER_UPLOAD_ACCESS_KEY="AKIA..."
-  export BINLOG_SERVER_UPLOAD_SECRET_KEY="..."
-  ```
-- If an upload fails, replication continues uninterrupted. The worker retries sealed `UPLOAD_FAILED` segments in the background; after the bucket is healthy again they become `UPLOADED` without calling the retry API. A crash during that upload, or just after the file is renamed, is recorded as `UPLOAD_FAILED` on the next start and follows the same retry. The upload right after seal uses `meta.timeout.upload_sec` (30 seconds by default); a timeout is `UPLOAD_FAILED` and replication continues. Open segments are not uploaded. A task with no object storage stays `LOCAL_ONLY`. Manual retry still works:
-  ```bash
-  curl -X POST http://localhost:8080/api/tasks/<task-id>/files/retry-upload?limit=100
-  ```
-- **RPO if the disk is lost ([#530](https://github.com/Fanduzi/BinlogServer/issues/530)):** a segment is sealed, and only then uploaded, when the source moves to its next binlog file (`FLUSH BINARY LOGS`, reaching `max_binlog_size`, and so on). The open `.open.e<epoch>` segment exists only in `data_dir`. If the disk holding `data_dir` is lost, object storage restores only up to the last rotation; every transaction since then is lost, even though it was `fsync`ed, and a quiet source may not rotate for hours. To bound the window, run `FLUSH BINARY LOGS` on the source on a schedule (for example every 5–15 minutes), or lower `max_binlog_size`.
-- Download one listed segment without SSH. `name` is the basename from `GET /api/tasks/<task-id>/files` (a sealed name or `mysql-bin.000004.open.e1`). The response is the raw bytes, named as that file. Replay on the backup host still uses `GET /api/tasks/<task-id>/replay`.
-  ```bash
-  curl -fL -OJ -H "Authorization: Bearer $TOKEN" \
-    "http://localhost:8080/api/tasks/<task-id>/files/mysql-bin.000004.open.e1"
-  ```
-- Download that replay selection as one tar. `GET /api/tasks/<task-id>/replay/archive` uses the same `limit` as `GET /api/tasks/<task-id>/replay`. The body is `application/x-tar`. Each member is the basename, not a host path. A local file still wins. A missing local sealed file is read from object storage only when that catalog row is still `UPLOADED` with a non-empty `object_key`. Retention removes that row and the object together, so a purged segment is not in the archive. An empty selection is an empty tar. If one selected segment cannot be opened, the response is an error and not a partial tar. Extract it and pass those basenames to `mysqlbinlog` or `mariadb-binlog`. The JSON replay command is unchanged.
-- Ask for a point-in-time window after you have restored your own full backup. `GET /api/tasks/<task-id>/replay?stop_datetime=2024-01-01%2001:30:00` returns every sealed segment and the highest open epoch of each source index whose event times cover that UTC instant, plus a `command` that starts with `set -o pipefail` and runs `TZ=UTC mysqlbinlog --verify-binlog-checksum` or `TZ=UTC mariadb-binlog --skip-gtid-strict-mode --verify-binlog-checksum` with `--stop-datetime`. Pipe that stdout to `mysql` or `mariadb` in the same shell, pass every file to one client, and check a row count or `@@gtid_executed` / `@@gtid_current_pos`. MariaDB 11.4 stops after the first file without `--skip-gtid-strict-mode`. MySQL's `mysqlbinlog` does not take that flag. Add `start_datetime` when the backup's consistent time should be the inclusive start. The same query on `/replay/archive` downloads those basenames. An empty window is HTTP 200 with `paths: []` and an empty `command`. An unparseable datetime is HTTP 400. To stop before one transaction, pass `stop_gtid=<server_uuid>:<n>` on the same route. The command lists every segment through the file that contains that MySQL GTID and sets `--stop-position` to the first byte of that event, so that transaction and everything after it stay out. `start_datetime` still applies with `stop_gtid`. Sending `stop_datetime` and `stop_gtid` together is HTTP 400 `stop_datetime and stop_gtid cannot both be set`. A flavor other than mysql is HTTP 400 `stop_gtid is not supported for this flavor`. When the restored backup already records an executed GTID set (`xtrabackup_binlog_info`, mysqldump `GTID_PURGED`, or `SELECT @@gtid_executed`), pass that set as `start_gtid_set` with either stop. Segments that contain only transactions already in the set are omitted. The command uses `mysqlbinlog --exclude-gtids` so only the missing transactions are applied, and the stop means the same thing. `start_gtid_set` and `start_datetime` together are HTTP 400 `start_gtid_set and start_datetime cannot both be set`. A set older than the retained binlogs, with a gap before the first segment that would be applied, is HTTP 400 `start_gtid_set has a gap before this task's backed-up range`. A set that already contains every transaction up to the stop is HTTP 200 with empty `paths`, an empty `command`, and `note` `every transaction up to the stop is already in start_gtid_set`.
-  ```bash
-  curl -fL -OJ -H "Authorization: Bearer $TOKEN" \
-    "http://localhost:8080/api/tasks/<task-id>/replay/archive?limit=200"
-  tar -xf "task-<task-id>-replay.tar"
-  ```
-- Read the restorable span before you pick a stop. `GET /api/tasks/<task-id>/window` is read-only. `earliest` and `latest` are UTC event times of the retained chain, or `null` when nothing restorable is stored. `continuous` is true when that chain has no break. Each item in `breaks` names the `files` involved and a plain English `reason`: a missing source file between two retained segments, checksum `mismatch`, a sealed segment that is not durable off-host when object storage is configured (`UPLOAD_FAILED` or `LOCAL_ONLY`), a segment that cannot be read, or a MySQL GTID hole between two segments. Joining a source file in the middle is not a hole: sequences before the first stored event stay out of the chain. `gtid_set`, when present, is the MySQL transactions stored in the chain. An instant inside a continuous window is a `stop_datetime` you can pass to `GET /api/tasks/<task-id>/replay` and get a command. A stop at or before `earliest` returns an empty command, because `--stop-datetime` does not include that instant. A break stays listed even when replay still returns the segments it can see. `binlog_server_recovery_breaks{task_id}` is how many breaks that chain has. `binlog_server_recovery_earliest_age_seconds{task_id}` is how old `earliest` is, in seconds. The Console task detail shows the same span, and a warning when the chain is broken.
-
-Start production instances from [`config.production.example.yaml`](config.production.example.yaml).
+1. **Fail-Closed Auth & Encryption:** Any non-loopback bind mandates `api.auth.enabled: true`, `protect_api: true`, and `protect_metrics: true`. Setting `PRODUCTION=true` refuses startup without a 32-byte `--encryption-key` (`openssl rand -hex 16`), which encrypts `backup_tasks.source_json` passwords with AES-256-GCM (`enc:aes256:`); encrypt YAML secrets via `binlog-server config encrypt`. Use `/healthz` (unauthenticated) for liveness/readiness probes—never `/api/health` (returns `503` on any open `CRITICAL` finding). See [docs/security.md](docs/security.md).
+2. **Metadata Isolation & Schema Floor:** Never point a backup task at the `meta_dsn` instance (strictly rejected). Run `./migrate up --dsn "$META_DSN" --path ./migrations` before startup (`minRequiredSchemaVersion = 11`; additive `000012_perf_indexes` recommended). `GRANT ALL ON binlog_server_meta.*` is sufficient for migrations, leases, and ADR 0011 session-timeout lock detection—no `SUPER` or `PROCESS` needed. See [Deployment Guide](docs/guide/admin/deployment.md) and [ADR 0011 PR-2](docs/releases/adr-0011-pr2.md).
+3. **Least-Privilege Source Grants & TLS:** Grant only `REPLICATION SLAVE, REPLICATION CLIENT ON *.*` on source instances; set `"flavor": "mariadb"` for MariaDB sources. Configure `source.tls` (`verify-ca` / `verify-identity`) and `meta.tls` per [Compatibility & Cloud RDS Guide](docs/guide/admin/compatibility-and-cloud-rds.md).
+4. **Decoupled S3 Archiving, Split Retention & RPO:** `upload.use_ssl` defaults to `true` (HTTPS; set `false` explicitly for plaintext HTTP MinIO/RGW). Configure independent `storage.local_retention_days` and `storage.bucket_retention_days` when using object storage + `meta_dsn`; expired unuploaded local segments are protected from purge (`RETENTION_SKIPPED_NOT_UPLOADED`). To bound RPO if a local `data_dir` disk is lost before segment rotation ([#530](https://github.com/Fanduzi/BinlogServer/issues/530)), schedule `FLUSH BINARY LOGS` (e.g., every 5–15 min) or tune `max_binlog_size`.
+5. **PITR Coverage, Restore-Plan & Replay:** Inspect `/window` and `/coverage`, build prechecked recovery bundles via `/restore-plan` or the Console Restore-Plan Wizard, and download segments/tarballs via `/replay` (`stop_datetime`, `stop_gtid`, `start_gtid_set`) and `/replay/archive`. See [API Reference](docs/guide/reference/api.md) and [Deployment Guide §8](docs/guide/admin/deployment.md#replay-local-segments-en).
+6. **Production Baseline & Observability:** Start from [`config.production.example.yaml`](config.production.example.yaml), deploy [`deploy/prometheus/binlog-server-alerts.yml`](deploy/prometheus/binlog-server-alerts.yml), and import [`deploy/grafana/binlog-server-dashboard.json`](deploy/grafana/README.md).
 
 ---
 
@@ -285,47 +222,74 @@ Before upgrading, read every note between your version and the latest release in
 
 ---
 
-## Cluster session timeouts (ADR 0011 PR-2)
-
-Cluster meta pools set `wait_timeout`, `net_read_timeout`, and `net_write_timeout` on every connection. MariaDB also sets `idle_transaction_timeout`. The bound is `min(5s, lease_ttl/2)`, at least 1s. `innodb_lock_wait_timeout` is that bound rounded down, at least 1s. Each lock statement then gets its own client deadline of that timeout plus 2s, so a row lock ends as server error 1205 even when earlier work in the transaction already used time. A statement deadline that fires after the lock timeout is the same stall and is recorded as classified by elapsed time. `ALL` on `binlog_server_meta` is enough for that detection. MySQL 8 with only `PROCESS` does not name the holder; `/api/health` reports `lock_detail=reduced` until a naming view answers, and stays 200 while no critical finding is open. Startup reads the armed session variables back on a fresh pool connection. `cluster.side_kill` defaults to `off`. `migrate up` through schema 11 needs only `ALL` on the meta schema, including while `log_bin` is on. `auto` reports `side_kill=unavailable` when `binlog_server_kill_trx` is not installed; a stale task write that misses the lease and `row_generation` predicate is a lost lease. A sleeping transaction that still holds `FOR UPDATE` is dropped by the idle timeouts. A health write counts as a lock stall on 1205, on a deadline that fired while that session was waiting on `task_leases` or `task_health`, or on a pool checkout that timed out behind a confirmed lock wait. A slow statement, and a slow pool with no lock evidence, do not. The formula and the grant are in [docs/releases/adr-0011-pr2.md](docs/releases/adr-0011-pr2.md).
 ## Architecture
 
-BinlogServer is structured as a modular control plane with clear separation between API ingestion, state scheduling, replication execution, metadata coordination, and UI delivery. In metadata mode, `backup_tasks.desired_run` and `spec_revision` are the operator intent, and the worker control loop opens or closes one dump until the row matches. `STOPPED` is written after the dump connection closes. The worker that holds the dump keeps renewing its lease until that `Close()` returns, and a process that did not hold the dump does not write `STOPPED` for it. If the holder's lease expires first, the connection id published while the dump was open is kept as `pending_dump_cleanup` and any worker retries `KILL` on every task state until the thread is confirmed gone. A new dump is not opened until that `KILL` is confirmed. If that close cannot KILL the old Binlog Dump because the source is unreachable, the task is still STOPPED once this process has finished `Close()`, and `pending_dump_cleanup` stays until a later KILL succeeds. Migration `000004` stores that marker so a restart and other processes can see it. A build of this tree requires schema 11 (`000011_cluster_ownership`). `minRequiredSchemaVersion` is 11. Startup on an older schema exits 1 before it listens; the message contains `schema version too old` and `./migrate up`. Moving an older schema up has mixed-version rules: read the matching note in the [upgrade guide](docs/guide/admin/upgrade.md) before you run `./migrate up`. No new config key. Catalog writes still identify a segment by `(task_id, source_file, epoch)` and keep `file_name` equal to that source basename. An error outside the retry allowlist fails a task that is still supposed to be running on the first occurrence. The same error during that Stop stays `STOPPED` and is not rewritten as `FAILED`.
+```text
+  MySQL / Percona / MariaDB / Cloud RDS (REPLICATION SLAVE, REPLICATION CLIENT + optional TLS)
+                                    │  COM_BINLOG_DUMP* (rawDumpSyncer + group commit fdatasync)
+                                    ▼
+  ┌─────────────────────────────────────────────────────────────────────┐
+  │  Worker Pool (cluster.role: worker / all-in-one)                    │
+  │  • Durable local segments (.open.eN -> sealed) + .seal-gtids-v1     │
+  │  • Lease-fenced ownership + periodic local/S3 SHA-256 verifier      │
+  └──────────┬───────────────────────────────────┬──────────────────────┘
+             │ Async S3 multipart + SHA-256      │ Leases, checkpoints, catalog, findings
+             ▼                                   ▼
+   S3 / MinIO Object Storage           Dedicated Metadata MySQL (schema 11+)
+                                                 ▲
+                                                 │ REST API, Console /ui/, Swagger, /coverage, /restore-plan
+  ┌──────────────────────────────────────────────┴──────────────────────┐
+  │  Control Plane (cluster.role: control-plane)                        │
+  │  • Task lifecycle (desired_run / spec_revision) + Health & Alerts   │
+  └──────────────────────────┬──────────────────────────────────────────┘
+                             ▼
+            Prometheus /metrics + Alert Rules + Grafana Dashboard + Webhook
+```
+
+In metadata mode, `backup_tasks.desired_run` and `spec_revision` express operator intent; workers reconcile dump sessions against exclusive leases, record `STOPPED` strictly after `Close()` returns, and track unconfirmed dump teardowns via `pending_dump_cleanup` until `KILL` succeeds. Binaries require **schema 11** (`000011_cluster_ownership`; optional additive `000012_perf_indexes` recommended).
 
 ### Modules
 
 | Module | Responsibility | Entry |
-| --- | --- | --- |
+| :--- | :--- | :--- |
 | `cmd` | Top-level service startup and migration commands | [cmd/README.md](cmd/README.md) |
 | `internal/api` | HTTP routes, request validation, Swagger, metrics, tracing hooks | [internal/api/README.md](internal/api/README.md) |
 | `internal/app` | Runtime assembly and role lifecycle orchestration | [internal/app/README.md](internal/app/README.md) |
-| `internal/binlog` | Local binlog file writing, the durable resume file:pos, the next file named by a sealed rotate, and checkpoint persistence helpers | [internal/binlog/README.md](internal/binlog/README.md) |
-| `internal/assurance` | Backup chain invariants, the phase 3 verifier's pure checks (local parse, object HEAD, sampled SHA-256), and the phase 4/5 point coverage decision (`Cover`); the in-process worker that runs them lives in `internal/tasks` | [internal/assurance/README.md](internal/assurance/README.md) |
-| `internal/config` | YAML and environment-based configuration loading | [internal/config/README.md](internal/config/README.md) |
-| `internal/mysqltls` | TLS modes for the source replication connection and the meta DSN (ADR 0012) | [internal/mysqltls/README.md](internal/mysqltls/README.md) |
-| `internal/logging` | Logger setup and log output rotation | [internal/logging/README.md](internal/logging/README.md) |
-| `internal/meta` | Metadata storage, schema checks, lease-backed coordination data | [internal/meta/README.md](internal/meta/README.md) |
-| `internal/notify` | One generic JSON webhook for health transitions and CRITICAL findings (ADR 0009 decision 1) | [internal/notify/README.md](internal/notify/README.md) |
-| `internal/ownership` | Task-ownership transition (ADR 0011). The scheduler, session timeouts, and META_LOCK_STALLED call `Step` | [internal/ownership/README.md](internal/ownership/README.md) |
-| `internal/replication` | MySQL replication pull loop and durable local write path | [internal/replication/README.md](internal/replication/README.md) |
-| `internal/tasks` | Task state machine, scheduling, and execution orchestration | [internal/tasks/README.md](internal/tasks/README.md) |
-| `internal/ui` | Embedded UI asset serving | [internal/ui/README.md](internal/ui/README.md) |
-| `internal/upload` | S3-compatible upload, checksum, and retention object delete | [internal/upload/README.md](internal/upload/README.md) |
-| `scripts` | Local build helpers, release asset packaging, and E2E entrypoints | [scripts/README.md](scripts/README.md) |
-| `console` | Frontend source and build pipeline for the embedded UI | [console/README.md](console/README.md) |
+| `internal/assurance` | Backup chain invariants (`I1–I7`), verifier pure checks, coverage & restore-plan engine | [internal/assurance/README.md](internal/assurance/README.md) |
+| `internal/binlog` | Durable local segment writing (`fdatasync`), `.seal-gtids-v1` index, checkpoint helpers | [internal/binlog/README.md](internal/binlog/README.md) |
+| `internal/config` | YAML and environment-based configuration loading & validation | [internal/config/README.md](internal/config/README.md) |
+| `internal/logging` | Zap + lumberjack structured logging and rotation | [internal/logging/README.md](internal/logging/README.md) |
+| `internal/meta` | Metadata MySQL storage, schema checks, ADR 0011 session timeouts & leases | [internal/meta/README.md](internal/meta/README.md) |
+| `internal/mysqltls` | TLS modes for source replication and metadata connections (ADR 0012) | [internal/mysqltls/README.md](internal/mysqltls/README.md) |
+| `internal/notify` | Generic JSON webhook delivery for health transitions and CRITICAL findings | [internal/notify/README.md](internal/notify/README.md) |
+| `internal/ownership` | Task-ownership state transition model & safety invariants (ADR 0011) | [internal/ownership/README.md](internal/ownership/README.md) |
+| `internal/replication` | Direct wire dump reader (`rawDumpSyncer`), group commit, VIP switchover, stream tap | [internal/replication/README.md](internal/replication/README.md) |
+| `internal/tasks` | Task state machine, scheduling, verifier & restore-drill orchestration | [internal/tasks/README.md](internal/tasks/README.md) |
+| `internal/ui` | Embedded Web Console static asset serving (`/ui/`) | [internal/ui/README.md](internal/ui/README.md) |
+| `internal/upload` | S3-compatible concurrent multipart upload, checksum verification & purge | [internal/upload/README.md](internal/upload/README.md) |
+| `scripts` | Build helpers, release packaging, adoption & E2E suites | [scripts/README.md](scripts/README.md) |
+| `console` | React + TypeScript + shadcn/ui source for the embedded Console | [console/README.md](console/README.md) |
 
 ---
 
-## Repository Map
+## Documentation & Adoption Guides
 
 | Topic | Documentation Entry |
-| --- | --- |
-| Full Deployment Guide | [docs/guide/admin/deployment.md](docs/guide/admin/deployment.md) |
+| :--- | :--- |
+| Documentation Index & Learning Paths | [docs/guide/README.md](docs/guide/README.md) |
+| Benchmark & Scale Report (H1 24h Soak & `smoke-scale`) | [docs/guide/reference/benchmarks.md](docs/guide/reference/benchmarks.md) |
+| Compatibility Matrix & Cloud RDS Guide (AWS / Alibaba / Tencent) | [docs/guide/admin/compatibility-and-cloud-rds.md](docs/guide/admin/compatibility-and-cloud-rds.md) |
+| Full Deployment & Replay Guide | [docs/guide/admin/deployment.md](docs/guide/admin/deployment.md) |
 | Configuration Reference | [docs/guide/admin/configuration.md](docs/guide/admin/configuration.md) |
-| Troubleshooting Runbook | [docs/guide/admin/troubleshooting.md](docs/guide/admin/troubleshooting.md) |
+| REST API Reference | [docs/guide/reference/api.md](docs/guide/reference/api.md) |
+| Troubleshooting & CRITICAL Finding Runbooks | [docs/guide/admin/troubleshooting.md](docs/guide/admin/troubleshooting.md) |
 | Upgrade Guide | [docs/guide/admin/upgrade.md](docs/guide/admin/upgrade.md) |
-| Observability &amp; Metrics | [docs/guide/admin/observability.md](docs/guide/admin/observability.md) |
-| Security Policy | [SECURITY.md](SECURITY.md) |
+| Observability, Metrics & Alerting | [docs/guide/admin/observability.md](docs/guide/admin/observability.md) |
+| Docker Compose & Local Sandbox Demo | [deploy/docker/README.md](deploy/docker/README.md) |
+| Kubernetes Helm Chart | [deploy/helm/binlog-server/README.md](deploy/helm/binlog-server/README.md) |
+| Grafana Dashboard | [deploy/grafana/README.md](deploy/grafana/README.md) |
+| Production Readiness Checklist | [docs/production-readiness.md](docs/production-readiness.md) |
+| Security Guide & Policy | [docs/security.md](docs/security.md) · [SECURITY.md](SECURITY.md) |
 | Release History | [CHANGELOG.md](CHANGELOG.md) |
 
 ---
@@ -335,13 +299,13 @@ BinlogServer is structured as a modular control plane with clear separation betw
 Building from source requires Go `1.26.12+`. Docker is required only for automated E2E tests.
 
 ```bash
-# Compile local binaries
+# Compile local binaries (with embedded Console)
 make build
 
 # Compile Linux static binaries (CGO_ENABLED=0)
 make build-linux
 
-# Run tests and linting
+# Run unit tests and vetting
 go test ./...
 go vet ./...
 

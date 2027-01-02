@@ -40,12 +40,15 @@ curl http://localhost:8080/metrics
 | `binlog_server_finding_open` | gauge | `task_id`, `kind`, `severity` | 当前开着的 finding。`severity` 是 `CRITICAL`、`WARNING` 或 `INFO` |
 | `binlog_server_task_last_verified_timestamp` | gauge | `task_id` | 该任务最近一次巡检完成的 Unix 时间。没有巡检过是 0 |
 
-**复制指标：**
+**复制与恢复链指标：**
 
 | 指标名 | 类型 | 标签 | 说明 |
 |--------|------|------|------|
 | `binlog_server_replication_lag_seconds` | gauge | `task_id` | 复制延迟（秒） |
+| `binlog_server_replication_backlog_transactions` | gauge | `task_id` | 源库当前 `Executed_Gtid_Set` 领先持久化 checkpoint 的未追平事务数（MySQL GTID 源每 2s 后台探测） |
 | `binlog_server_checkpoint_age_seconds` | gauge | `task_id` | Checkpoint 年龄（秒） |
+| `binlog_server_recovery_breaks` | gauge | `task_id` | 当前任务可恢复链中的断点数量（`GET /api/tasks/{id}/window` 同口径） |
+| `binlog_server_recovery_earliest_age_seconds` | gauge | `task_id` | 当前可恢复链最早事件距今的秒数 |
 | `binlog_server_source_switchovers` | gauge | `task_id`, `outcome` | 该任务的切换次数，同一次切换被重复检查（停下的任务每点一次 Start 都会再记一条同样的事件）只算一次。`outcome="continued"` 是地址换到另一台后任务仍在复制，回切 A→B→A 计 2。`outcome="stopped"` 是任务现在仍停在这次切换上（`FAILED`，`last_error` 是 `SOURCE_SWITCHOVER`）；任务回到运行后它回到 0，告警会恢复；之后普通 Stop 或进程重启也保持 0，因为判断依据是停止事件之后有没有 `TASK_RUNNING`。每次采集按已保存的事件重算。读到的任务两个序列都有，包含 0。没有任务时 `task_id=""` 的两个序列为 0 |
 
 **Worker 指标：**
@@ -54,11 +57,12 @@ curl http://localhost:8080/metrics
 |--------|------|------|------|
 | `binlog_server_worker_online` | gauge | `worker_id` | Worker 在线状态（1=在线，0=离线） |
 
-**上传指标：**
+**上传与保留指标：**
 
 | 指标名 | 类型 | 标签 | 说明 |
 |--------|------|------|------|
 | `binlog_server_upload_failures_total` | gauge | - | 上传失败的文件记录数 |
+| `binlog_server_retention_blocked_files` | gauge | `task_id` | 最近一次保留清理因仍处于 `UPLOAD_FAILED`/`LOCAL_ONLY` 而暂留本地的过期封存文件数；补传校验完成后自动归零 |
 | `binlog_server_upload_tls_failures_total` | counter | - | 上传时 TLS 握手失败的次数，含协议版本不匹配和 `remote error: tls:` 这类握手 alert。同一失败使 `/api/health` 为 503 `UPLOAD_TLS`。明文端点的错误提示 `upload.use_ssl: false`，主机名不匹配不提示 `ca_file`，未知 CA 提示 `upload.tls.ca_file`，协议版本和握手 alert 保留原文。校验和匹配的下一次成功上传或补传后回到 200；一次 `UPLOAD_RECORD_FAILED` 和非 TLS 的上传失败都不清这条 reason |
 | `binlog_server_upload_retry_total` | counter | `result` | 重试上传 API 调用结果（success/failed/skipped） |
 | `binlog_server_upload_retry_last_ts` | gauge | - | 最近一次重试上传 API 执行时间（Unix 时间戳） |
@@ -83,6 +87,8 @@ scrape_configs:
 ```
 
 ## 3. Grafana 仪表板
+
+仓库内置经过自动化代码校验的官方 Grafana Dashboard：[`deploy/grafana/binlog-server-dashboard.json`](../../../deploy/grafana/binlog-server-dashboard.json)（导入步骤、Kubernetes ConfigMap Sidecar 配置与本地沙盒自动拉起见 [`deploy/grafana/README.md`](../../../deploy/grafana/README.md)）。其中每一条 `binlog_server_*` 指标名与标签均在 `go test ./...` 中由 `deploy/grafana/dashboard_test.go` 与服务端采集器强一致校验。
 
 ### 3.1 关键面板
 
