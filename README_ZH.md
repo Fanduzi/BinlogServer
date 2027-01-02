@@ -134,12 +134,12 @@ helm upgrade --install binlog-server ./deploy/helm/binlog-server \
 
 Secret 创建、参数参考与 Prometheus Operator 接入见 [`deploy/helm/binlog-server/README.md`](deploy/helm/binlog-server/README.md)。
 
-### 方式 D：下载、校验并解压 v1.0.1
+### 方式 D：下载、校验并解压 v1.1.0
 
 无需 Go 或 Docker，直接使用官方编译的静态二进制（`CGO_ENABLED=0`）：
 
 ```bash
-VER=1.0.1
+VER=1.1.0
 OS=linux          # linux | darwin
 ARCH=amd64        # amd64 | arm64
 
@@ -151,7 +151,7 @@ tar -xzf "binlog-server_${VER}_${OS}_${ARCH}.tar.gz"
 cd "binlog-server_${VER}_${OS}_${ARCH}"
 ```
 
-请使用 `v1.0.1` GitHub Release 页面附带的 `checksums.txt` 校验归档完整性。发布包内含 `binlog-server`、`migrate`、`migrations/`、`config.example.yaml`、`config.production.example.yaml`、`docs/guide/`、`docs/security.md`、`docs/releases/` 及 `scripts/adopt-leftovers.sh`。
+请使用 `v1.1.0` GitHub Release 页面附带的 `checksums.txt` 校验归档完整性。发布包内含 `binlog-server`、`migrate`、`migrations/`、`config.example.yaml`、`config.production.example.yaml`、`docs/guide/`、`docs/security.md`、`docs/releases/` 及 `scripts/adopt-leftovers.sh`。
 
 ### 本地快速验证与首个任务（二进制）
 
@@ -216,7 +216,7 @@ curl -i -X POST "http://127.0.0.1:8080/api/tasks/${TASK_ID}/start"
 
 ## 升级
 
-最新版本：`v1.0.1`。新增官方多架构 Dockerfile、自带元库 MySQL 的单节点与高可用 Docker Compose 编排，并接入 GHCR 多架构镜像自动发布。
+最新版本：`v1.1.0`。支持从上一版本原地升级；新增集群 PITR 覆盖/还原计划与 STOPPED 巡检、控制台向导/告警豁免/TLS、Helm Chart、Grafana 仪表盘与 `config encrypt` CLI。
 
 升级前，按 [升级指南](docs/guide/admin/upgrade.zh-CN.md) 读完从你的版本到最新版本之间的每一条说明；有迁移的版本，先用新版 `migrate` 执行 `./migrate up` 再启动。完整内容见 [发布说明](docs/releases/) 和 [CHANGELOG](CHANGELOG.md)。
 

@@ -134,12 +134,12 @@ helm upgrade --install binlog-server ./deploy/helm/binlog-server \
 
 Full secret creation, values reference, and monitoring setup: [`deploy/helm/binlog-server/README.md`](deploy/helm/binlog-server/README.md).
 
-### Option D: Download, verify, and unpack v1.0.1
+### Option D: Download, verify, and unpack v1.1.0
 
 Deploy official static binaries (`CGO_ENABLED=0`) without needing Go or Docker:
 
 ```bash
-VER=1.0.1
+VER=1.1.0
 OS=linux          # linux | darwin
 ARCH=amd64        # amd64 | arm64
 
@@ -151,7 +151,7 @@ tar -xzf "binlog-server_${VER}_${OS}_${ARCH}.tar.gz"
 cd "binlog-server_${VER}_${OS}_${ARCH}"
 ```
 
-Verify archive integrity against the `checksums.txt` attached to the `v1.0.1` GitHub Release. Each tarball bundles `binlog-server`, `migrate`, `migrations/`, `config.example.yaml`, `config.production.example.yaml`, `docs/guide/`, `docs/security.md`, `docs/releases/`, and `scripts/adopt-leftovers.sh`.
+Verify archive integrity against the `checksums.txt` attached to the `v1.1.0` GitHub Release. Each tarball bundles `binlog-server`, `migrate`, `migrations/`, `config.example.yaml`, `config.production.example.yaml`, `docs/guide/`, `docs/security.md`, `docs/releases/`, and `scripts/adopt-leftovers.sh`.
 
 ### Local Loopback Verification & First Task (Binary)
 
@@ -216,7 +216,7 @@ Open the Web Console at `http://127.0.0.1:8080/ui/` or Swagger UI at `http://127
 
 ## Upgrading
 
-Latest release: `v1.0.1`. Adds multi-arch Dockerfile, single-node and HA Docker Compose stacks with bundled metadata MySQL, and automated GHCR image publishing.
+Latest release: `v1.1.0`. In-place upgrade from the previous release; adds cluster PITR coverage/restore-plan, STOPPED verify, Console Wizard/TLS/waive, Helm chart, Grafana dashboard, and `config encrypt`.
 
 Before upgrading, read every note between your version and the latest release in the [upgrade guide](docs/guide/admin/upgrade.md); when a release has a migration, run `./migrate up` with the new `migrate` before you start it. Full detail is in the [release notes](docs/releases/) and the [CHANGELOG](CHANGELOG.md).
 

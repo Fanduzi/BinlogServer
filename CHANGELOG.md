@@ -12,6 +12,21 @@ Maintenance rules:
 
 ## [Unreleased]
 
+## [v1.1.0] - 2027-01-02
+
+发布说明：`docs/releases/release-notes-v1.1.0.md` / `docs/releases/v1.1.0.zh-CN.md`。无新迁移（Schema 下限保持 11，可选 Schema 12 索引不变），无破坏性配置变更。
+
+### Added
+- 集群模式开放 `/api/coverage`、`/api/tasks/{id}/coverage` 与 `/api/tasks/{id}/restore-plan`（支持 `shared`/`per_node` 拓扑），并为集群 `STOPPED` 任务启用周期巡检（可检出 `VERIFY_FAILED`、`OBJECT_CORRUPT`、`I6_MISSING_OBJECT`，#655）。
+- 嵌入式控制台（`/ui/`）新增覆盖与还原计划向导、`GTID_HOLE` 告警豁免/解除豁免、`source.tls` 表单与详情展示及校验/演练状态视图（#654）。
+- 新增官方 Kubernetes Helm Chart（`deploy/helm/binlog-server/`）、AST 校验的 Grafana 仪表盘（32 项 `binlog_server_*` 指标）、一键 Compose 本地沙箱、`binlog-server config encrypt` CLI、压测报告、云 RDS 兼容性指南与官网双语演示短片（#653、#652、#656、#643）。
+
+### Changed
+- 刷新双语 README 与文档导航，恢复 Apache 2.0 协议，并升级 `go-mysql` 至 `v1.17.1` 修复畸形二进制行与 `TABLE_MAP` 异常（#656、#647、#650）。
+
+### Fixed
+- 修正 Kubernetes 探针文档误指 `/api/health`（统一使用 `/healthz`）、补齐 Swagger/`api.md` 契约并保留 `Dockerfile` 符号表（`-w`）；优化 `release-prep-selftest` 跳过媒体资产扫描（#652、#651）。
+
 ## [v1.0.1] - 2026-12-13
 
 发布说明：`docs/releases/release-notes-v1.0.1.md` / `docs/releases/v1.0.1.zh-CN.md`。无新迁移（Schema 下限保持 11），无配置变更。

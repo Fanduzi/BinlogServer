@@ -50,14 +50,14 @@ FLUSH PRIVILEGES;
 
 ---
 
-## 3. 安装与产物准备 (v1.0.1)
+## 3. 安装与产物准备 (v1.1.0)
 
 生产部署无需安装 Go 编译器，直接下载带有校验签名的官方 Release 归档。
 
 > ⚠️ **Schema 地板与运行时基线：** 当前版本要求元数据库至少为 **schema 11**（`minRequiredSchemaVersion = 11`，迁移 `000011_cluster_ownership`）；在更旧的 schema 上进程会在监听端口前以退出码 1 退出，并提示 `schema version too old` 与 `./migrate up`。迁移 `000012_perf_indexes` 为纯索引的只增可选迁移，建议同步 `./migrate up` 到 12。无 `meta_dsn` 的 standalone 模式默认开启加密任务记录（`{data_dir}/.tasks.enc`），启动前需先用 `./binlog-server task-key generate --out ...` 生成任务密钥并配置 `standalone.task_key_file`（或 `BINLOG_SERVER_TASK_KEY`），遗留目录可用随包附带的 `scripts/adopt-leftovers.sh` 批量认领。存活/就绪探针请统一使用免鉴权的 `/healthz`（`/api/health` 受鉴权保护且在存在任意 `CRITICAL` finding 时返回 503）。`SIGTERM` 关停有界（30 秒看门狗，超时退出码 2，再发一次信号立即退出）。从旧版本升级的逐版本说明与历史迁移步骤见 [升级指南](upgrade.zh-CN.md)（English: [upgrade.md](upgrade.md)）。
 
 ```bash
-VER=1.0.1
+VER=1.1.0
 OS=linux          # linux 或 darwin
 ARCH=amd64        # amd64 或 arm64
 
@@ -69,11 +69,11 @@ tar -xzf "binlog-server_${VER}_${OS}_${ARCH}.tar.gz"
 cd "binlog-server_${VER}_${OS}_${ARCH}"
 ```
 
-请使用 `v1.0.1` GitHub Release 页面附带的 `checksums.txt` 校验归档完整性。
+请使用 `v1.1.0` GitHub Release 页面附带的 `checksums.txt` 校验归档完整性。
 
 解压后的标准目录结构如下：
 ```text
-binlog-server_1.0.1_linux_amd64/
+binlog-server_1.1.0_linux_amd64/
 ├── binlog-server                  # 服务核心二进制（已内嵌 Web 控制台）
 ├── migrate                        # 数据库 Schema 迁移工具
 ├── migrations/                    # SQL 迁移脚本目录 (000001_init_schema .. 000012_perf_indexes，共 12 个迁移)
